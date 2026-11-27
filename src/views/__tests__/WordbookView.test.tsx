@@ -23,6 +23,19 @@ describe("WordbookView", () => {
     const searchInput = screen.getByPlaceholderText("Search saved words...");
     expect(searchInput.id).toBe("wb-search-input");
     expect(document.activeElement).toBe(searchInput);
+    expect(searchInput.classList.contains("rc-clean-input")).toBe(true);
+    expect(searchInput.parentElement?.classList.contains("rc-search-bar")).toBe(true);
+
+    const wordbookRoot = screen.getByLabelText("Wordbook");
+    expect(wordbookRoot.classList.contains("w-full")).toBe(true);
+    expect(wordbookRoot.classList.contains("h-full")).toBe(true);
+    expect(wordbookRoot.classList.contains("max-w-[700px]")).toBe(false);
+    expect(
+      screen.getByTestId("wordbook-drag-region").hasAttribute("data-tauri-drag-region"),
+    ).toBe(true);
+    const rowsContainer = document.getElementById("wb-rows-container");
+    expect(rowsContainer?.classList.contains("flex-1")).toBe(true);
+    expect(rowsContainer?.classList.contains("min-h-0")).toBe(true);
 
     await waitFor(() => {
       expect(screen.getByText("idempotent")).toBeTruthy();
@@ -398,6 +411,17 @@ describe("SettingsView", () => {
   it("returns to Translate via Escape key and Back to Translate button", () => {
     const onBack = vi.fn();
     render(() => <SettingsView onBack={onBack} />);
+
+    const settingsRoot = screen.getByLabelText("Settings");
+    expect(settingsRoot.classList.contains("w-full")).toBe(true);
+    expect(settingsRoot.classList.contains("h-full")).toBe(true);
+    expect(settingsRoot.classList.contains("max-w-[700px]")).toBe(false);
+    expect(
+      screen.getByTestId("settings-drag-region").hasAttribute("data-tauri-drag-region"),
+    ).toBe(true);
+    const settingsScroll = document.getElementById("settings-scroll-area");
+    expect(settingsScroll?.classList.contains("flex-1")).toBe(true);
+    expect(settingsScroll?.classList.contains("min-h-0")).toBe(true);
 
     fireEvent.keyDown(window, { key: "Escape" });
     expect(onBack).toHaveBeenCalledTimes(1);

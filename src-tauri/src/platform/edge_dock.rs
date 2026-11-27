@@ -20,16 +20,18 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    ReleaseCapture, SetCapture, TrackMouseEvent, TME_HOVER, TME_LEAVE, TRACKMOUSEEVENT,
+    GetAsyncKeyState, ReleaseCapture, SetCapture, TrackMouseEvent, TME_HOVER, TME_LEAVE,
+    TRACKMOUSEEVENT, VK_LBUTTON,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GetCursorPos, GetWindowLongPtrW, KillTimer,
-    LoadCursorW, RegisterClassExW, SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow,
-    UpdateLayeredWindow, CS_HREDRAW, CS_VREDRAW, GWLP_USERDATA, HWND_TOPMOST, IDC_HAND,
-    MA_NOACTIVATE, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_SHOWNOACTIVATE,
-    ULW_ALPHA, WM_CAPTURECHANGED, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_LBUTTONDOWN, WM_LBUTTONUP,
-    WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_NCDESTROY, WM_TIMER, WNDCLASSEXW, WS_EX_LAYERED,
-    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    LoadCursorW, RegisterClassExW, SetCursor, SetTimer, SetWindowLongPtrW, SetWindowPos,
+    ShowWindow, UpdateLayeredWindow, CS_HREDRAW, CS_VREDRAW, GWLP_USERDATA, HTCLIENT, HWND_TOPMOST,
+    IDC_HAND, IDC_SIZEALL, MA_NOACTIVATE, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE,
+    SW_SHOWNOACTIVATE, ULW_ALPHA, WM_CAPTURECHANGED, WM_DISPLAYCHANGE, WM_DPICHANGED,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_NCDESTROY, WM_NCHITTEST,
+    WM_SETCURSOR, WM_TIMER, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST, WS_POPUP,
 };
 
 use crate::config::{clamp_dock_y_ratio, DockSide, EdgeDockConfig, DOCK_Y_RATIO_DEFAULT};
@@ -51,7 +53,9 @@ pub const IDLE_PEEK_OFFSET_DIP: i32 = 6;
 
 const SNAP_ANIM_TIMER_ID: usize = 1;
 const IDLE_PEEK_TIMER_ID: usize = 2;
+const DRAG_POLL_TIMER_ID: usize = 3;
 const SNAP_FRAME_INTERVAL_MS: u32 = 16;
+const DRAG_POLL_INTERVAL_MS: u32 = 16;
 
 // Win32 mouse-tracking message IDs (defined in WinUser.h, gated under `Win32_UI_Controls` in `windows`).
 const WM_MOUSEHOVER: u32 = 0x02A1;
@@ -418,6 +422,17 @@ impl PointerDragState {
     pub fn cancel(&mut self) {
         self.pressed = false;
         self.dragging = false;
+    }
+
+    /// Handles Win32 `WM_CAPTURECHANGED`, preserving an in-flight drag while the primary mouse
+    /// button remains down so `DRAG_POLL_TIMER_ID` continues tracking across `WS_EX_NOACTIVATE`.
+    /// Returns `true` when the active press was cancelled.
+    pub fn handle_capture_changed(&mut self, lbutton_down: bool) -> bool {
+        if !self.pressed || lbutton_down {
+            return false;
+        }
+        self.cancel();
+        true
     }
 }
 
@@ -858,6 +873,83 @@ impl EdgeDockWindowState {
         self.shape = DockVisualShape::for_side(self.config.side);
         self.repaint(hwnd);
     }
+
+    fn track_drag_cursor(&mut self, hwnd: HWND, cursor: PointPx) {
+        if let Ok(metrics) = monitor_metrics_for_point(cursor) {
+            self.work_area = metrics.work_area;
+            if metrics.dpi != self.dpi {
+                self.dpi = metrics.dpi;
+                self.size_px = dock_size_px(self.dpi);
+            }
+        }
+        if let PointerMoveOutcome::Dragging { origin } =
+            self.drag
+                .update_move(cursor, self.dpi, self.work_area, self.size_px)
+        {
+            let changed = self.origin != origin || self.shape != DockVisualShape::DraggingPuck;
+            self.origin = origin;
+            self.shape = DockVisualShape::DraggingPuck;
+            if changed {
+                self.repaint(hwnd);
+            }
+        }
+    }
+
+    fn complete_pointer_release(&mut self, hwnd: HWND) {
+        // SAFETY: Cancelling an optional timer on our valid dock HWND is safe even if inactive.
+        unsafe {
+            let _ = KillTimer(hwnd, DRAG_POLL_TIMER_ID);
+        }
+
+        if let Some(cursor) = current_cursor_point() {
+            if let Ok(metrics) = monitor_metrics_for_point(cursor) {
+                self.work_area = metrics.work_area;
+                self.dpi = metrics.dpi;
+                self.size_px = dock_size_px(self.dpi);
+            }
+            if let PointerMoveOutcome::Dragging { origin } =
+                self.drag
+                    .update_move(cursor, self.dpi, self.work_area, self.size_px)
+            {
+                self.origin = origin;
+                self.shape = DockVisualShape::DraggingPuck;
+            }
+        }
+
+        let now = self.now_ms();
+        // Complete `end_release` BEFORE `ReleaseCapture()` because `ReleaseCapture()` dispatches
+        // `WM_CAPTURECHANGED` synchronously and would otherwise clear `pressed`.
+        let outcome = self.drag.end_release(now, self.work_area, self.size_px);
+
+        // SAFETY: Releases mouse capture if held by this thread after drag state is finalized.
+        unsafe {
+            let _ = ReleaseCapture();
+        }
+
+        match outcome {
+            PointerReleaseOutcome::ClickedToggle => {
+                let event = EdgeDockEvent::TogglePopup {
+                    side: self.config.side,
+                    dock_rect: self.current_dock_rect(),
+                };
+                (self.on_event)(event);
+            }
+            PointerReleaseOutcome::Snapped {
+                side,
+                y_ratio,
+                animation,
+            } => {
+                self.config.side = side;
+                self.config.y_ratio = y_ratio;
+                self.snap = Some(animation);
+                // SAFETY: Starts the 16ms magnetic snap animation timer on our valid dock HWND.
+                unsafe {
+                    let _ = SetTimer(hwnd, SNAP_ANIM_TIMER_ID, SNAP_FRAME_INTERVAL_MS, None);
+                }
+            }
+            PointerReleaseOutcome::None => {}
+        }
+    }
 }
 
 fn ensure_window_class_registered() -> Result<(), GlossaError> {
@@ -1049,6 +1141,11 @@ fn current_cursor_point() -> Option<PointPx> {
     }
 }
 
+fn is_vk_lbutton_down() -> bool {
+    // SAFETY: Read-only Win32 key-state check for primary mouse button.
+    unsafe { (GetAsyncKeyState(i32::from(VK_LBUTTON.0)) as u16 & 0x8000) != 0 }
+}
+
 unsafe extern "system" fn dock_wnd_proc(
     hwnd: HWND,
     msg: u32,
@@ -1056,6 +1153,23 @@ unsafe extern "system" fn dock_wnd_proc(
     lparam: LPARAM,
 ) -> LRESULT {
     match msg {
+        WM_NCHITTEST => LRESULT(HTCLIENT as isize),
+
+        WM_SETCURSOR => {
+            if let Some(state) = state_from_hwnd(hwnd) {
+                let cursor_id = if state.drag.is_dragging() {
+                    IDC_SIZEALL
+                } else {
+                    IDC_HAND
+                };
+                if let Ok(cursor) = LoadCursorW(None, cursor_id) {
+                    let _ = SetCursor(cursor);
+                    return LRESULT(1);
+                }
+            }
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
+
         WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
 
         WM_LBUTTONDOWN => {
@@ -1066,6 +1180,7 @@ unsafe extern "system" fn dock_wnd_proc(
                     state.cancel_idle_peek(hwnd);
                     state.drag.begin_press(cursor, state.origin);
                     let _ = SetCapture(hwnd);
+                    let _ = SetTimer(hwnd, DRAG_POLL_TIMER_ID, DRAG_POLL_INTERVAL_MS, None);
                 }
             }
             LRESULT(0)
@@ -1090,22 +1205,7 @@ unsafe extern "system" fn dock_wnd_proc(
 
                 if state.drag.is_pressed() {
                     if let Some(cursor) = current_cursor_point() {
-                        if let Ok(metrics) = monitor_metrics_for_point(cursor) {
-                            state.work_area = metrics.work_area;
-                            if metrics.dpi != state.dpi {
-                                state.dpi = metrics.dpi;
-                                state.size_px = dock_size_px(state.dpi);
-                            }
-                        }
-                        if let PointerMoveOutcome::Dragging { origin } =
-                            state
-                                .drag
-                                .update_move(cursor, state.dpi, state.work_area, state.size_px)
-                        {
-                            state.origin = origin;
-                            state.shape = DockVisualShape::DraggingPuck;
-                            state.repaint(hwnd);
-                        }
+                        state.track_drag_cursor(hwnd, cursor);
                     }
                 } else if hover_changed {
                     state.repaint(hwnd);
@@ -1134,36 +1234,11 @@ unsafe extern "system" fn dock_wnd_proc(
         }
 
         WM_LBUTTONUP => {
-            let _ = ReleaseCapture();
             if let Some(state) = state_from_hwnd(hwnd) {
-                if let Some(cursor) = current_cursor_point() {
-                    if let Ok(metrics) = monitor_metrics_for_point(cursor) {
-                        state.work_area = metrics.work_area;
-                        state.dpi = metrics.dpi;
-                        state.size_px = dock_size_px(state.dpi);
-                    }
-                }
-                let now = state.now_ms();
-                match state.drag.end_release(now, state.work_area, state.size_px) {
-                    PointerReleaseOutcome::ClickedToggle => {
-                        let event = EdgeDockEvent::TogglePopup {
-                            side: state.config.side,
-                            dock_rect: state.current_dock_rect(),
-                        };
-                        (state.on_event)(event);
-                    }
-                    PointerReleaseOutcome::Snapped {
-                        side,
-                        y_ratio,
-                        animation,
-                    } => {
-                        state.config.side = side;
-                        state.config.y_ratio = y_ratio;
-                        state.snap = Some(animation);
-                        let _ = SetTimer(hwnd, SNAP_ANIM_TIMER_ID, SNAP_FRAME_INTERVAL_MS, None);
-                    }
-                    PointerReleaseOutcome::None => {}
-                }
+                state.complete_pointer_release(hwnd);
+            } else {
+                let _ = KillTimer(hwnd, DRAG_POLL_TIMER_ID);
+                let _ = ReleaseCapture();
             }
             LRESULT(0)
         }
@@ -1171,12 +1246,16 @@ unsafe extern "system" fn dock_wnd_proc(
         WM_CAPTURECHANGED => {
             if let Some(state) = state_from_hwnd(hwnd) {
                 if state.drag.is_pressed() {
-                    state.drag.cancel();
-                    let center = PointPx::new(
-                        state.origin.x + state.size_px / 2,
-                        state.origin.y + state.size_px / 2,
-                    );
-                    state.sync_from_monitor(hwnd, center);
+                    if state.drag.handle_capture_changed(is_vk_lbutton_down()) {
+                        let _ = KillTimer(hwnd, DRAG_POLL_TIMER_ID);
+                        let center = PointPx::new(
+                            state.origin.x + state.size_px / 2,
+                            state.origin.y + state.size_px / 2,
+                        );
+                        state.sync_from_monitor(hwnd, center);
+                    } else {
+                        let _ = SetTimer(hwnd, DRAG_POLL_TIMER_ID, DRAG_POLL_INTERVAL_MS, None);
+                    }
                 }
             }
             LRESULT(0)
@@ -1185,6 +1264,17 @@ unsafe extern "system" fn dock_wnd_proc(
         WM_TIMER => {
             if let Some(state) = state_from_hwnd(hwnd) {
                 match wparam.0 {
+                    DRAG_POLL_TIMER_ID => {
+                        if !state.drag.is_pressed() {
+                            let _ = KillTimer(hwnd, DRAG_POLL_TIMER_ID);
+                        } else if is_vk_lbutton_down() {
+                            if let Some(cursor) = current_cursor_point() {
+                                state.track_drag_cursor(hwnd, cursor);
+                            }
+                        } else {
+                            state.complete_pointer_release(hwnd);
+                        }
+                    }
                     SNAP_ANIM_TIMER_ID => {
                         if let Some(anim) = state.snap {
                             let now = state.now_ms();
@@ -1273,6 +1363,7 @@ unsafe extern "system" fn dock_wnd_proc(
         WM_NCDESTROY => {
             let _ = KillTimer(hwnd, SNAP_ANIM_TIMER_ID);
             let _ = KillTimer(hwnd, IDLE_PEEK_TIMER_ID);
+            let _ = KillTimer(hwnd, DRAG_POLL_TIMER_ID);
             let raw = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut EdgeDockWindowState;
             if !raw.is_null() {
                 SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
@@ -1443,6 +1534,64 @@ mod tests {
             }
             other => panic!("expected Snapped outcome, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn end_release_before_capture_change_preserves_click_and_full_right_to_left_drag_snap() {
+        // 1. Click (<4px): finalizing `end_release` before `ReleaseCapture()` emits `ClickedToggle`
+        //    and ensures a subsequent synchronous `WM_CAPTURECHANGED` is a no-op.
+        let mut click_drag = PointerDragState::default();
+        click_drag.begin_press(PointPx::new(1900, 520), PointPx::new(1876, 500));
+        let click_outcome = click_drag.end_release(1_000, WORK_1080P, 44);
+        assert_eq!(click_outcome, PointerReleaseOutcome::ClickedToggle);
+        assert!(!click_drag.is_pressed());
+        assert!(!click_drag.handle_capture_changed(false));
+
+        // 2. Full right-to-left drag across the desktop: even if Win32 drops capture mid-drag on a
+        //    `WS_EX_NOACTIVATE` layered window while VK_LBUTTON is still down, drag continues and
+        //    snaps cleanly to `DockSide::Left`.
+        let mut across = PointerDragState::default();
+        across.begin_press(PointPx::new(1898, 520), PointPx::new(1876, 500));
+        let mid_move = across.update_move(PointPx::new(1100, 480), 96, WORK_1080P, 44);
+        assert_eq!(
+            mid_move,
+            PointerMoveOutcome::Dragging {
+                origin: PointPx::new(1078, 460)
+            }
+        );
+
+        // Capture slips while left button is still held -> must NOT cancel.
+        assert!(!across.handle_capture_changed(true));
+        assert!(across.is_pressed());
+        assert!(across.is_dragging());
+
+        // Drag poll timer tracks pointer all the way to the left edge.
+        let left_move = across.update_move(PointPx::new(34, 420), 96, WORK_1080P, 44);
+        assert_eq!(
+            left_move,
+            PointerMoveOutcome::Dragging {
+                origin: PointPx::new(12, 400)
+            }
+        );
+
+        match across.end_release(2_000, WORK_1080P, 44) {
+            PointerReleaseOutcome::Snapped {
+                side,
+                animation,
+                ..
+            } => {
+                assert_eq!(side, DockSide::Left);
+                assert_eq!(animation.target, PointPx::new(0, 400));
+                assert_eq!(animation.target_side, DockSide::Left);
+            }
+            other => panic!("expected left-edge snap, got {other:?}"),
+        }
+
+        // Subsequent capture change after release is a no-op; releasing while button is up cancels.
+        assert!(!across.handle_capture_changed(false));
+        across.begin_press(PointPx::new(20, 420), PointPx::new(0, 400));
+        assert!(across.handle_capture_changed(false));
+        assert!(!across.is_pressed());
     }
 
     #[test]

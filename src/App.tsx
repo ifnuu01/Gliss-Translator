@@ -1,4 +1,5 @@
 import {
+  For,
   Match,
   Show,
   Switch,
@@ -23,10 +24,30 @@ import {
   type Direction,
   type ThemeMode,
 } from "./lib/types";
+import {
+  startWindowResize,
+  type WindowResizeDirection,
+} from "./lib/windowControls";
 import { SettingsView } from "./views/SettingsView";
 import { StatusNoticeView } from "./views/StatusNoticeView";
 import { TranslateView } from "./views/TranslateView";
 import { WordbookView } from "./views/WordbookView";
+
+interface ResizeGripSpec {
+  direction: WindowResizeDirection;
+  className: string;
+}
+
+const RESIZE_GRIPS: readonly ResizeGripSpec[] = [
+  { direction: "North", className: "top-0 left-3 right-3 h-[5px] cursor-n-resize" },
+  { direction: "South", className: "bottom-0 left-3 right-3 h-[5px] cursor-s-resize" },
+  { direction: "West", className: "left-0 top-3 bottom-3 w-[5px] cursor-w-resize" },
+  { direction: "East", className: "right-0 top-3 bottom-3 w-[5px] cursor-e-resize" },
+  { direction: "NorthWest", className: "top-0 left-0 w-3 h-3 cursor-nwse-resize" },
+  { direction: "NorthEast", className: "top-0 right-0 w-3 h-3 cursor-nesw-resize" },
+  { direction: "SouthWest", className: "bottom-0 left-0 w-3 h-3 cursor-nesw-resize" },
+  { direction: "SouthEast", className: "bottom-0 right-0 w-3 h-3 cursor-nwse-resize" },
+] as const;
 
 export type ActiveView = "translate" | "wordbook" | "settings" | "ready" | "elevated";
 
@@ -260,15 +281,27 @@ export const App: Component<AppProps> = (props) => {
       data-testid="glossa-app-shell"
       data-theme={config().theme}
       data-active-view={view()}
-      class="raycast-shell min-h-screen flex flex-col items-center justify-center p-2"
+      class="raycast-shell relative w-screen h-screen overflow-hidden flex flex-col bg-transparent p-0"
     >
+      <For each={RESIZE_GRIPS}>
+        {(grip) => (
+          <div
+            aria-hidden="true"
+            data-testid={`resize-handle-${grip.direction}`}
+            data-resize-direction={grip.direction}
+            class={`absolute z-40 ${grip.className}`}
+            onMouseDown={(event) => startWindowResize(grip.direction, event)}
+          />
+        )}
+      </For>
+
       <Show when={warningNotice()}>
         {(message) => (
           <div
             role="status"
             aria-live="polite"
             data-testid="app-warning-banner"
-            class="w-full max-w-[720px] mb-2 px-3.5 py-2 rounded-[10px] border flex items-center justify-between gap-3 text-[12.5px]"
+            class="absolute top-2 left-3 right-3 z-50 px-3.5 py-2 rounded-[10px] border flex items-center justify-between gap-3 text-[12.5px]"
             style={{
               "background-color": "var(--error-bg)",
               "border-color": "rgba(248, 113, 113, 0.28)",
@@ -294,6 +327,8 @@ export const App: Component<AppProps> = (props) => {
             initialText={activeText()}
             initialDirection={activeDirection()}
             savedWordCount={savedWordCount()}
+            pinned={pinned()}
+            onPinnedChange={handlePinnedToggle}
             onOpenWordbook={() => setView("wordbook")}
             onOpenSettings={() => setView("settings")}
             onMinimizeToDock={handleMinimizeToDock}

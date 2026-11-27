@@ -1,6 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../App";
+import * as ipc from "../lib/ipc";
 import { getConfig, resetMockBridgeState } from "../lib/ipc";
 
 const FORBIDDEN_INDONESIAN_CHROME = [
@@ -163,5 +164,52 @@ describe("Glossa App E2E Integration", () => {
     await waitFor(() => {
       expect(shell.getAttribute("data-active-view")).toBe("translate");
     });
+  });
+
+  it("renders full-bleed transparent shell, 8 edge/corner resize handles, and syncs Pin state across views", async () => {
+    const pinSpy = vi.spyOn(ipc, "setWindowPinned").mockResolvedValue();
+    render(() => <App initialView="ready" />);
+
+    const shell = screen.getByTestId("glossa-app-shell");
+    expect(shell.classList.contains("w-screen")).toBe(true);
+    expect(shell.classList.contains("h-screen")).toBe(true);
+    expect(shell.classList.contains("bg-transparent")).toBe(true);
+    expect(shell.classList.contains("p-0")).toBe(true);
+
+    const directions = [
+      "North",
+      "South",
+      "East",
+      "West",
+      "NorthWest",
+      "NorthEast",
+      "SouthWest",
+      "SouthEast",
+    ] as const;
+    for (const dir of directions) {
+      const grip = screen.getByTestId(`resize-handle-${dir}`);
+      expect(grip.getAttribute("data-resize-direction")).toBe(dir);
+    }
+
+    // Pin in Ready notice view and transition into TranslateView -> pin state stays synced
+    const readyPinBtn = screen.getByTestId("header-pin-btn");
+    expect(readyPinBtn.getAttribute("aria-pressed")).toBe("false");
+    await fireEvent.click(readyPinBtn);
+    expect(pinSpy).toHaveBeenCalledTimes(1);
+    expect(pinSpy).toHaveBeenLastCalledWith(true);
+
+    const startTypingBtn = screen.getByRole("button", { name: /Start Typing \(ID to EN\)/i });
+    await fireEvent.click(startTypingBtn);
+
+    await waitFor(() => {
+      expect(shell.getAttribute("data-active-view")).toBe("translate");
+    });
+
+    const translatePinBtn = screen.getByTestId("header-pin-btn");
+    expect(translatePinBtn.getAttribute("aria-pressed")).toBe("true");
+    await fireEvent.click(translatePinBtn);
+    expect(pinSpy).toHaveBeenCalledTimes(2);
+    expect(pinSpy).toHaveBeenLastCalledWith(false);
+    expect(translatePinBtn.getAttribute("aria-pressed")).toBe("false");
   });
 });

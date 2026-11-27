@@ -29,6 +29,7 @@ import {
   type ThemeMode,
   type TranslationProvider,
 } from "../lib/types";
+import { startWindowDragFromMouseDown } from "../lib/windowControls";
 
 const DOCK_SIDE_OPTIONS: readonly [
   SegmentedOption<DockSide>,
@@ -245,10 +246,17 @@ export const SettingsView: Component<SettingsViewProps> = (props) => {
   return (
     <section
       aria-label="Settings"
-      class={props.class ? `raycast-window max-w-[700px] text-left ${props.class}` : "raycast-window max-w-[700px] text-left"}
+      class={
+        props.class
+          ? `raycast-window w-full h-full flex flex-col overflow-hidden text-left ${props.class}`
+          : "raycast-window w-full h-full flex flex-col overflow-hidden text-left"
+      }
     >
       <header
-        class="flex items-center justify-between gap-3 px-5 py-3 border-b"
+        data-testid="settings-drag-region"
+        data-tauri-drag-region=""
+        onMouseDown={startWindowDragFromMouseDown}
+        class="flex items-center justify-between gap-3 px-5 py-3 border-b shrink-0 select-none"
         style={{ "border-color": "var(--divider)" }}
       >
         <div class="flex items-center gap-2.5 min-w-0">
@@ -289,7 +297,7 @@ export const SettingsView: Component<SettingsViewProps> = (props) => {
         role="region"
         tabIndex={0}
         ariaLabel="Glossa settings"
-        class="px-4 py-3.5 max-h-[380px] space-y-4"
+        class="px-4 py-3.5 flex-1 min-h-0 space-y-4"
       >
         {/* General */}
         <div class="space-y-1.5">
@@ -798,7 +806,7 @@ export const SettingsView: Component<SettingsViewProps> = (props) => {
       </ScrollMaskArea>
 
       <footer
-        class="flex items-center justify-between px-4 py-3 border-t"
+        class="flex items-center justify-between px-4 py-3 border-t shrink-0"
         style={{ "border-color": "var(--divider)" }}
       >
         <div class="flex items-center gap-3 min-w-0">
