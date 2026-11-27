@@ -1,12 +1,14 @@
-#![allow(dead_code)] // Wired into ipc.rs/main.rs in TKT-742-08
-
 //! Async translation pipeline, Tech-Safe token shield, language detection, and request
 //! cancellation registry.
 
+#[allow(dead_code)]
 pub mod gtx_client;
 pub mod lang_detect;
+#[allow(dead_code)]
 pub mod llm_client;
+#[allow(dead_code)]
 pub mod sanitizer;
+#[allow(dead_code)]
 pub mod tech_shield;
 
 use std::future::Future;
@@ -96,6 +98,7 @@ impl CancellationRegistry {
     }
 
     /// Cancels whatever request is currently active, returning its `req_id` if one existed.
+    #[allow(dead_code)]
     pub fn cancel_active(&self) -> Option<u64> {
         let mut guard = self.active.lock().unwrap_or_else(PoisonError::into_inner);
         let active = guard.take()?;
@@ -104,6 +107,7 @@ impl CancellationRegistry {
     }
 
     /// Returns the currently active `req_id`, if any.
+    #[allow(dead_code)]
     pub fn active_req_id(&self) -> Option<u64> {
         let guard = self.active.lock().unwrap_or_else(PoisonError::into_inner);
         guard.as_ref().map(|entry| entry.req_id)
@@ -146,6 +150,7 @@ impl TranslatorService {
         })
     }
 
+    #[allow(dead_code)]
     pub fn registry(&self) -> &CancellationRegistry {
         &self.registry
     }
