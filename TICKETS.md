@@ -1,0 +1,14 @@
+# Glossa Ticket Index (`TICKETS.md`)
+
+Progres proyek lengkap dan pemetaan alur kerja berada di [tickets/MAIN_PROGRESS.md](./tickets/MAIN_PROGRESS.md).
+
+| Ticket ID | Title | Folder | Wave | Status |
+| :--- | :--- | :--- | :--- | :--- |
+| TICKET-01 | `Foundation Tauri Solid Tokens` | `tickets/TKT-742-01-foundation-tauri-solid-tokens/ticket.md` | Wave 1 | Todo |
+| TICKET-02 | `Translation Pipeline Tech Shield` | `tickets/TKT-742-02-translation-pipeline-tech-shield/ticket.md` | Wave 2 | Todo |
+| TICKET-03 | `SQLite Wordbook Engine` | `tickets/TKT-742-03-sqlite-wordbook-engine/ticket.md` | Wave 2 | Todo |
+| TICKET-04 | `Win32 Extractor Selection Capsule` | `tickets/TKT-742-04-win32-extractor-selection-capsule/ticket.md` | Wave 2 | Todo |
+| TICKET-05 | `Win32 Magnetic Edge Dock Shell` | `tickets/TKT-742-05-win32-magnetic-edge-dock-shell/ticket.md` | Wave 2 | Todo |
+| TICKET-06 | `UI Unified Translate and States` | `tickets/TKT-742-06-ui-unified-translate-and-states/ticket.md` | Wave 3 | Todo |
+| TICKET-07 | `UI Wordbook and Settings` | `tickets/TKT-742-07-ui-wordbook-and-settings/ticket.md` | Wave 3 | Todo |
+| TICKET-08 | `Snap OCR Wiring and Release` | `tickets/TKT-742-08-snap-ocr-wiring-and-release/ticket.md` | Wave 4 | Todo |

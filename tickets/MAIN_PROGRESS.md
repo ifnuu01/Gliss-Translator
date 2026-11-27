@@ -1,0 +1,79 @@
+# Glossa Project Progress & Execution Plan (`tickets/MAIN_PROGRESS.md`)
+
+> **Orchestrator Rule**: Main conversation (Antigravity IDE) only maintains planning, tickets, and orchestration on `main`. All application code MUST be implemented inside dedicated **Orca Child Worktrees** (`tkt-742-01` .. `tkt-742-08`) and merged into `main` only after passing verification, `REVIEW_<ticket-id>.md`, and `penjelasan.md`.
+
+---
+
+## 1. Executive Summary
+
+**Glossa** adalah aplikasi Windows 11 ultra-ringan (**Tauri v2 + SolidJS ~7 KB + Tailwind CSS v4 + embedded SQLite `rusqlite` + Win32 Direct2D native overlays**) dengan tiga pengalaman terintegrasi dalam tampilan **Raycast Monochrome Smoked Glass** (`#252525` ke `#141414`, 100% English UI Chrome):
+
+1. **Always-on-Top Magnetic Edge Dock (`G`)**: Tab `44x44px` (`WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE`) yang menempel di tepi kiri (`rounded-r-full`) atau kanan (`rounded-l-full`) layar, berubah menjadi lingkaran penuh saat di-drag, meluncur magnetis ke tepi terdekat di dalam `rcWork`, serta mendukung `Idle Edge Peek` (`6px`).
+2. **Global Selection Mini-Capsule**: Kapsul `34px` (`WS_EX_NOACTIVATE`) tepat di bawah teks terpilih berisi `[ G Translate Alt+Q | Save Word ]`, ditenagai ekstraksi zero-history (`UIAutomation` lalu fallback `Ctrl+C` dengan `ExcludeClipboardContentFromMonitorProcessing`), tanpa membaca nama aplikasi sumber.
+3. **Unified Bidirectional Translate & Lifelong Wordbook**: Satu WebView2 dengan `TrySuspend` saat idle; panel Split Card 2-arah (`EN <-> ID`, `Tech-Safe`, `[ Casual | Formal ]`, scrollbar-free CSS `mask` fade, `Copy Translation [Enter] | Save [Ctrl+S]`) serta Wordbook permanen (`Search saved words...`, `[ All | Today ]`, grup `Today / Yesterday / Earlier`).
+
+---
+
+## 2. Host Toolchain Readiness & Pre-Execution Flow Audit
+
+- **Toolchain Saat Ini**: `Node v24.21.0` dan `npm 11.19.0` sudah terpasang; `rustc`/`cargo` belum terpasang di host (`TKT-742-01` wajib mengecek/memasang `Rustlang.Rustup` + menyiapkan `MockBridge` di `src/lib/ipc.ts` agar frontend worktree dapat berjalan independen).
+- **6 Hasil Audit Alur yang Dikunci ke Tiket**:
+  1. `MockBridge` otomatis di `src/lib/ipc.ts` bila `!("__TAURI_INTERNALS__" in window)` sehingga `npm run test` dan `npm run build` di Wave 3 tidak tergantung Rust daemon.
+  2. Prioritas penempatan Pop-up deterministik: `Pinned` > `Edge Dock` (`12px` ke arah dalam `rcWork`) > `Selection Cursor` (`10px` di bawah area seleksi, clamped inside `rcWork`).
+  3. Penjaga race blur-vs-click `150ms` (`last_blur_hide_ms`) agar klik pada `Edge Dock` tidak menutup lalu membuka ulang pop-up, dan `WM_ACTIVATE(WA_INACTIVE)` tidak menyembunyikan jendela saat `pinned == true`.
+  4. Auto-detect bahasa (`>= 2` kata) tunduk pada `directionLockedByUser` yang terkunci otomatis ketika pengguna menekan tombol Swap (`⇄` / `Alt+S`).
+  5. Sub-selection aware `Save [Ctrl+S]`: jika ada sorotan kata di `<textarea>` kiri, hanya frasa tersebut yang disimpan ke SQLite (`term` dibatasi `240` karakter).
+  6. Dilarang memakai `WH_MOUSE_LL` / `WH_KEYBOARD_LL`; seluruh deteksi memakai out-of-context `SetWinEventHook` + `RegisterHotKey`.
+
+---
+
+## 3. Wave Execution DAG (Dependensi & Paralelisme)
+
+```mermaid
+flowchart TD
+    W1["Wave 1: TKT-742-01\nFoundation, Tauri v2, SolidJS Shell,\nDesign Tokens & IPC Contracts (P0)"]
+    W2A["Wave 2: TKT-742-02\nTranslation Pipeline,\nTech-Safe Shield & Tone"]
+    W2B["Wave 2: TKT-742-03\nSQLite Wordbook Engine\n(rusqlite + Date Buckets)"]
+    W2C["Wave 2: TKT-742-04\nWin32 Text Extractor,\nUIPI Check & Selection Capsule"]
+    W2D["Wave 2: TKT-742-05\nWin32 Magnetic Edge Dock,\nZ-Order Keeper & Window Shell"]
+    W3A["Wave 3: TKT-742-06\nUI Unified TranslateView,\nShimmer & Status Notice"]
+    W3B["Wave 3: TKT-742-07\nUI WordbookView &\nSettingsView"]
+    W4["Wave 4: TKT-742-08\nSnap OCR (Windows.Media.Ocr),\nTray, E2E Wiring & Release"]
+
+    W1 --> W2A
+    W1 --> W2B
+    W1 --> W2C
+    W1 --> W2D
+    W1 --> W3A
+    W1 --> W3B
+    W2A --> W4
+    W2B --> W4
+    W2C --> W4
+    W2D --> W4
+    W3A --> W4
+    W3B --> W4
+```
+
+---
+
+## 4. Master Ticket Progress Table
+
+| Code | Folder | Title | Wave | Depends On | Assigned Agent | Status | Deliverable |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| `TKT-742-01` | [TKT-742-01-foundation-tauri-solid-tokens](./TKT-742-01-foundation-tauri-solid-tokens/ticket.md) | Foundation: Tauri v2, SolidJS Primitives, Tokens & IPC Contracts | Wave 1 (P0) | None | `agy` | `TODO` | Pending (`penjelasan.md`) |
+| `TKT-742-02` | [TKT-742-02-translation-pipeline-tech-shield](./TKT-742-02-translation-pipeline-tech-shield/ticket.md) | Rust Translation Pipeline, Tech-Safe Shield, Tone & Cancellation | Wave 2 (P1) | `TKT-742-01` | `agy` | `TODO` | Pending (`penjelasan.md`) |
+| `TKT-742-03` | [TKT-742-03-sqlite-wordbook-engine](./TKT-742-03-sqlite-wordbook-engine/ticket.md) | SQLite Wordbook Engine, Upsert & Chronological Date Buckets | Wave 2 (P1) | `TKT-742-01` | `agy` | `TODO` | Pending (`penjelasan.md`) |
+| `TKT-742-04` | [TKT-742-04-win32-extractor-selection-capsule](./TKT-742-04-win32-extractor-selection-capsule/ticket.md) | Win32 Zero-History Extractor, UIPI Check & Selection Capsule | Wave 2 (P1) | `TKT-742-01` | `agy` | `TODO` | Pending (`penjelasan.md`) |
+| `TKT-742-05` | [TKT-742-05-win32-magnetic-edge-dock-shell](./TKT-742-05-win32-magnetic-edge-dock-shell/ticket.md) | Win32 Magnetic Edge Dock, Z-Order Keeper & Window Shell | Wave 2 (P1) | `TKT-742-01` | `agy` | `TODO` | Pending (`penjelasan.md`) |
+| `TKT-742-06` | [TKT-742-06-ui-unified-translate-and-states](./TKT-742-06-ui-unified-translate-and-states/ticket.md) | SolidJS UI: Unified Translate Split Card, Shimmer & Notices | Wave 3 (P1) | `TKT-742-01` | `agy` | `TODO` | Pending (`penjelasan.md`) |
+| `TKT-742-07` | [TKT-742-07-ui-wordbook-and-settings](./TKT-742-07-ui-wordbook-and-settings/ticket.md) | SolidJS UI: Lifelong Wordbook & Raycast Settings View | Wave 3 (P1) | `TKT-742-01` | `agy` | `TODO` | Pending (`penjelasan.md`) |
+| `TKT-742-08` | [TKT-742-08-snap-ocr-wiring-and-release](./TKT-742-08-snap-ocr-wiring-and-release/ticket.md) | Windows.Media.Ocr Snap, System Tray, E2E Wiring & Release | Wave 4 (P1) | `TKT-742-02`..`07` | `agy` | `TODO` | Pending (`penjelasan.md`) |
+
+---
+
+## 5. Reference Artifacts Locked Before Execution
+
+- UI Interactive Prototype: [design-refs/popup_ui_prototype.html](../design-refs/popup_ui_prototype.html)
+- Design System & CSS Spec: [design-refs/DESIGN.md](../design-refs/DESIGN.md)
+- System Design, Code Contracts & Sequence Diagrams: [design-refs/ARCHITECTURE.md](../design-refs/ARCHITECTURE.md)
+- Brand Mark SVG (Folded Monolith G): [design-refs/glossa-logo.svg](../design-refs/glossa-logo.svg)

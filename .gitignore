@@ -1,0 +1,17 @@
+# Dependencies & build outputs
+node_modules/
+dist/
+src-tauri/target/
+src-tauri/gen/
+
+# Local runtime databases & logs
+*.db
+*.db-shm
+*.db-wal
+*.log
+
+# Environment & OS metadata
+.env
+.env.*
+.DS_Store
+Thumbs.db
