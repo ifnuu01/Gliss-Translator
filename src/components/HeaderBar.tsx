@@ -137,6 +137,7 @@ export const HeaderBar: Component<HeaderBarProps> = (props) => {
             class="rc-tone-drawer"
             data-open={String(isToneDrawerOpen())}
             aria-hidden={!isToneDrawerOpen()}
+            title="Switch between Casual and Formal English tone (works on Google GTX and AI providers)"
           >
             <GlidingSegmented
               options={TONE_OPTIONS}

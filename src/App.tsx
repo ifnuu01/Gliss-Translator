@@ -316,7 +316,7 @@ export const App: Component<AppProps> = (props) => {
       data-testid="glossa-app-shell"
       data-theme={config().theme}
       data-active-view={view()}
-      class="raycast-shell relative w-screen h-screen overflow-hidden flex flex-col bg-transparent p-0"
+      class="raycast-shell relative w-screen h-screen overflow-hidden flex flex-col bg-transparent p-[1px]"
     >
       <div
         ref={(el) => {

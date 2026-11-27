@@ -18,6 +18,7 @@ export interface TranslateRequest {
   direction: Direction;
   techSafe: boolean;
   tone: ReplyTone;
+  directionLocked?: boolean;
 }
 
 export interface TranslateResponse {

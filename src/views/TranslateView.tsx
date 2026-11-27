@@ -16,6 +16,7 @@ import {
   minimizeToEdgeDock,
   normalizeGlossaError,
   saveWord,
+  setWindowCompactMode,
   translateText,
 } from "../lib/ipc";
 import type { AppConfig, Direction, ReplyTone } from "../lib/types";
@@ -277,6 +278,31 @@ const ENGLISH_MARKERS: ReadonlySet<string> = new Set([
   "although",
   "since",
   "unless",
+  "none",
+  "existing",
+  "remain",
+  "fully",
+  "changes",
+  "breaking",
+  "support",
+  "supports",
+  "default",
+  "enable",
+  "enabled",
+  "disable",
+  "disabled",
+  "update",
+  "updated",
+  "remove",
+  "removed",
+  "return",
+  "returns",
+  "compatible",
+  "backwards",
+  "backward",
+  "layout",
+  "schema",
+  "contracts",
 ]);
 
 export function detectDirectionFromText(text: string): Direction | null {
@@ -370,6 +396,7 @@ export const TranslateView: Component<TranslateViewProps> = (props) => {
   const [tone, setTone] = createSignal<ReplyTone>(props.config?.defaultTone ?? "casual");
   const [localPinned, setLocalPinned] = createSignal<boolean>(props.pinned ?? false);
   const [compactMode, setCompactMode] = createSignal<boolean>(false);
+  const [isShortWindow, setIsShortWindow] = createSignal<boolean>(false);
 
   const isPinned = (): boolean => props.pinned ?? localPinned();
 
@@ -394,6 +421,7 @@ export const TranslateView: Component<TranslateViewProps> = (props) => {
   const [liveStatus, setLiveStatus] = createSignal<string>("");
   const [localSavedDelta, setLocalSavedDelta] = createSignal<number>(0);
 
+  let windowRef: HTMLDivElement | undefined;
   let textareaRef: HTMLTextAreaElement | undefined;
   let currentReqId = 0;
   let debounceTimer: ReturnType<typeof setTimeout> | undefined;
@@ -476,6 +504,7 @@ export const TranslateView: Component<TranslateViewProps> = (props) => {
         direction: reqDirection,
         techSafe: reqTechSafe,
         tone: reqTone,
+        directionLocked: directionLockedByUser(),
       });
 
       if (reqId !== currentReqId || response.reqId !== currentReqId) {
@@ -779,11 +808,43 @@ export const TranslateView: Component<TranslateViewProps> = (props) => {
     }
   });
 
+  const handleToggleCompactMode = (): void => {
+    const nextCompact = !(compactMode() || isShortWindow());
+    setCompactMode(nextCompact);
+    if (!nextCompact) {
+      setIsShortWindow(false);
+    }
+    void setWindowCompactMode(nextCompact).catch((err: unknown) => {
+      console.warn("Failed to synchronize compact mode window size:", err);
+    });
+  };
+
   onMount(() => {
     syncTextareaHeight();
+    let resizeObserver: ResizeObserver | undefined;
+    if (typeof ResizeObserver !== "undefined" && windowRef) {
+      resizeObserver = new ResizeObserver((entries) => {
+        for (const entry of entries) {
+          const height = entry.contentRect.height;
+          if (height > 0) {
+            setIsShortWindow(height <= 455);
+          }
+        }
+      });
+      resizeObserver.observe(windowRef);
+    }
+
     const initial = sourceText().trim();
     if (initial.length > 0) {
-      void executeTranslation(initial);
+      let dir = direction();
+      if (props.initialDirection === undefined) {
+        const detected = detectDirectionFromText(initial);
+        if (detected !== null) {
+          dir = detected;
+          setDirection(detected);
+        }
+      }
+      void executeTranslation(initial, { direction: dir });
     }
 
     const handleGlobalKeyDown = (event: KeyboardEvent): void => {
@@ -832,6 +893,7 @@ export const TranslateView: Component<TranslateViewProps> = (props) => {
 
     window.addEventListener("keydown", handleGlobalKeyDown);
     onCleanup(() => {
+      resizeObserver?.disconnect();
       window.removeEventListener("keydown", handleGlobalKeyDown);
       clearDebounce();
       if (swapTimer !== undefined) {
@@ -850,7 +912,12 @@ export const TranslateView: Component<TranslateViewProps> = (props) => {
   });
 
   return (
-    <div class="raycast-window w-full h-full flex flex-col overflow-hidden text-left">
+    <div
+      ref={(el) => {
+        windowRef = el;
+      }}
+      class="raycast-window w-full h-full flex flex-col overflow-hidden text-left"
+    >
       <HeaderBar
         direction={direction()}
         title={isLoading() ? "Translating..." : undefined}
@@ -1059,7 +1126,7 @@ export const TranslateView: Component<TranslateViewProps> = (props) => {
         </div>
       </div>
 
-      <Show when={!compactMode()}>
+      <Show when={!compactMode() && !isShortWindow()}>
         <div data-testid="quick-actions-section" class="rc-quick-actions-wrap px-4 pb-3.5 shrink-0">
           <div class="px-2 pb-1.5 text-[11.5px] font-medium" style={{ color: "var(--text-muted)" }}>
             Quick Actions
@@ -1224,8 +1291,8 @@ export const TranslateView: Component<TranslateViewProps> = (props) => {
       </Show>
 
       <BottomCapsuleBar
-        compactMode={compactMode()}
-        onToggleCompactMode={() => setCompactMode((prev) => !prev)}
+        compactMode={compactMode() || isShortWindow()}
+        onToggleCompactMode={handleToggleCompactMode}
         onOpenSettings={props.onOpenSettings}
         onMinimizeToDock={props.onMinimizeToDock ? handleMinimizeToDock : undefined}
         loading={isLoading()}

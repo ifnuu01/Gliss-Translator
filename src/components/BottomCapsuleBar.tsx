@@ -38,7 +38,7 @@ export const BottomCapsuleBar: Component<BottomCapsuleBarProps> = (props) => {
 
   return (
     <div
-      class="rc-footer-pad flex items-center justify-between gap-2 px-4 py-3 border-t shrink-0"
+      class="rc-footer-pad flex items-center justify-between gap-2 px-4 pt-3 pb-3.5 border-t shrink-0"
       style={{ "border-color": "var(--divider)" }}
     >
       <div class="flex items-center gap-1.5 shrink-0">

@@ -48,6 +48,10 @@ pub const GESTURE_DOUBLE_CLICK_MAX_DIST_PX: i32 = 6;
 /// the Selection Mini-Capsule clears the highlighted text line cleanly.
 pub const CURSOR_ANCHOR_HALF_HEIGHT_DIP: i32 = 16;
 
+/// Vertical padding in DIPs (`+/-18` DIP) applied around drag selection bounds when UIA
+/// `GetBoundingRectangles` is unavailable so multi-line drags never get overlapped by the capsule.
+pub const DRAG_ANCHOR_PAD_DIP: i32 = 18;
+
 /// Win32 timer identifier used internally on the hook thread to flush debounced selections.
 const DEBOUNCE_TIMER_ID: usize = 0x7424;
 
@@ -80,6 +84,7 @@ pub enum SelectionHookEvent {
 pub struct SelectionDebouncer {
     debounce_ms: u64,
     pending_since_ms: Option<u64>,
+    pending_start: Option<SelectionPoint>,
     pending_anchor: Option<SelectionPoint>,
     pending_saw_ibeam: bool,
 }
@@ -89,6 +94,7 @@ impl SelectionDebouncer {
         Self {
             debounce_ms,
             pending_since_ms: None,
+            pending_start: None,
             pending_anchor: None,
             pending_saw_ibeam: false,
         }
@@ -96,7 +102,7 @@ impl SelectionDebouncer {
 
     /// Records a new selection change event, resetting the debounce timer.
     pub fn on_selection_changed(&mut self, now_ms: u64, anchor: SelectionPoint) {
-        self.on_selection_changed_with_ibeam(now_ms, anchor, false);
+        self.on_selection_changed_with_drag(now_ms, None, anchor, false);
     }
 
     /// Records a new selection change event along with whether an I-beam cursor was observed.
@@ -106,7 +112,21 @@ impl SelectionDebouncer {
         anchor: SelectionPoint,
         saw_ibeam: bool,
     ) {
+        self.on_selection_changed_with_drag(now_ms, None, anchor, saw_ibeam);
+    }
+
+    /// Records a selection change event with optional drag start coordinates and I-beam flag.
+    pub fn on_selection_changed_with_drag(
+        &mut self,
+        now_ms: u64,
+        start_pt: Option<SelectionPoint>,
+        anchor: SelectionPoint,
+        saw_ibeam: bool,
+    ) {
         self.pending_since_ms = Some(now_ms);
+        if start_pt.is_some() {
+            self.pending_start = start_pt;
+        }
         self.pending_anchor = Some(anchor);
         self.pending_saw_ibeam = self.pending_saw_ibeam || saw_ibeam;
     }
@@ -114,23 +134,38 @@ impl SelectionDebouncer {
     /// Cancels any pending debounced selection when scrolling begins.
     pub fn on_scroll_start(&mut self) {
         self.pending_since_ms = None;
+        self.pending_start = None;
         self.pending_anchor = None;
         self.pending_saw_ibeam = false;
     }
 
     /// Returns `Some(anchor)` once at least `debounce_ms` has elapsed since the latest event.
     pub fn poll_ready(&mut self, now_ms: u64) -> Option<SelectionPoint> {
-        self.poll_ready_with_ibeam(now_ms).map(|(pt, _)| pt)
+        self.poll_ready_with_drag(now_ms).map(|(_, pt, _)| pt)
     }
 
     /// Returns `Some((anchor, saw_ibeam))` once at least `debounce_ms` has elapsed.
+    #[allow(dead_code)]
     pub fn poll_ready_with_ibeam(&mut self, now_ms: u64) -> Option<(SelectionPoint, bool)> {
+        self.poll_ready_with_drag(now_ms)
+            .map(|(_, pt, saw_ibeam)| (pt, saw_ibeam))
+    }
+
+    /// Returns `Some((drag_start, anchor, saw_ibeam))` once at least `debounce_ms` has elapsed.
+    pub fn poll_ready_with_drag(
+        &mut self,
+        now_ms: u64,
+    ) -> Option<(Option<SelectionPoint>, SelectionPoint, bool)> {
         let since = self.pending_since_ms?;
         if now_ms.saturating_sub(since) >= self.debounce_ms {
             self.pending_since_ms = None;
+            let start_pt = self.pending_start.take();
             let saw_ibeam = self.pending_saw_ibeam;
             self.pending_saw_ibeam = false;
-            return self.pending_anchor.take().map(|pt| (pt, saw_ibeam));
+            return self
+                .pending_anchor
+                .take()
+                .map(|pt| (start_pt, pt, saw_ibeam));
         }
         None
     }
@@ -143,6 +178,7 @@ impl SelectionDebouncer {
 /// Candidate emitted by `PointerSelectionGesture` after a drag (`>= 6px`) or double-click release.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GestureCandidate {
+    pub start_pt: Option<SelectionPoint>,
     pub anchor: SelectionPoint,
     pub saw_ibeam: bool,
 }
@@ -226,6 +262,7 @@ impl PointerSelectionGesture {
             self.last_click_ms = None;
             self.last_click_pt = None;
             return Some(GestureCandidate {
+                start_pt: Some(self.down_pt),
                 anchor: cursor,
                 saw_ibeam,
             });
@@ -249,6 +286,7 @@ impl PointerSelectionGesture {
             self.last_click_ms = None;
             self.last_click_pt = None;
             return Some(GestureCandidate {
+                start_pt: None,
                 anchor: cursor,
                 saw_ibeam,
             });
@@ -262,6 +300,7 @@ impl PointerSelectionGesture {
 
 /// Expands a cursor coordinate vertically by `+/-16` DIP (scaled by monitor `dpi`) so the
 /// Selection Mini-Capsule still clears the highlighted text line when UIA bounding rect is absent.
+#[allow(dead_code)]
 pub fn padded_cursor_anchor(pt: SelectionPoint, dpi: u32) -> ScreenRect {
     let pad = scale_dip(CURSOR_ANCHOR_HALF_HEIGHT_DIP, dpi).max(1);
     ScreenRect {
@@ -269,6 +308,32 @@ pub fn padded_cursor_anchor(pt: SelectionPoint, dpi: u32) -> ScreenRect {
         top: pt.y.saturating_sub(pad),
         right: pt.x,
         bottom: pt.y.saturating_add(pad),
+    }
+}
+
+/// Builds a padded bounding rectangle spanning an optional drag start point and the release point
+/// (`+/-18` DIP vertically) so multi-line drags in Electron/VS Code webviews without UIA
+/// `GetBoundingRectangles` are never overlapped by the Selection Mini-Capsule.
+pub fn drag_padded_anchor(
+    start: Option<SelectionPoint>,
+    end: SelectionPoint,
+    dpi: u32,
+) -> ScreenRect {
+    let pad = scale_dip(DRAG_ANCHOR_PAD_DIP, dpi).max(1);
+    let (left, right, min_y, max_y) = match start {
+        Some(s) => (
+            s.x.min(end.x),
+            s.x.max(end.x),
+            s.y.min(end.y),
+            s.y.max(end.y),
+        ),
+        None => (end.x, end.x, end.y, end.y),
+    };
+    ScreenRect {
+        left,
+        top: min_y.saturating_sub(pad),
+        right,
+        bottom: max_y.saturating_add(pad),
     }
 }
 
@@ -497,8 +562,9 @@ fn poll_pointer_gesture() {
             .gesture
             .poll(now_ms, lbutton_down, cursor, ibeam, own_fg)
         {
-            state.debouncer.on_selection_changed_with_ibeam(
+            state.debouncer.on_selection_changed_with_drag(
                 now_ms,
+                candidate.start_pt,
                 candidate.anchor,
                 candidate.saw_ibeam,
             );
@@ -512,12 +578,12 @@ fn flush_debounced_selection() {
         let mut borrow = slot.borrow_mut();
         let state = borrow.as_mut()?;
         let now_ms = state.now_ms();
-        let ready = state.debouncer.poll_ready_with_ibeam(now_ms)?;
+        let ready = state.debouncer.poll_ready_with_drag(now_ms)?;
         state.clear_debounce_timer();
         Some(ready)
     });
 
-    let Some((pt, saw_ibeam)) = ready else {
+    let Some((drag_start, pt, saw_ibeam)) = ready else {
         return;
     };
 
@@ -542,7 +608,7 @@ fn flush_debounced_selection() {
             let dpi = monitor_metrics_for_point(PointPx::new(pt.x, pt.y))
                 .map(|m| m.dpi)
                 .unwrap_or(BASE_DPI);
-            padded_cursor_anchor(pt, dpi)
+            drag_padded_anchor(drag_start, pt, dpi)
         });
     let preview_text = uia_snap.map(|snap| snap.text);
 
@@ -798,6 +864,7 @@ mod tests {
         assert_eq!(
             g.poll(180, false, SelectionPoint { x: 280, y: 300 }, false, false),
             Some(GestureCandidate {
+                start_pt: Some(SelectionPoint { x: 200, y: 300 }),
                 anchor: SelectionPoint { x: 280, y: 300 },
                 saw_ibeam: true,
             })
@@ -821,6 +888,7 @@ mod tests {
         assert_eq!(
             g.poll(540, false, SelectionPoint { x: 403, y: 300 }, false, false),
             Some(GestureCandidate {
+                start_pt: None,
                 anchor: SelectionPoint { x: 403, y: 300 },
                 saw_ibeam: false,
             })
@@ -834,6 +902,49 @@ mod tests {
         assert_eq!(
             g.poll(740, false, SelectionPoint { x: 220, y: 100 }, true, true),
             None
+        );
+    }
+
+    #[test]
+    fn drag_padded_anchor_spans_multiline_forward_and_reverse_drags_with_18_dip_padding() {
+        let start = SelectionPoint { x: 320, y: 200 };
+        let end = SelectionPoint { x: 180, y: 260 };
+
+        // Forward/reverse drag produces min/max bounds with +/-18 DIP padding at 96 DPI.
+        let rect_96 = drag_padded_anchor(Some(start), end, 96);
+        assert_eq!(rect_96.left, 180);
+        assert_eq!(rect_96.right, 320);
+        assert_eq!(rect_96.top, 200 - 18);
+        assert_eq!(rect_96.bottom, 260 + 18);
+
+        // At 144 DPI (150%), vertical padding scales to 27px.
+        let rect_144 = drag_padded_anchor(Some(end), start, 144);
+        assert_eq!(rect_144.left, 180);
+        assert_eq!(rect_144.right, 320);
+        assert_eq!(rect_144.top, 200 - 27);
+        assert_eq!(rect_144.bottom, 260 + 27);
+
+        // Single-point fallback (double-click) pads end point symmetrically.
+        let single = drag_padded_anchor(None, end, 96);
+        assert_eq!(single.left, end.x);
+        assert_eq!(single.right, end.x);
+        assert_eq!(single.top, end.y - 18);
+        assert_eq!(single.bottom, end.y + 18);
+    }
+
+    #[test]
+    fn debouncer_preserves_drag_start_across_follow_up_win_events() {
+        let mut debouncer = SelectionDebouncer::new(SELECTION_DEBOUNCE_MS);
+        let start = SelectionPoint { x: 100, y: 120 };
+        let end = SelectionPoint { x: 350, y: 180 };
+
+        debouncer.on_selection_changed_with_drag(1000, Some(start), end, true);
+        // Subsequent WinEvent without drag start preserves the recorded drag_start.
+        debouncer.on_selection_changed_with_ibeam(1020, end, false);
+
+        assert_eq!(
+            debouncer.poll_ready_with_drag(1100),
+            Some((Some(start), end, true))
         );
     }
 }

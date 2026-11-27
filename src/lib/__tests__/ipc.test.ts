@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { invoke } from "@tauri-apps/api/core";
 import {
+  bulkDeleteWords,
   cancelTranslation,
   copyCleanText,
   deleteWord,
@@ -15,6 +16,7 @@ import {
   saveConfig,
   saveWord,
   setEdgeDockState,
+  setWindowCompactMode,
   setWindowPinned,
   translateText,
   triggerSnapOcr,
@@ -120,6 +122,16 @@ describe("ipc dual-mode bridge", () => {
     await deleteWord(savedLong.id);
     const afterDelete = await queryWordbook("", "all");
     expect(afterDelete.totalCount).toBe(6);
+
+    await expect(bulkDeleteWords([])).rejects.toMatchObject({ code: "INVALID_INPUT" });
+    await expect(bulkDeleteWords([101, 0])).rejects.toMatchObject({ code: "INVALID_INPUT" });
+    const removedCount = await bulkDeleteWords([101, 102]);
+    expect(removedCount).toBe(2);
+    const afterBulk = await queryWordbook("", "all");
+    expect(afterBulk.totalCount).toBe(4);
+
+    // Compact mode is a safe no-op in MockBridge.
+    await expect(setWindowCompactMode(true)).resolves.toBeUndefined();
   });
 
   it("persists config, edge dock clamping, pin, copy, and ocr in MockBridge", async () => {
@@ -190,6 +202,14 @@ describe("ipc dual-mode bridge", () => {
       code: "ELEVATED_WINDOW_RESTRICTED",
       message: "Elevated window blocked clipboard access.",
     });
+
+    mockedInvoke.mockResolvedValueOnce(2);
+    await expect(bulkDeleteWords([101, 102])).resolves.toBe(2);
+    expect(mockedInvoke).toHaveBeenCalledWith("bulk_delete_words", { ids: [101, 102] });
+
+    mockedInvoke.mockResolvedValueOnce(undefined);
+    await expect(setWindowCompactMode(true)).resolves.toBeUndefined();
+    expect(mockedInvoke).toHaveBeenCalledWith("set_window_compact_mode", { compact: true });
   });
 
   it("normalizes unknown errors cleanly without suppressing context", () => {

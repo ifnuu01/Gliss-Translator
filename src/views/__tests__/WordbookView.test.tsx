@@ -163,9 +163,10 @@ describe("WordbookView", () => {
     expect(rows[1].getAttribute("data-selected")).toBe("true");
   });
 
-  it("deletes a word entry via deleteWord and refreshes the list", async () => {
+  it("opens confirmation modal before single-word delete, supports Cancel and Esc-only close, and deletes on confirm", async () => {
     const deleteSpy = vi.spyOn(ipc, "deleteWord");
-    render(() => <WordbookView onBack={vi.fn()} />);
+    const onBack = vi.fn();
+    render(() => <WordbookView onBack={onBack} />);
 
     await waitFor(() => {
       expect(screen.getByText("caveat")).toBeTruthy();
@@ -174,12 +175,87 @@ describe("WordbookView", () => {
     const deleteBtn = screen.getByRole("button", { name: "Delete caveat" });
     fireEvent.click(deleteBtn);
 
+    // Confirmation modal opens without calling deleteWord yet.
+    const modal = screen.getByTestId("wb-delete-confirm-modal");
+    expect(modal.getAttribute("role")).toBe("alertdialog");
+    expect(modal.getAttribute("aria-modal")).toBe("true");
+    expect(modal.textContent).toContain("Delete word?");
+    expect(modal.textContent).toContain("caveat");
+    expect(deleteSpy).not.toHaveBeenCalled();
+
+    // Cancel closes modal without deleting.
+    fireEvent.click(screen.getByTestId("wb-cancel-delete-btn"));
+    expect(screen.queryByTestId("wb-delete-confirm-modal")).toBeNull();
+    expect(deleteSpy).not.toHaveBeenCalled();
+
+    // Re-open and press Escape: closes ONLY modal without exiting Wordbook!
+    fireEvent.click(deleteBtn);
+    expect(screen.getByTestId("wb-delete-confirm-modal")).toBeTruthy();
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByTestId("wb-delete-confirm-modal")).toBeNull();
+    expect(onBack).not.toHaveBeenCalled();
+    expect(deleteSpy).not.toHaveBeenCalled();
+
+    // Confirm delete executes deleteWord and refreshes list.
+    fireEvent.click(deleteBtn);
+    fireEvent.click(screen.getByTestId("wb-confirm-delete-btn"));
+
     await waitFor(() => {
       expect(deleteSpy).toHaveBeenCalledWith(103);
       expect(screen.queryByText("caveat")).toBeNull();
     });
 
     expect(screen.getByTestId("wb-count-badge").textContent).toBe("5");
+  });
+
+  it("supports bulk selection mode, Select All / Clear, confirmation modal, and transactional bulk delete", async () => {
+    const bulkSpy = vi.spyOn(ipc, "bulkDeleteWords");
+    const onBack = vi.fn();
+    render(() => <WordbookView onBack={onBack} />);
+
+    await waitFor(() => {
+      expect(screen.getByText("idempotent")).toBeTruthy();
+    });
+
+    // Enter select mode.
+    const selectModeBtn = screen.getByTestId("wb-select-mode-btn");
+    fireEvent.click(selectModeBtn);
+
+    expect(screen.getByTestId("wb-bulk-action-bar")).toBeTruthy();
+    const bulkDeleteBtn = screen.getByTestId("wb-bulk-delete-btn") as HTMLButtonElement;
+    expect(bulkDeleteBtn.disabled).toBe(true);
+
+    // Select All selects all 6 visible rows; Clear resets selection.
+    fireEvent.click(screen.getByTestId("wb-select-all-btn"));
+    expect(screen.getByTestId("wb-selected-count").textContent).toBe("6 selected");
+    expect(bulkDeleteBtn.disabled).toBe(false);
+
+    fireEvent.click(screen.getByTestId("wb-clear-selection-btn"));
+    expect(screen.getByTestId("wb-selected-count").textContent).toBe("0 selected");
+    expect(bulkDeleteBtn.disabled).toBe(true);
+
+    // Select two specific rows via checkboxes.
+    fireEvent.click(screen.getByTestId("wb-select-row-101"));
+    fireEvent.click(screen.getByTestId("wb-select-row-102"));
+    expect(screen.getByTestId("wb-selected-count").textContent).toBe("2 selected");
+
+    // Click Delete Selected -> opens confirmation modal.
+    fireEvent.click(bulkDeleteBtn);
+    const modal = screen.getByTestId("wb-delete-confirm-modal");
+    expect(modal.textContent).toContain("Delete 2 words?");
+    expect(bulkSpy).not.toHaveBeenCalled();
+
+    // Confirm bulk delete.
+    fireEvent.click(screen.getByTestId("wb-confirm-delete-btn"));
+
+    await waitFor(() => {
+      expect(bulkSpy).toHaveBeenCalledWith(expect.arrayContaining([101, 102]));
+      expect(screen.queryByText("idempotent")).toBeNull();
+      expect(screen.queryByText("ephemeral")).toBeNull();
+    });
+
+    expect(screen.getByTestId("wb-count-badge").textContent).toBe("4");
+    expect(screen.queryByTestId("wb-bulk-action-bar")).toBeNull();
   });
 
   it("guards speechSynthesis safely when absent and speaks when available", async () => {
@@ -419,6 +495,7 @@ describe("SettingsView", () => {
     expect(
       screen.getByTestId("settings-drag-region").hasAttribute("data-tauri-drag-region"),
     ).toBe(true);
+    expect(screen.queryByText("Raycast Monochrome")).toBeNull();
     const settingsScroll = document.getElementById("settings-scroll-area");
     expect(settingsScroll?.classList.contains("flex-1")).toBe(true);
     expect(settingsScroll?.classList.contains("min-h-0")).toBe(true);
