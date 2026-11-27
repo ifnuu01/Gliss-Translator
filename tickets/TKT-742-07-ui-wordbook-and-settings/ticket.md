@@ -1,7 +1,7 @@
 ---
 id: TKT-742-07-ui-wordbook-and-settings
 title: SolidJS UI: Lifelong Wordbook & Raycast Settings View
-status: TODO
+status: DONE
 priority: P1
 assignee: AI Worker (agy)
 created_at: 2026-11-27
@@ -13,7 +13,7 @@ tags: [frontend, solidjs, wordbook, settings, raycast, accessibility]
 * **Type**: Frontend / UI
 * **Assigned Agent**: `agy`
 * **File Targets**: `src/views/WordbookView.tsx`, `src/views/SettingsView.tsx`, `src/views/__tests__/WordbookView.test.tsx`
-* **Status**: Todo
+* **Status**: Done
 
 # TKT-742-07: SolidJS UI: Lifelong Wordbook & Raycast Settings View
 

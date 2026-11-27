@@ -1,7 +1,7 @@
 ---
 id: TKT-742-06-ui-unified-translate-and-states
 title: SolidJS UI: Unified Translate Split Card, Shimmer & Status Notices
-status: TODO
+status: DONE
 priority: P1
 assignee: AI Worker (agy)
 created_at: 2026-11-27
@@ -13,7 +13,7 @@ tags: [frontend, solidjs, translate-ui, raycast, animations, accessibility]
 * **Type**: Frontend / UI
 * **Assigned Agent**: `agy`
 * **File Targets**: `src/components/HeaderBar.tsx`, `src/components/BottomCapsuleBar.tsx`, `src/views/TranslateView.tsx`, `src/views/StatusNoticeView.tsx`, `src/views/__tests__/TranslateView.test.tsx`
-* **Status**: Todo
+* **Status**: Done
 
 # TKT-742-06: SolidJS UI: Unified Translate Split Card, Shimmer & Status Notices
 

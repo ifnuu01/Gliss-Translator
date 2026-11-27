@@ -65,18 +65,18 @@ flowchart TD
 | `TKT-742-03` | [TKT-742-03-sqlite-wordbook-engine](./TKT-742-03-sqlite-wordbook-engine/ticket.md) | SQLite Wordbook Engine, Upsert & Chronological Date Buckets | Wave 2 (P1) | `TKT-742-01` | `agy` | `DONE` | [penjelasan.md](./TKT-742-03-sqlite-wordbook-engine/penjelasan.md) |
 | `TKT-742-04` | [TKT-742-04-win32-extractor-selection-capsule](./TKT-742-04-win32-extractor-selection-capsule/ticket.md) | Win32 Zero-History Extractor, UIPI Check & Selection Capsule | Wave 2 (P1) | `TKT-742-01` | `agy` | `DONE` | [penjelasan.md](./TKT-742-04-win32-extractor-selection-capsule/penjelasan.md) |
 | `TKT-742-05` | [TKT-742-05-win32-magnetic-edge-dock-shell](./TKT-742-05-win32-magnetic-edge-dock-shell/ticket.md) | Win32 Magnetic Edge Dock, Z-Order Keeper & Window Shell | Wave 2 (P1) | `TKT-742-01` | `agy` | `DONE` | [penjelasan.md](./TKT-742-05-win32-magnetic-edge-dock-shell/penjelasan.md) |
-| `TKT-742-06` | [TKT-742-06-ui-unified-translate-and-states](./TKT-742-06-ui-unified-translate-and-states/ticket.md) | SolidJS UI: Unified Translate Split Card, Shimmer & Notices | Wave 3 (P1) | `TKT-742-01` | `agy` | `TODO` | Pending (`penjelasan.md`) |
-| `TKT-742-07` | [TKT-742-07-ui-wordbook-and-settings](./TKT-742-07-ui-wordbook-and-settings/ticket.md) | SolidJS UI: Lifelong Wordbook & Raycast Settings View | Wave 3 (P1) | `TKT-742-01` | `agy` | `TODO` | Pending (`penjelasan.md`) |
+| `TKT-742-06` | [TKT-742-06-ui-unified-translate-and-states](./TKT-742-06-ui-unified-translate-and-states/ticket.md) | SolidJS UI: Unified Translate Split Card, Shimmer & Notices | Wave 3 (P1) | `TKT-742-01` | `agy` | `DONE` | [penjelasan.md](./TKT-742-06-ui-unified-translate-and-states/penjelasan.md) |
+| `TKT-742-07` | [TKT-742-07-ui-wordbook-and-settings](./TKT-742-07-ui-wordbook-and-settings/ticket.md) | SolidJS UI: Lifelong Wordbook & Raycast Settings View | Wave 3 (P1) | `TKT-742-01` | `agy` | `DONE` | [penjelasan.md](./TKT-742-07-ui-wordbook-and-settings/penjelasan.md) |
 | `TKT-742-08` | [TKT-742-08-snap-ocr-wiring-and-release](./TKT-742-08-snap-ocr-wiring-and-release/ticket.md) | Windows.Media.Ocr Snap, System Tray, E2E Wiring & Release | Wave 4 (P1) | `TKT-742-02`..`07` | `agy` | `TODO` | Pending (`penjelasan.md`) |
 
 ---
 
-## 5. Wave Execution Status (5 / 8 Done = 62.5%)
+## 5. Wave Execution Status (7 / 8 Done = 87.5%)
 
 - **Wave 1 (`TKT-742-01`)**: `DONE` & merged (`7aad36e`).
 - **Wave 2 (`TKT-742-02`, `03`, `04`, `05`)**: `DONE` & merged to `main` (`cargo test`: 115 passed, 0 failed; `cargo clippy -- -D warnings`: 0 warnings).
-- **Wave 3 (`TKT-742-06`, `07`)**: Ready for parallel execution (`todo` worktrees synced to `main`).
-- **Wave 4 (`TKT-742-08`)**: Pending Wave 2 + Wave 3 completion.
+- **Wave 3 (`TKT-742-06`, `07`)**: `DONE` & merged to `main` (`npm run test`: 31 passed across 4 files; `npm run typecheck` & `vite build` clean).
+- **Wave 4 (`TKT-742-08`)**: Ready for final Snap OCR, Tray, E2E App.tsx & main.rs wiring, and Windows 11 NSIS release build.
 
 ---
 
