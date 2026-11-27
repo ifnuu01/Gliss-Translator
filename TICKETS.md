@@ -11,4 +11,4 @@ Progres proyek lengkap dan pemetaan alur kerja berada di [tickets/MAIN_PROGRESS.
 | TICKET-05 | `Win32 Magnetic Edge Dock Shell` | `tickets/TKT-742-05-win32-magnetic-edge-dock-shell/ticket.md` | Wave 2 | Done |
 | TICKET-06 | `UI Unified Translate and States` | `tickets/TKT-742-06-ui-unified-translate-and-states/ticket.md` | Wave 3 | Done |
 | TICKET-07 | `UI Wordbook and Settings` | `tickets/TKT-742-07-ui-wordbook-and-settings/ticket.md` | Wave 3 | Done |
-| TICKET-08 | `Snap OCR Wiring and Release` | `tickets/TKT-742-08-snap-ocr-wiring-and-release/ticket.md` | Wave 4 | Todo |
+| TICKET-08 | `Snap OCR Wiring and Release` | `tickets/TKT-742-08-snap-ocr-wiring-and-release/ticket.md` | Wave 4 | Done |

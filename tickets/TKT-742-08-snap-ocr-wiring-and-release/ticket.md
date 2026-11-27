@@ -1,7 +1,7 @@
 ---
 id: TKT-742-08-snap-ocr-wiring-and-release
 title: Windows.Media.Ocr Snap, System Tray, E2E Wiring & Release
-status: TODO
+status: DONE
 priority: P1
 assignee: AI Worker (agy)
 created_at: 2026-11-27
@@ -19,7 +19,7 @@ tags: [integration, ocr, tray, e2e, release, tauri]
 * **Type**: Fullstack / Integration & Release
 * **Assigned Agent**: `agy`
 * **File Targets**: `src-tauri/src/platform/ocr_win.rs`, `src-tauri/src/platform/mod.rs`, `src-tauri/src/ipc.rs`, `src-tauri/src/main.rs`, `src/App.tsx`, `src/__tests__/App.integration.test.tsx`
-* **Status**: Todo
+* **Status**: Done
 
 # TKT-742-08: Windows.Media.Ocr Snap, System Tray, E2E Wiring & Release
 

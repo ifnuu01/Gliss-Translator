@@ -67,16 +67,16 @@ flowchart TD
 | `TKT-742-05` | [TKT-742-05-win32-magnetic-edge-dock-shell](./TKT-742-05-win32-magnetic-edge-dock-shell/ticket.md) | Win32 Magnetic Edge Dock, Z-Order Keeper & Window Shell | Wave 2 (P1) | `TKT-742-01` | `agy` | `DONE` | [penjelasan.md](./TKT-742-05-win32-magnetic-edge-dock-shell/penjelasan.md) |
 | `TKT-742-06` | [TKT-742-06-ui-unified-translate-and-states](./TKT-742-06-ui-unified-translate-and-states/ticket.md) | SolidJS UI: Unified Translate Split Card, Shimmer & Notices | Wave 3 (P1) | `TKT-742-01` | `agy` | `DONE` | [penjelasan.md](./TKT-742-06-ui-unified-translate-and-states/penjelasan.md) |
 | `TKT-742-07` | [TKT-742-07-ui-wordbook-and-settings](./TKT-742-07-ui-wordbook-and-settings/ticket.md) | SolidJS UI: Lifelong Wordbook & Raycast Settings View | Wave 3 (P1) | `TKT-742-01` | `agy` | `DONE` | [penjelasan.md](./TKT-742-07-ui-wordbook-and-settings/penjelasan.md) |
-| `TKT-742-08` | [TKT-742-08-snap-ocr-wiring-and-release](./TKT-742-08-snap-ocr-wiring-and-release/ticket.md) | Windows.Media.Ocr Snap, System Tray, E2E Wiring & Release | Wave 4 (P1) | `TKT-742-02`..`07` | `agy` | `TODO` | Pending (`penjelasan.md`) |
+| `TKT-742-08` | [TKT-742-08-snap-ocr-wiring-and-release](./TKT-742-08-snap-ocr-wiring-and-release/ticket.md) | Windows.Media.Ocr Snap, System Tray, E2E Wiring & Release | Wave 4 (P1) | `TKT-742-02`..`07` | `agy` | `DONE` | [penjelasan.md](./TKT-742-08-snap-ocr-wiring-and-release/penjelasan.md) |
 
 ---
 
-## 5. Wave Execution Status (7 / 8 Done = 87.5%)
+## 5. Wave Execution Status (8 / 8 Done = 100%)
 
 - **Wave 1 (`TKT-742-01`)**: `DONE` & merged (`7aad36e`).
-- **Wave 2 (`TKT-742-02`, `03`, `04`, `05`)**: `DONE` & merged to `main` (`cargo test`: 115 passed, 0 failed; `cargo clippy -- -D warnings`: 0 warnings).
-- **Wave 3 (`TKT-742-06`, `07`)**: `DONE` & merged to `main` (`npm run test`: 31 passed across 4 files; `npm run typecheck` & `vite build` clean).
-- **Wave 4 (`TKT-742-08`)**: Ready for final Snap OCR, Tray, E2E App.tsx & main.rs wiring, and Windows 11 NSIS release build.
+- **Wave 2 (`TKT-742-02`, `03`, `04`, `05`)**: `DONE` & merged (`eae4aa3`, `cargo test`: 115 passed).
+- **Wave 3 (`TKT-742-06`, `07`)**: `DONE` & merged (`a8aaa3f`, `npm run test`: 31 passed).
+- **Wave 4 (`TKT-742-08`)**: `DONE` & merged to `main` (`npm run test`: 36 passed across 5 files; `cargo test`: 123 passed; `cargo clippy -- -D warnings`: 0 warnings). Release outputs built cleanly: `src-tauri/target/release/glossa.exe` (`7,600,640` bytes / `7.25 MiB`) and `src-tauri/target/release/bundle/nsis/Glossa_0.1.0_x64-setup.exe` (`2,726,153` bytes / `2.60 MiB`).
 
 ---
 
