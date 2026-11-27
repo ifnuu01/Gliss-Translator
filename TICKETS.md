@@ -4,7 +4,7 @@ Progres proyek lengkap dan pemetaan alur kerja berada di [tickets/MAIN_PROGRESS.
 
 | Ticket ID | Title | Folder | Wave | Status |
 | :--- | :--- | :--- | :--- | :--- |
-| TICKET-01 | `Foundation Tauri Solid Tokens` | `tickets/TKT-742-01-foundation-tauri-solid-tokens/ticket.md` | Wave 1 | Todo |
+| TICKET-01 | `Foundation Tauri Solid Tokens` | `tickets/TKT-742-01-foundation-tauri-solid-tokens/ticket.md` | Wave 1 | Done |
 | TICKET-02 | `Translation Pipeline Tech Shield` | `tickets/TKT-742-02-translation-pipeline-tech-shield/ticket.md` | Wave 2 | Todo |
 | TICKET-03 | `SQLite Wordbook Engine` | `tickets/TKT-742-03-sqlite-wordbook-engine/ticket.md` | Wave 2 | Todo |
 | TICKET-04 | `Win32 Extractor Selection Capsule` | `tickets/TKT-742-04-win32-extractor-selection-capsule/ticket.md` | Wave 2 | Todo |

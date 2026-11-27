@@ -1,7 +1,7 @@
 ---
 id: TKT-742-01-foundation-tauri-solid-tokens
 title: Foundation: Tauri v2, SolidJS Primitives, Design Tokens & IPC Contracts
-status: TODO
+status: DONE
 priority: P0
 assignee: AI Worker (agy)
 created_at: 2026-11-27
@@ -13,7 +13,7 @@ tags: [foundation, tauri, solidjs, tailwind, ipc, config]
 * **Type**: Core / Foundation
 * **Assigned Agent**: `agy`
 * **File Targets**: `package.json`, `tsconfig.json`, `vite.config.ts`, `vitest.config.ts`, `index.html`, `src/index.tsx`, `src/App.tsx`, `src/lib/types.ts`, `src/lib/ipc.ts`, `src/styles/app.css`, `src/components/BrandMark.tsx`, `src/components/GlidingSegmented.tsx`, `src/components/ScrollMaskArea.tsx`, `src-tauri/Cargo.toml`, `src-tauri/tauri.conf.json`, `src-tauri/build.rs`, `src-tauri/src/main.rs`, `src-tauri/src/ipc.rs`, `src-tauri/src/config.rs`, `src-tauri/icons/*`
-* **Status**: Todo
+* **Status**: Done
 
 # TKT-742-01: Foundation: Tauri v2, SolidJS Primitives, Design Tokens & IPC Contracts
 

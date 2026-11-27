@@ -16,7 +16,7 @@
 
 ## 2. Host Toolchain Readiness & Pre-Execution Flow Audit
 
-- **Toolchain Saat Ini**: `Node v24.21.0` dan `npm 11.19.0` sudah terpasang; `rustc`/`cargo` belum terpasang di host (`TKT-742-01` wajib mengecek/memasang `Rustlang.Rustup` + menyiapkan `MockBridge` di `src/lib/ipc.ts` agar frontend worktree dapat berjalan independen).
+- **Toolchain Saat Ini**: `Node v24.21.0`, `npm 11.19.0`, `rustc 1.100.0`, `cargo 1.100.0`, dan `WinLibs GCC 16.2.0 (UCRT)` sudah terpasang dan terverifikasi; `MockBridge` deterministik di `src/lib/ipc.ts` aktif saat `__TAURI_INTERNALS__` tidak tersedia agar frontend worktree tetap berjalan independen.
 - **6 Hasil Audit Alur yang Dikunci ke Tiket**:
   1. `MockBridge` otomatis di `src/lib/ipc.ts` bila `!("__TAURI_INTERNALS__" in window)` sehingga `npm run test` dan `npm run build` di Wave 3 tidak tergantung Rust daemon.
   2. Prioritas penempatan Pop-up deterministik: `Pinned` > `Edge Dock` (`12px` ke arah dalam `rcWork`) > `Selection Cursor` (`10px` di bawah area seleksi, clamped inside `rcWork`).
@@ -60,7 +60,7 @@ flowchart TD
 
 | Code | Folder | Title | Wave | Depends On | Assigned Agent | Status | Deliverable |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| `TKT-742-01` | [TKT-742-01-foundation-tauri-solid-tokens](./TKT-742-01-foundation-tauri-solid-tokens/ticket.md) | Foundation: Tauri v2, SolidJS Primitives, Tokens & IPC Contracts | Wave 1 (P0) | None | `agy` | `TODO` | Pending (`penjelasan.md`) |
+| `TKT-742-01` | [TKT-742-01-foundation-tauri-solid-tokens](./TKT-742-01-foundation-tauri-solid-tokens/ticket.md) | Foundation: Tauri v2, SolidJS Primitives, Tokens & IPC Contracts | Wave 1 (P0) | None | `agy` | `DONE` | [penjelasan.md](./TKT-742-01-foundation-tauri-solid-tokens/penjelasan.md) |
 | `TKT-742-02` | [TKT-742-02-translation-pipeline-tech-shield](./TKT-742-02-translation-pipeline-tech-shield/ticket.md) | Rust Translation Pipeline, Tech-Safe Shield, Tone & Cancellation | Wave 2 (P1) | `TKT-742-01` | `agy` | `TODO` | Pending (`penjelasan.md`) |
 | `TKT-742-03` | [TKT-742-03-sqlite-wordbook-engine](./TKT-742-03-sqlite-wordbook-engine/ticket.md) | SQLite Wordbook Engine, Upsert & Chronological Date Buckets | Wave 2 (P1) | `TKT-742-01` | `agy` | `TODO` | Pending (`penjelasan.md`) |
 | `TKT-742-04` | [TKT-742-04-win32-extractor-selection-capsule](./TKT-742-04-win32-extractor-selection-capsule/ticket.md) | Win32 Zero-History Extractor, UIPI Check & Selection Capsule | Wave 2 (P1) | `TKT-742-01` | `agy` | `TODO` | Pending (`penjelasan.md`) |
