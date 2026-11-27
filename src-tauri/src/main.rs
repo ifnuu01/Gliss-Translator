@@ -172,55 +172,66 @@ impl ShellRuntime {
         }
     }
 
+    fn run_on_main_window<F>(&self, task: F)
+    where
+        F: FnOnce(tauri::WebviewWindow) + Send + 'static,
+    {
+        let app = self.app.clone();
+        let _ = self.app.run_on_main_thread(move || {
+            if let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) {
+                task(window);
+            }
+        });
+    }
+
     fn position_and_show_main(&self, trigger: AnchorTrigger, needs_resume: bool) {
-        let Some(window) = self.app.get_webview_window(MAIN_WINDOW_LABEL) else {
-            return;
+        let (pinned, pinned_origin) = {
+            let guard = self
+                .coordinator
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            (guard.is_pinned(), guard.pinned_origin())
         };
 
-        if needs_resume {
-            let _ = resume_webview(&window);
-        }
-
-        let probe_point = match trigger {
-            AnchorTrigger::EdgeDock { dock_rect, .. } => {
-                PointPx::new(dock_rect.center_x(), dock_rect.center_y())
+        self.run_on_main_window(move |window| {
+            if needs_resume {
+                let _ = resume_webview(&window);
             }
-            AnchorTrigger::Selection { selection_rect } => {
-                PointPx::new(selection_rect.center_x(), selection_rect.center_y())
-            }
-            AnchorTrigger::Cursor { cursor } => cursor,
-        };
 
-        let popup_size = window
-            .outer_size()
-            .map(|sz| SizePx::new(sz.width as i32, sz.height as i32))
-            .unwrap_or(SizePx::new(720, 560));
-
-        if let Ok(metrics) = monitor_metrics_for_point(probe_point) {
-            let (pinned, pinned_origin) = {
-                let guard = self
-                    .coordinator
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner);
-                (guard.is_pinned(), guard.pinned_origin())
+            let probe_point = match trigger {
+                AnchorTrigger::EdgeDock { dock_rect, .. } => {
+                    PointPx::new(dock_rect.center_x(), dock_rect.center_y())
+                }
+                AnchorTrigger::Selection { selection_rect } => {
+                    PointPx::new(selection_rect.center_x(), selection_rect.center_y())
+                }
+                AnchorTrigger::Cursor { cursor } => cursor,
             };
 
-            let origin = compute_popup_anchor(PopupAnchorRequest {
-                pinned,
-                pinned_origin,
-                trigger,
-                popup_size,
-                work_area: metrics.work_area,
-                dpi: metrics.dpi,
-            });
+            let popup_size = window
+                .outer_size()
+                .map(|sz| SizePx::new(sz.width as i32, sz.height as i32))
+                .unwrap_or(SizePx::new(680, 476));
 
-            let _ = window.set_position(Position::Physical(PhysicalPosition::new(
-                origin.x, origin.y,
-            )));
-        }
+            if let Ok(metrics) = monitor_metrics_for_point(probe_point) {
+                let origin = compute_popup_anchor(PopupAnchorRequest {
+                    pinned,
+                    pinned_origin,
+                    trigger,
+                    popup_size,
+                    work_area: metrics.work_area,
+                    dpi: metrics.dpi,
+                });
 
-        let _ = window.show();
-        let _ = window.set_focus();
+                let _ = window.set_position(Position::Physical(PhysicalPosition::new(
+                    origin.x, origin.y,
+                )));
+            }
+
+            let _ = window.unminimize();
+            let _ = window.show();
+            let _ = window.set_focus();
+        });
     }
 
     fn show_explicit(&self, trigger: AnchorTrigger) {
@@ -242,9 +253,9 @@ impl ShellRuntime {
                 .unwrap_or_else(PoisonError::into_inner);
             guard.on_explicit_hide(self.now_ms());
         }
-        if let Some(window) = self.app.get_webview_window(MAIN_WINDOW_LABEL) {
+        self.run_on_main_window(|window| {
             let _ = window.hide();
-        }
+        });
     }
 
     fn handle_toggle(&self, trigger: AnchorTrigger) {
@@ -260,9 +271,9 @@ impl ShellRuntime {
                 self.position_and_show_main(trigger, needs_resume);
             }
             ToggleAction::Hide => {
-                if let Some(window) = self.app.get_webview_window(MAIN_WINDOW_LABEL) {
+                self.run_on_main_window(|window| {
                     let _ = window.hide();
-                }
+                });
             }
             ToggleAction::SuppressRecentBlur => {}
         }
@@ -277,9 +288,9 @@ impl ShellRuntime {
             guard.on_blur(self.now_ms())
         };
         if action == BlurAction::Hide {
-            if let Some(window) = self.app.get_webview_window(MAIN_WINDOW_LABEL) {
+            self.run_on_main_window(|window| {
                 let _ = window.hide();
-            }
+            });
         }
     }
 
@@ -859,13 +870,13 @@ impl PlatformBridge for ShellRuntime {
     }
 
     fn on_theme_changed(&self, theme: ThemeMode) {
-        if let Some(window) = self.app.get_webview_window(MAIN_WINDOW_LABEL) {
-            let style = DwmShellStyle {
-                dark_mode: theme == ThemeMode::Dark,
-                ..Default::default()
-            };
+        let style = DwmShellStyle {
+            dark_mode: theme == ThemeMode::Dark,
+            ..Default::default()
+        };
+        self.run_on_main_window(move |window| {
             let _ = apply_dwm_to_webview_window(&window, style);
-        }
+        });
     }
 }
 
@@ -982,7 +993,7 @@ fn main() {
             let app_state = app.state::<AppState>();
             app_state.attach_bridge(Arc::clone(&runtime) as Arc<dyn PlatformBridge>);
 
-            // Apply Windows 11 DWM rounded corners + Acrylic while keeping the window hidden.
+            // Apply frameless transparent DWM shell styling while keeping the window hidden.
             if let Some(main_win) = app.get_webview_window(MAIN_WINDOW_LABEL) {
                 let theme = app_state.config_snapshot().theme;
                 let style = DwmShellStyle {

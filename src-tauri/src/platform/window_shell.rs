@@ -236,8 +236,8 @@ pub struct DwmShellStyle {
 impl Default for DwmShellStyle {
     fn default() -> Self {
         Self {
-            corners: DwmCornerStyle::Round,
-            backdrop: DwmBackdropStyle::Acrylic,
+            corners: DwmCornerStyle::DoNotRound,
+            backdrop: DwmBackdropStyle::None,
             dark_mode: true,
         }
     }
@@ -1115,6 +1115,14 @@ mod tests {
         drop(guard);
 
         assert_eq!(*observed.lock().expect("lock"), vec![true]);
+    }
+
+    #[test]
+    fn dwm_shell_default_disables_outer_backdrop_and_rounding() {
+        let style = DwmShellStyle::default();
+        assert_eq!(style.corners, DwmCornerStyle::DoNotRound);
+        assert_eq!(style.backdrop, DwmBackdropStyle::None);
+        assert!(style.dark_mode);
     }
 
     #[test]

@@ -350,6 +350,8 @@ export interface TranslateViewProps {
   initialText?: string;
   initialDirection?: Direction;
   savedWordCount?: number;
+  pinned?: boolean;
+  onPinnedChange?: (next: boolean) => void;
   onOpenWordbook?: () => void;
   onOpenSettings?: () => void;
   onMinimizeToDock?: () => void;
@@ -366,8 +368,15 @@ export const TranslateView: Component<TranslateViewProps> = (props) => {
   const [directionLockedByUser, setDirectionLockedByUser] = createSignal<boolean>(false);
   const [techSafe, setTechSafe] = createSignal<boolean>(props.config?.techSafe ?? true);
   const [tone, setTone] = createSignal<ReplyTone>(props.config?.defaultTone ?? "casual");
-  const [pinned, setPinned] = createSignal<boolean>(false);
+  const [localPinned, setLocalPinned] = createSignal<boolean>(props.pinned ?? false);
   const [compactMode, setCompactMode] = createSignal<boolean>(false);
+
+  const isPinned = (): boolean => props.pinned ?? localPinned();
+
+  const handlePinnedChange = (next: boolean): void => {
+    setLocalPinned(next);
+    props.onPinnedChange?.(next);
+  };
 
   const [sourceText, setSourceText] = createSignal<string>(props.initialText ?? "");
   const [translatedText, setTranslatedText] = createSignal<string>("");
@@ -565,11 +574,21 @@ export const TranslateView: Component<TranslateViewProps> = (props) => {
     setSwapAngle((angle) => angle + 180);
 
     const commitSwap = (): void => {
+      const prevSource = sourceText();
+      const prevTranslated = translatedText();
+      const shouldSwapContent = prevTranslated.trim().length > 0 && !isLoading();
+
       setDirection(nextDir);
       props.onConfigChange?.({ defaultDirection: nextDir });
       announce(nextDir === "id-en" ? "Indonesian to English" : "English to Indonesian");
-      if (sourceText().trim().length > 0) {
-        void executeTranslation(sourceText(), { direction: nextDir });
+
+      if (shouldSwapContent) {
+        setSourceText(prevTranslated);
+        setTranslatedText(prevSource);
+        syncTextareaHeight();
+        void executeTranslation(prevTranslated, { direction: nextDir });
+      } else if (prevSource.trim().length > 0) {
+        void executeTranslation(prevSource, { direction: nextDir });
       }
     };
 
@@ -831,7 +850,7 @@ export const TranslateView: Component<TranslateViewProps> = (props) => {
   });
 
   return (
-    <div class="raycast-window max-w-[720px] text-left">
+    <div class="raycast-window w-full h-full flex flex-col overflow-hidden text-left">
       <HeaderBar
         direction={direction()}
         title={isLoading() ? "Translating..." : undefined}
@@ -841,8 +860,9 @@ export const TranslateView: Component<TranslateViewProps> = (props) => {
         showToneDrawer={true}
         techSafe={techSafe()}
         onTechSafeChange={handleTechSafeChange}
-        pinned={pinned()}
-        onPinnedChange={setPinned}
+        pinned={isPinned()}
+        onPinnedChange={handlePinnedChange}
+        syncWindowPin={props.onPinnedChange === undefined}
         onBrandClick={props.onMinimizeToDock ? handleMinimizeToDock : undefined}
       />
 
@@ -850,9 +870,9 @@ export const TranslateView: Component<TranslateViewProps> = (props) => {
         {liveStatus()}
       </span>
 
-      <div class="p-4">
-        <div class="raycast-split-pane">
-          <div class="grid grid-cols-1 sm:grid-cols-2 relative">
+      <div class="p-4 flex-1 min-h-0 flex flex-col">
+        <div class="raycast-split-pane flex-1 min-h-0 flex flex-col overflow-hidden">
+          <div class="grid grid-cols-1 sm:grid-cols-2 relative flex-1 min-h-0">
             <span
               aria-hidden="true"
               class="hidden sm:block absolute left-1/2 top-3.5 bottom-[59%] w-[1px] -translate-x-1/2"
@@ -895,13 +915,13 @@ export const TranslateView: Component<TranslateViewProps> = (props) => {
             </button>
 
             <div
-              class="px-5 pt-[18px] pb-[20px] sm:pr-7 flex flex-col justify-between min-h-[164px] border-b sm:border-b-0"
+              class="px-5 pt-[18px] pb-[16px] sm:pr-7 flex flex-col justify-between min-h-0 h-full overflow-hidden border-b sm:border-b-0"
               style={{ "border-color": "var(--divider)" }}
             >
               <label for="glossa-source-input" class="sr-only">
                 Source text
               </label>
-              <ScrollMaskArea class="max-h-[196px]">
+              <ScrollMaskArea class="flex-1 min-h-0">
                 <textarea
                   ref={(el) => {
                     textareaRef = el;
@@ -909,9 +929,10 @@ export const TranslateView: Component<TranslateViewProps> = (props) => {
                   id="glossa-source-input"
                   data-testid="source-textarea"
                   rows={4}
+                  spellcheck={false}
                   value={sourceText()}
                   placeholder="Select text anywhere or type here..."
-                  class="rc-source-textarea rc-swap-fade w-full bg-transparent border-0 p-0 text-left text-[15px] leading-[1.62] font-normal tracking-[-0.008em] focus:outline-none"
+                  class="rc-clean-input rc-source-textarea rc-swap-fade w-full bg-transparent border-0 p-0 text-left text-[15px] leading-[1.62] font-normal tracking-[-0.008em] focus:outline-none"
                   style={{
                     color: "var(--text-source)",
                     ...fadeStyle("left"),
@@ -920,7 +941,7 @@ export const TranslateView: Component<TranslateViewProps> = (props) => {
                 />
               </ScrollMaskArea>
 
-              <div class="mt-3.5 flex justify-center">
+              <div class="mt-3 flex justify-center shrink-0">
                 <button
                   type="button"
                   data-testid="src-lang-pill-btn"
@@ -935,7 +956,7 @@ export const TranslateView: Component<TranslateViewProps> = (props) => {
               </div>
             </div>
 
-            <div class="px-5 pt-[18px] pb-[20px] sm:pl-7 flex flex-col justify-between min-h-[164px] relative">
+            <div class="px-5 pt-[18px] pb-[16px] sm:pl-7 flex flex-col justify-between min-h-0 h-full overflow-hidden relative">
               <Show when={!isLoading() && translatedText().trim().length > 0}>
                 <button
                   type="button"
@@ -969,7 +990,7 @@ export const TranslateView: Component<TranslateViewProps> = (props) => {
                 role="region"
                 tabIndex={0}
                 ariaLabel="Translation output"
-                class="max-h-[196px] pr-6"
+                class="flex-1 min-h-0 pr-6"
               >
                 <Show
                   when={isLoading()}
@@ -1023,7 +1044,7 @@ export const TranslateView: Component<TranslateViewProps> = (props) => {
                 </Show>
               </ScrollMaskArea>
 
-              <div class="mt-3.5 flex justify-center">
+              <div class="mt-3 flex justify-center shrink-0">
                 <button
                   type="button"
                   data-testid="tgt-lang-pill-btn"
@@ -1042,7 +1063,7 @@ export const TranslateView: Component<TranslateViewProps> = (props) => {
       </div>
 
       <Show when={!compactMode()}>
-        <div data-testid="quick-actions-section" class="px-4 pb-3.5">
+        <div data-testid="quick-actions-section" class="px-4 pb-3.5 shrink-0">
           <div class="px-2 pb-1.5 text-[11.5px] font-medium" style={{ color: "var(--text-muted)" }}>
             Quick Actions
           </div>

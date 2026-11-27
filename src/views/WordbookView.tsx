@@ -19,6 +19,7 @@ import {
   queryWordbook,
 } from "../lib/ipc";
 import type { DateBucket, WordEntry, WordbookFilter } from "../lib/types";
+import { startWindowDragFromMouseDown } from "../lib/windowControls";
 
 const SEARCH_DEBOUNCE_MS = 120;
 const MAX_RENDERED_WORDS = 300;
@@ -291,10 +292,20 @@ export const WordbookView: Component<WordbookViewProps> = (props) => {
   return (
     <section
       aria-label="Wordbook"
-      class={props.class ? `raycast-window max-w-[700px] ${props.class}` : "raycast-window max-w-[700px]"}
+      class={
+        props.class
+          ? `raycast-window w-full h-full flex flex-col overflow-hidden ${props.class}`
+          : "raycast-window w-full h-full flex flex-col overflow-hidden"
+      }
     >
-      <header class="border-b" style={{ "border-color": "var(--divider)" }}>
-        <div class="flex items-center justify-between gap-3 px-5 py-3 border-b" style={{ "border-color": "var(--divider)" }}>
+      <header class="border-b shrink-0" style={{ "border-color": "var(--divider)" }}>
+        <div
+          data-testid="wordbook-drag-region"
+          data-tauri-drag-region=""
+          onMouseDown={startWindowDragFromMouseDown}
+          class="flex items-center justify-between gap-3 px-5 py-3 border-b select-none"
+          style={{ "border-color": "var(--divider)" }}
+        >
           <div class="flex items-center gap-2.5 min-w-0">
             <span class="inline-flex items-center justify-center shrink-0" style={{ color: "var(--text-primary)" }}>
               <BrandMark size={18} />
@@ -322,7 +333,7 @@ export const WordbookView: Component<WordbookViewProps> = (props) => {
           </div>
         </div>
 
-        <div class="flex items-center gap-2.5 px-5 py-2.5">
+        <div class="rc-search-bar flex items-center gap-2.5 px-5 py-2.5">
           <svg
             aria-hidden="true"
             width="14"
@@ -354,7 +365,7 @@ export const WordbookView: Component<WordbookViewProps> = (props) => {
             spellcheck={false}
             onInput={(event) => handleSearchInput(event.currentTarget.value)}
             onKeyDown={handleArrowNavigation}
-            class="w-full bg-transparent border-0 p-0 text-[14px] focus:outline-none"
+            class="rc-clean-input w-full bg-transparent border-0 p-0 text-[14px] focus:outline-none"
             style={{ color: "var(--text-primary)" }}
           />
           <Show when={query().length > 0}>
@@ -393,7 +404,7 @@ export const WordbookView: Component<WordbookViewProps> = (props) => {
         role="region"
         tabIndex={0}
         ariaLabel="Saved vocabulary list"
-        class="px-3.5 py-2.5 max-h-[304px]"
+        class="px-3.5 py-2.5 flex-1 min-h-0"
         onKeyDown={handleArrowNavigation}
       >
         <Show
@@ -589,7 +600,7 @@ export const WordbookView: Component<WordbookViewProps> = (props) => {
       </ScrollMaskArea>
 
       <footer
-        class="flex items-center justify-between px-4 py-3 border-t"
+        class="flex items-center justify-between px-4 py-3 border-t shrink-0"
         style={{ "border-color": "var(--divider)" }}
       >
         <div class="flex items-center gap-3 min-w-0">

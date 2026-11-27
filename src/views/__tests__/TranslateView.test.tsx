@@ -77,10 +77,25 @@ describe("TranslateView & StatusNoticeView", () => {
     expect(fullText).not.toContain("Aksi Cepat");
     expect(fullText).not.toContain("Batal");
 
+    const windowRoot = container.querySelector(".raycast-window");
+    expect(windowRoot).toBeTruthy();
+    expect(windowRoot?.classList.contains("w-full")).toBe(true);
+    expect(windowRoot?.classList.contains("h-full")).toBe(true);
+    expect(windowRoot?.classList.contains("max-w-[720px]")).toBe(false);
+
+    const headerDragRegion = getByTestId("header-drag-region");
+    expect(headerDragRegion.hasAttribute("data-tauri-drag-region")).toBe(true);
+
+    const sourceInput = getByTestId("source-textarea");
+    expect(sourceInput.classList.contains("rc-clean-input")).toBe(true);
+    expect(sourceInput.getAttribute("spellcheck")).toBe("false");
+
     const scrollAreas = container.querySelectorAll(".rc-scroll-area");
     expect(scrollAreas.length).toBe(2);
     scrollAreas.forEach((area) => {
-      expect(area.classList.contains("max-h-[196px]")).toBe(true);
+      expect(area.classList.contains("flex-1")).toBe(true);
+      expect(area.classList.contains("min-h-0")).toBe(true);
+      expect(area.classList.contains("max-h-[196px]")).toBe(false);
     });
 
     const targetText = getByTestId("translate-target-text");
@@ -131,6 +146,22 @@ describe("TranslateView & StatusNoticeView", () => {
     await flushMicrotasks();
     expect(pinBtn.getAttribute("aria-pressed")).toBe("false");
     expect(pinSpy).toHaveBeenCalledWith(false);
+  });
+
+  it("supports controlled pinned and onPinnedChange props without duplicate IPC calls", async () => {
+    const pinSpy = vi.spyOn(ipc, "setWindowPinned").mockResolvedValue();
+    const onPinnedChange = vi.fn();
+    const { getByTestId } = render(() => (
+      <TranslateView pinned={true} onPinnedChange={onPinnedChange} />
+    ));
+
+    const pinBtn = getByTestId("header-pin-btn");
+    expect(pinBtn.getAttribute("aria-pressed")).toBe("true");
+
+    fireEvent.click(pinBtn);
+    await flushMicrotasks();
+    expect(onPinnedChange).toHaveBeenCalledWith(false);
+    expect(pinSpy).not.toHaveBeenCalled();
   });
 
   it("swaps languages with 180deg rotation, 135ms crossfade, Casual/Formal drawer on id-en, and locks directionLockedByUser", async () => {
@@ -191,6 +222,46 @@ describe("TranslateView & StatusNoticeView", () => {
 
     expect(getByTestId("header-direction-label").textContent).toBe("Indonesian to English");
     expect(getByTestId("tone-drawer").getAttribute("data-open")).toBe("true");
+  });
+
+  it("swaps non-empty translated text into source textarea and re-translates in flipped direction", async () => {
+    mockReducedMotion(true);
+    const translateSpy = vi
+      .spyOn(ipc, "translateText")
+      .mockResolvedValueOnce({
+        reqId: 1,
+        translatedText: "Periksa ulang pengaturan koneksi.",
+      })
+      .mockResolvedValueOnce({
+        reqId: 2,
+        translatedText: "Double-check the connection settings.",
+      });
+
+    const { getByTestId } = render(() => (
+      <TranslateView initialText="Check the connection settings again." />
+    ));
+    await flushMicrotasks();
+
+    const textarea = getByTestId("source-textarea") as HTMLTextAreaElement;
+    expect(textarea.value).toBe("Check the connection settings again.");
+    expect(getByTestId("translate-target-text").textContent).toBe(
+      "Periksa ulang pengaturan koneksi.",
+    );
+
+    fireEvent.click(getByTestId("center-swap-btn"));
+    await flushMicrotasks();
+
+    expect(getByTestId("header-direction-label").textContent).toBe("Indonesian to English");
+    expect(textarea.value).toBe("Periksa ulang pengaturan koneksi.");
+    expect(translateSpy).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        text: "Periksa ulang pengaturan koneksi.",
+        direction: "id-en",
+      }),
+    );
+    expect(getByTestId("translate-target-text").textContent).toBe(
+      "Double-check the connection settings.",
+    );
   });
 
   it("auto-detects language only at >= 2 natural words when directionLockedByUser is false", async () => {

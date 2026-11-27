@@ -3,6 +3,7 @@ import { BrandMark } from "./BrandMark";
 import { GlidingSegmented, type SegmentedOption } from "./GlidingSegmented";
 import { setWindowPinned } from "../lib/ipc";
 import type { Direction, ReplyTone } from "../lib/types";
+import { startWindowDragFromMouseDown } from "../lib/windowControls";
 
 const TONE_OPTIONS: readonly [SegmentedOption<ReplyTone>, SegmentedOption<ReplyTone>] = [
   { value: "casual", label: "Casual" },
@@ -83,7 +84,10 @@ export const HeaderBar: Component<HeaderBarProps> = (props) => {
 
   return (
     <div
-      class="flex items-center justify-between px-5 py-3 border-b"
+      data-testid="header-drag-region"
+      data-tauri-drag-region=""
+      onMouseDown={startWindowDragFromMouseDown}
+      class="flex items-center justify-between px-5 py-3 border-b shrink-0 select-none"
       style={{ "border-color": "var(--divider)" }}
     >
       <div class="flex items-center gap-2.5 min-w-0">

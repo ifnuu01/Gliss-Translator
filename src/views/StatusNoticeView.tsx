@@ -116,7 +116,7 @@ export const StatusNoticeView: Component<StatusNoticeViewProps> = (props) => {
   return (
     <div
       data-testid={`status-notice-${props.mode}`}
-      class="raycast-window max-w-[540px] text-left"
+      class="raycast-window w-full h-full flex flex-col overflow-hidden text-left"
     >
       <HeaderBar
         title={isElevated() ? "Elevated Window Notice" : "Ready to Translate"}
@@ -125,9 +125,10 @@ export const StatusNoticeView: Component<StatusNoticeViewProps> = (props) => {
         onTechSafeChange={handleTechSafeChange}
         pinned={pinned()}
         onPinnedChange={handlePinnedChange}
+        syncWindowPin={props.onPinnedChange === undefined}
       />
 
-      <div class="p-4">
+      <div class="p-4 flex-1 min-h-0 overflow-y-auto flex flex-col justify-center">
         <Show
           when={isElevated()}
           fallback={
