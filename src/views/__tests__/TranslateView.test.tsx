@@ -201,7 +201,7 @@ describe("TranslateView & StatusNoticeView", () => {
     fireEvent.input(textarea, {
       target: { value: "Ensure every retry handler remains idempotent" },
     });
-    vi.advanceTimersByTime(220);
+    vi.advanceTimersByTime(300);
     await flushMicrotasks();
 
     expect(getByTestId("header-direction-label").textContent).toBe("Indonesian to English");
@@ -282,7 +282,7 @@ describe("TranslateView & StatusNoticeView", () => {
     expect(getByTestId("tone-drawer").getAttribute("data-open")).toBe("true");
   });
 
-  it("debounces typing at 220ms, drops stale reqId responses, renders shimmer, and cancels via Esc", async () => {
+  it("debounces typing at 300ms, drops stale reqId responses, renders shimmer, and cancels via Esc", async () => {
     const d1 = createDeferred<TranslateResponse>();
     const d2 = createDeferred<TranslateResponse>();
     const d3 = createDeferred<TranslateResponse>();
@@ -306,7 +306,7 @@ describe("TranslateView & StatusNoticeView", () => {
     const textarea = getByTestId("source-textarea") as HTMLTextAreaElement;
 
     fireEvent.input(textarea, { target: { value: "first query" } });
-    vi.advanceTimersByTime(200);
+    vi.advanceTimersByTime(280);
     expect(translateSpy).not.toHaveBeenCalled();
 
     vi.advanceTimersByTime(20);
@@ -318,7 +318,7 @@ describe("TranslateView & StatusNoticeView", () => {
 
     // Type again while req 1 is still in flight
     fireEvent.input(textarea, { target: { value: "second query" } });
-    vi.advanceTimersByTime(220);
+    vi.advanceTimersByTime(300);
     expect(translateSpy).toHaveBeenCalledTimes(2);
     expect(translateSpy.mock.calls[1][0].reqId).toBe(2);
 
@@ -333,7 +333,7 @@ describe("TranslateView & StatusNoticeView", () => {
 
     // Trigger req 3 and cancel with Esc while shimmer is active
     fireEvent.input(textarea, { target: { value: "third query" } });
-    vi.advanceTimersByTime(220);
+    vi.advanceTimersByTime(300);
     expect(translateSpy).toHaveBeenCalledTimes(3);
     expect(getByTestId("translate-loading-shimmer")).toBeTruthy();
 
@@ -406,7 +406,7 @@ describe("TranslateView & StatusNoticeView", () => {
       translatedText: "Long translated meaning",
     });
     fireEvent.input(textarea, { target: { value: longSource } });
-    vi.advanceTimersByTime(220);
+    vi.advanceTimersByTime(300);
     await flushMicrotasks();
 
     textarea.setSelectionRange(0, 0);
@@ -554,11 +554,19 @@ describe("TranslateView & StatusNoticeView", () => {
     expect(compactTooltip?.classList.contains("rc-tooltip-start")).toBe(true);
 
     const settingsRender = render(() => (
-      <TranslateView onOpenSettings={() => {}} />
+      <TranslateView onOpenSettings={() => {}} onMinimizeToDock={() => {}} />
     ));
     const settingsSvg = settingsRender.getByTestId("bottom-settings-btn").querySelector("svg");
     expect(settingsSvg?.getAttribute("viewBox")).toBe("0 0 24 24");
     expect(settingsSvg?.querySelectorAll("path").length).toBe(2);
+
+    const dockBtn = settingsRender.getByTestId("bottom-dock-btn");
+    expect(dockBtn.getAttribute("aria-label")).toBe("Hide window to Edge Dock");
+    expect(dockBtn.querySelector(".rc-tooltip")?.textContent?.trim()).toBe("Hide Window");
+    const dockSvg = dockBtn.querySelector("svg");
+    expect(dockSvg?.getAttribute("viewBox")).toBe("0 0 16 16");
+    expect(dockSvg?.querySelectorAll("rect").length).toBe(0);
+    expect(dockSvg?.querySelectorAll("path").length).toBe(3);
     settingsRender.unmount();
   });
 

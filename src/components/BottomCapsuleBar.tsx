@@ -135,7 +135,7 @@ export const BottomCapsuleBar: Component<BottomCapsuleBarProps> = (props) => {
           <button
             type="button"
             data-testid="bottom-dock-btn"
-            aria-label="Minimize to Edge Dock"
+            aria-label="Hide window to Edge Dock"
             class="circle-btn-wrap hit-44 hit-center hit-compact-y relative"
             onClick={() => props.onMinimizeToDock?.()}
           >
@@ -147,16 +147,17 @@ export const BottomCapsuleBar: Component<BottomCapsuleBarProps> = (props) => {
                 viewBox="0 0 16 16"
                 fill="none"
                 stroke="currentColor"
-                stroke-width="1.5"
+                stroke-width="1.55"
                 stroke-linecap="round"
                 stroke-linejoin="round"
               >
-                <rect x="2.5" y="3" width="11" height="10" rx="2" />
-                <path d="M10.5 3v10" />
+                <path d="M8 2.75v6.5" />
+                <path d="M5.25 6.75L8 9.5l2.75-2.75" />
+                <path d="M3.25 12.25h9.5" />
               </svg>
             </span>
             <span class="rc-tooltip z-20" aria-hidden="true">
-              Edge Dock
+              Hide Window
             </span>
           </button>
         </Show>

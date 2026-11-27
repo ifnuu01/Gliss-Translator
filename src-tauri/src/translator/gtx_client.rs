@@ -13,6 +13,8 @@ use crate::config::Direction;
 use crate::ipc::{ErrorCode, GlossaError};
 
 pub const GTX_DEFAULT_ENDPOINT: &str = "https://translate.googleapis.com/translate_a/single";
+pub const MYMEMORY_DEFAULT_ENDPOINT: &str = "https://api.mymemory.translated.net/get";
+pub const MYMEMORY_MAX_CHUNK_CHARS: usize = 500;
 pub const HTTP_TIMEOUT_SECS: u64 = 8;
 pub const MAX_CHUNK_CHARS: usize = 4500;
 const SHORT_LEXICON_MAX_WORDS: usize = 4;
@@ -36,6 +38,7 @@ pub struct TextChunk {
 pub struct GtxClient {
     client: Client,
     endpoint: String,
+    mymemory_endpoint: String,
 }
 
 impl GtxClient {
@@ -48,7 +51,36 @@ impl GtxClient {
         Ok(Self {
             client,
             endpoint: endpoint.into(),
+            mymemory_endpoint: MYMEMORY_DEFAULT_ENDPOINT.to_owned(),
         })
+    }
+
+    async fn translate_chunk_mymemory(
+        &self,
+        text: &str,
+        direction: Direction,
+    ) -> Result<GtxOutput, GlossaError> {
+        let url = build_mymemory_url(&self.mymemory_endpoint, text, direction)?;
+        let response = self
+            .client
+            .get(url)
+            .send()
+            .await
+            .map_err(|err| map_reqwest_error(&err, "MyMemory"))?;
+
+        let status = response.status();
+        if !status.is_success() {
+            return Err(map_http_status(status, "MyMemory"));
+        }
+
+        let payload: Value = response.json().await.map_err(|err| {
+            GlossaError::new(
+                ErrorCode::Network,
+                format!("MyMemory returned invalid JSON: {err}"),
+            )
+        })?;
+
+        parse_mymemory_response(&payload)
     }
 
     pub async fn translate(
@@ -79,18 +111,26 @@ impl GtxClient {
                 .map_err(|err| map_reqwest_error(&err, "Google Translate"))?;
 
             let status = response.status();
-            if !status.is_success() {
+            let parsed = if status == StatusCode::TOO_MANY_REQUESTS
+                && chunk.text.chars().count() <= MYMEMORY_MAX_CHUNK_CHARS
+            {
+                match self.translate_chunk_mymemory(&chunk.text, direction).await {
+                    Ok(fallback) => fallback,
+                    Err(_) => return Err(map_http_status(status, "Google Translate")),
+                }
+            } else if !status.is_success() {
                 return Err(map_http_status(status, "Google Translate"));
-            }
+            } else {
+                let payload: Value = response.json().await.map_err(|err| {
+                    GlossaError::new(
+                        ErrorCode::Network,
+                        format!("Google Translate returned invalid JSON: {err}"),
+                    )
+                })?;
 
-            let payload: Value = response.json().await.map_err(|err| {
-                GlossaError::new(
-                    ErrorCode::Network,
-                    format!("Google Translate returned invalid JSON: {err}"),
-                )
-            })?;
+                parse_gtx_response(&payload, include_lexicon && idx == 0)?
+            };
 
-            let parsed = parse_gtx_response(&payload, include_lexicon && idx == 0)?;
             if idx > 0 {
                 combined.push_str(chunk.separator_before);
             }
@@ -158,6 +198,67 @@ pub fn build_gtx_url(
             ErrorCode::Config,
             format!("Invalid GTX endpoint URL '{endpoint}': {err}"),
         )
+    })
+}
+
+/// Builds a MyMemory free fallback URL with `q` and `langpair` (`en|id` or `id|en`).
+pub fn build_mymemory_url(
+    endpoint: &str,
+    text: &str,
+    direction: Direction,
+) -> Result<Url, GlossaError> {
+    let langpair = match direction {
+        Direction::EnId => "en|id",
+        Direction::IdEn => "id|en",
+    };
+
+    Url::parse_with_params(endpoint, &[("q", text), ("langpair", langpair)]).map_err(|err| {
+        GlossaError::new(
+            ErrorCode::Config,
+            format!("Invalid MyMemory endpoint URL '{endpoint}': {err}"),
+        )
+    })
+}
+
+/// Parses MyMemory JSON responses, rejecting non-200 `responseStatus` or empty translations.
+pub fn parse_mymemory_response(payload: &Value) -> Result<GtxOutput, GlossaError> {
+    let status_code = payload.get("responseStatus").and_then(|v| {
+        v.as_u64()
+            .or_else(|| v.as_str().and_then(|s| s.trim().parse::<u64>().ok()))
+    });
+
+    if status_code != Some(200) {
+        let code_label = status_code
+            .map(|c| c.to_string())
+            .unwrap_or_else(|| "unknown".to_owned());
+        let details = payload
+            .get("responseDetails")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let message = match details {
+            Some(reason) => format!("MyMemory fallback returned status {code_label}: {reason}"),
+            None => format!("MyMemory fallback returned status {code_label}."),
+        };
+        return Err(GlossaError::new(ErrorCode::Network, message));
+    }
+
+    let translated = payload
+        .get("responseData")
+        .and_then(|data| data.get("translatedText"))
+        .and_then(Value::as_str)
+        .filter(|text| !text.trim().is_empty())
+        .ok_or_else(|| {
+            GlossaError::new(
+                ErrorCode::Network,
+                "MyMemory fallback returned an empty translation.",
+            )
+        })?;
+
+    Ok(GtxOutput {
+        translated_text: translated.to_owned(),
+        phonetic: None,
+        part_of_speech: None,
     })
 }
 
@@ -558,5 +659,79 @@ mod tests {
         let server_err = map_http_status(StatusCode::BAD_GATEWAY, "Google Translate");
         assert_eq!(server_err.code, ErrorCode::Network);
         assert!(server_err.message.contains("502"));
+    }
+
+    #[test]
+    fn builds_expected_mymemory_url_and_langpair() {
+        let en_id = build_mymemory_url(MYMEMORY_DEFAULT_ENDPOINT, "hello world", Direction::EnId)
+            .expect("en-id mymemory url");
+        let pairs: Vec<(String, String)> = en_id
+            .query_pairs()
+            .map(|(k, v)| (k.into_owned(), v.into_owned()))
+            .collect();
+        assert!(pairs.contains(&("q".to_owned(), "hello world".to_owned())));
+        assert!(pairs.contains(&("langpair".to_owned(), "en|id".to_owned())));
+
+        let id_en = build_mymemory_url(MYMEMORY_DEFAULT_ENDPOINT, "halo dunia", Direction::IdEn)
+            .expect("id-en mymemory url");
+        let id_pairs: Vec<(String, String)> = id_en
+            .query_pairs()
+            .map(|(k, v)| (k.into_owned(), v.into_owned()))
+            .collect();
+        assert!(id_pairs.contains(&("langpair".to_owned(), "id|en".to_owned())));
+
+        let bad = build_mymemory_url("://invalid", "hello", Direction::EnId)
+            .expect_err("invalid url must fail");
+        assert_eq!(bad.code, ErrorCode::Config);
+    }
+
+    #[test]
+    fn parses_mymemory_response_and_rejects_errors_or_empty_text() {
+        let ok_payload = json!({
+            "responseStatus": 200,
+            "responseData": {
+                "translatedText": "Halo dunia"
+            }
+        });
+        let parsed = parse_mymemory_response(&ok_payload).expect("valid mymemory response");
+        assert_eq!(parsed.translated_text, "Halo dunia");
+        assert_eq!(parsed.phonetic, None);
+        assert_eq!(parsed.part_of_speech, None);
+
+        let string_status_payload = json!({
+            "responseStatus": "200",
+            "responseData": {
+                "translatedText": "Hello world"
+            }
+        });
+        let parsed_str =
+            parse_mymemory_response(&string_status_payload).expect("string 200 status ok");
+        assert_eq!(parsed_str.translated_text, "Hello world");
+
+        let rate_limited = json!({
+            "responseStatus": 429,
+            "responseDetails": "MYMEMORY WARNING: YOU USED ALL AVAILABLE FREE TRANSLATIONS"
+        });
+        let err_429 = parse_mymemory_response(&rate_limited).expect_err("429 must fail");
+        assert_eq!(err_429.code, ErrorCode::Network);
+        assert!(err_429.message.contains("429"));
+
+        let empty_payload = json!({
+            "responseStatus": 200,
+            "responseData": {
+                "translatedText": "   "
+            }
+        });
+        let err_empty = parse_mymemory_response(&empty_payload).expect_err("empty must fail");
+        assert_eq!(err_empty.code, ErrorCode::Network);
+
+        let missing_status = json!({
+            "responseData": {
+                "translatedText": "Halo"
+            }
+        });
+        let err_missing =
+            parse_mymemory_response(&missing_status).expect_err("missing status must fail");
+        assert_eq!(err_missing.code, ErrorCode::Network);
     }
 }

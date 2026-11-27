@@ -162,7 +162,7 @@ impl Drop for OwnedHotKey {
 struct ShellRuntime {
     app: AppHandle,
     clock_start: Instant,
-    coordinator: Mutex<WindowCoordinator>,
+    coordinator: Arc<Mutex<WindowCoordinator>>,
     last_dock_rect: Mutex<Option<RectPx>>,
     platform_tid: Mutex<u32>,
     platform_tx: Mutex<Option<Sender<PlatformCommand>>>,
@@ -179,7 +179,7 @@ impl ShellRuntime {
         Arc::new(Self {
             app,
             clock_start: Instant::now(),
-            coordinator: Mutex::new(WindowCoordinator::new(0)),
+            coordinator: Arc::new(Mutex::new(WindowCoordinator::new(0))),
             last_dock_rect: Mutex::new(None),
             platform_tid: Mutex::new(0),
             platform_tx: Mutex::new(None),
@@ -283,6 +283,7 @@ impl ShellRuntime {
                 )));
             }
 
+            let _ = window.set_always_on_top(pinned);
             let _ = window.unminimize();
             let _ = window.show();
             let _ = window.set_focus();
@@ -931,11 +932,28 @@ impl PlatformBridge for ShellRuntime {
             .get_webview_window(MAIN_WINDOW_LABEL)
             .and_then(|win| win.outer_position().ok())
             .map(|pos| PointPx::new(pos.x, pos.y));
-        let mut guard = self
-            .coordinator
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        guard.set_pinned(pinned, current_origin);
+        {
+            let mut guard = self
+                .coordinator
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            guard.set_pinned(pinned, current_origin);
+        }
+
+        let coordinator = Arc::clone(&self.coordinator);
+        self.run_on_main_window(move |window| {
+            let _ = window.set_always_on_top(pinned);
+            if pinned && current_origin.is_none() {
+                if let Ok(pos) = window.outer_position() {
+                    let mut guard = coordinator
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner);
+                    if guard.is_pinned() && guard.pinned_origin().is_none() {
+                        guard.record_user_origin(PointPx::new(pos.x, pos.y));
+                    }
+                }
+            }
+        });
     }
 
     fn on_minimize_to_edge_dock(&self) {
@@ -1252,5 +1270,48 @@ mod tests {
         let (hidpi_h, hidpi_y) = compute_compact_window_height(510, 200, work_hidpi, 144, false);
         assert_eq!(hidpi_h, scale_dip_px(488, 144));
         assert_eq!(hidpi_y, 200);
+    }
+
+    #[test]
+    fn pinned_z_order_state_stays_visible_across_blur_and_captures_main_thread_origin() {
+        let mut coordinator = WindowCoordinator::new(0);
+        assert!(!coordinator.on_explicit_show());
+        assert!(coordinator.is_visible());
+
+        // Simulates on_pinned_changed(true) when outer_position is captured later on main thread.
+        coordinator.set_pinned(true, None);
+        assert!(coordinator.is_pinned());
+        assert_eq!(coordinator.pinned_origin(), None);
+
+        let captured_origin = PointPx::new(420, 260);
+        if coordinator.is_pinned() && coordinator.pinned_origin().is_none() {
+            coordinator.record_user_origin(captured_origin);
+        }
+        assert_eq!(coordinator.pinned_origin(), Some(captured_origin));
+
+        // Multiple external-window focus changes must keep the pinned window visible and topmost.
+        assert_eq!(coordinator.on_blur(1_000), BlurAction::KeepVisiblePinned);
+        assert_eq!(coordinator.on_blur(2_500), BlurAction::KeepVisiblePinned);
+        assert!(coordinator.is_visible());
+        assert!(coordinator.is_pinned());
+
+        // Re-showing preserves the pinned coordinates over cursor/dock triggers.
+        let anchor = compute_popup_anchor(PopupAnchorRequest {
+            pinned: coordinator.is_pinned(),
+            pinned_origin: coordinator.pinned_origin(),
+            trigger: AnchorTrigger::Cursor {
+                cursor: PointPx::new(900, 700),
+            },
+            popup_size: SizePx::new(680, 488),
+            work_area: RectPx::new(0, 0, 1920, 1040),
+            dpi: 96,
+        });
+        assert_eq!(anchor, captured_origin);
+
+        // Unpinning restores normal blur auto-hide behavior.
+        coordinator.set_pinned(false, None);
+        assert!(!coordinator.is_pinned());
+        assert_eq!(coordinator.on_blur(3_000), BlurAction::Hide);
+        assert!(!coordinator.is_visible());
     }
 }

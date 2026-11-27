@@ -21,7 +21,7 @@ import {
 } from "../lib/ipc";
 import type { AppConfig, Direction, ReplyTone } from "../lib/types";
 
-const DEBOUNCE_MS = 220;
+const DEBOUNCE_MS = 300;
 const SWAP_CROSSFADE_MS = 135;
 const FEEDBACK_FLASH_MS = 1000;
 const MAX_SAVE_TERM_CHARS = 240;
