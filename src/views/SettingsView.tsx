@@ -1,0 +1,863 @@
+import {
+  For,
+  Show,
+  createEffect,
+  createSignal,
+  onCleanup,
+  onMount,
+  type Component,
+} from "solid-js";
+import { BrandMark } from "../components/BrandMark";
+import {
+  GlidingSegmented,
+  type SegmentedOption,
+} from "../components/GlidingSegmented";
+import { ScrollMaskArea } from "../components/ScrollMaskArea";
+import {
+  getConfig,
+  normalizeGlossaError,
+  saveConfig,
+  setEdgeDockState,
+} from "../lib/ipc";
+import {
+  createDefaultConfig,
+  type AiProviderConfig,
+  type AppConfig,
+  type DockSide,
+  type EdgeDockConfig,
+  type ShortcutConfig,
+  type ThemeMode,
+  type TranslationProvider,
+} from "../lib/types";
+
+const DOCK_SIDE_OPTIONS: readonly [
+  SegmentedOption<DockSide>,
+  SegmentedOption<DockSide>,
+] = [
+  { value: "left", label: "Dock Left", id: "settings-dock-left" },
+  { value: "right", label: "Dock Right", id: "settings-dock-right" },
+];
+
+const THEME_OPTIONS: readonly [
+  SegmentedOption<ThemeMode>,
+  SegmentedOption<ThemeMode>,
+] = [
+  { value: "dark", label: "Smoked Glass Dark", id: "settings-theme-dark" },
+  { value: "light", label: "Daylight Glass Light", id: "settings-theme-light" },
+];
+
+const PROVIDER_OPTIONS: readonly { value: TranslationProvider; label: string }[] = [
+  { value: "gtx", label: "Google GTX Default" },
+  { value: "openai-compatible", label: "OpenAI-Compatible" },
+  { value: "gemini", label: "Google Gemini" },
+  { value: "ollama", label: "Local Ollama" },
+];
+
+export interface SettingsViewProps {
+  config?: AppConfig;
+  onConfigChange?: (next: AppConfig) => void;
+  onBack: () => void;
+  class?: string;
+}
+
+function cloneConfig(cfg: AppConfig): AppConfig {
+  return {
+    ...cfg,
+    edgeDock: { ...cfg.edgeDock },
+    shortcuts: { ...cfg.shortcuts },
+    aiProvider: { ...cfg.aiProvider },
+  };
+}
+
+function applyDocumentTheme(theme: ThemeMode): void {
+  if (typeof document === "undefined") {
+    return;
+  }
+  document.documentElement.dataset.theme = theme;
+}
+
+export const SettingsView: Component<SettingsViewProps> = (props) => {
+  const [config, setConfig] = createSignal<AppConfig>(
+    props.config ? cloneConfig(props.config) : createDefaultConfig(),
+  );
+  const [statusMessage, setStatusMessage] = createSignal("");
+  const [errorMessage, setErrorMessage] = createSignal<string | null>(null);
+
+  let isDisposed = false;
+  let userMutatedBeforeLoad = false;
+  let saveSeq = 0;
+
+  createEffect(() => {
+    if (props.config) {
+      setConfig(cloneConfig(props.config));
+    }
+  });
+
+  const persistConfig = async (
+    nextConfig: AppConfig,
+    notice?: string,
+  ): Promise<void> => {
+    userMutatedBeforeLoad = true;
+    const reqSeq = ++saveSeq;
+    const snapshot = cloneConfig(nextConfig);
+
+    setConfig(snapshot);
+    applyDocumentTheme(snapshot.theme);
+    props.onConfigChange?.(cloneConfig(snapshot));
+    setErrorMessage(null);
+
+    try {
+      const saved = await saveConfig(snapshot);
+      if (isDisposed || reqSeq !== saveSeq) {
+        return;
+      }
+      setConfig(cloneConfig(saved));
+      applyDocumentTheme(saved.theme);
+      setStatusMessage(notice ?? "Settings saved");
+    } catch (err: unknown) {
+      if (isDisposed || reqSeq !== saveSeq) {
+        return;
+      }
+      const normalized = normalizeGlossaError(err);
+      setErrorMessage(normalized.message);
+    }
+  };
+
+  const updateEdgeDock = async (
+    patch: Partial<EdgeDockConfig>,
+    notice: string,
+  ): Promise<void> => {
+    const current = config();
+    const nextDock: EdgeDockConfig = {
+      ...current.edgeDock,
+      ...patch,
+    };
+    const nextConfig: AppConfig = {
+      ...current,
+      edgeDock: nextDock,
+    };
+
+    userMutatedBeforeLoad = true;
+    setConfig(cloneConfig(nextConfig));
+    props.onConfigChange?.(cloneConfig(nextConfig));
+    setErrorMessage(null);
+
+    let dockErr: string | null = null;
+    try {
+      await setEdgeDockState(nextDock);
+    } catch (err: unknown) {
+      dockErr = normalizeGlossaError(err).message;
+    }
+
+    await persistConfig(nextConfig, notice);
+    if (dockErr && !isDisposed) {
+      setErrorMessage(dockErr);
+    }
+  };
+
+  const updateShortcut = (
+    field: keyof ShortcutConfig,
+    value: string,
+  ): void => {
+    const current = config();
+    const nextConfig: AppConfig = {
+      ...current,
+      shortcuts: {
+        ...current.shortcuts,
+        [field]: value,
+      },
+    };
+    void persistConfig(nextConfig, "Shortcut updated");
+  };
+
+  const updateAiProvider = (
+    patch: Partial<AiProviderConfig>,
+    notice = "Translation engine updated",
+  ): void => {
+    const current = config();
+    const nextConfig: AppConfig = {
+      ...current,
+      aiProvider: {
+        ...current.aiProvider,
+        ...patch,
+      },
+    };
+    void persistConfig(nextConfig, notice);
+  };
+
+  onMount(() => {
+    if (!props.config) {
+      void getConfig()
+        .then((loaded) => {
+          if (isDisposed || userMutatedBeforeLoad) {
+            return;
+          }
+          setConfig(cloneConfig(loaded));
+          applyDocumentTheme(loaded.theme);
+        })
+        .catch((err: unknown) => {
+          if (!isDisposed) {
+            setErrorMessage(normalizeGlossaError(err).message);
+          }
+        });
+    }
+
+    const handleGlobalKeyDown = (event: KeyboardEvent): void => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        props.onBack();
+      }
+    };
+
+    window.addEventListener("keydown", handleGlobalKeyDown);
+    onCleanup(() => {
+      isDisposed = true;
+      window.removeEventListener("keydown", handleGlobalKeyDown);
+    });
+  });
+
+  const endpointPlaceholder = (): string => {
+    switch (config().aiProvider.provider) {
+      case "ollama":
+        return "http://localhost:11434";
+      case "gemini":
+        return "https://generativelanguage.googleapis.com/v1beta";
+      case "openai-compatible":
+        return "https://api.openai.com/v1";
+      default:
+        return "";
+    }
+  };
+
+  const modelPlaceholder = (): string => {
+    switch (config().aiProvider.provider) {
+      case "ollama":
+        return "llama3.2";
+      case "gemini":
+        return "gemini-2.5-flash";
+      case "openai-compatible":
+        return "gpt-4o-mini";
+      default:
+        return "";
+    }
+  };
+
+  return (
+    <section
+      aria-label="Settings"
+      class={props.class ? `raycast-window max-w-[700px] text-left ${props.class}` : "raycast-window max-w-[700px] text-left"}
+    >
+      <header
+        class="flex items-center justify-between gap-3 px-5 py-3 border-b"
+        style={{ "border-color": "var(--divider)" }}
+      >
+        <div class="flex items-center gap-2.5 min-w-0">
+          <span class="inline-flex items-center justify-center shrink-0" style={{ color: "var(--text-primary)" }}>
+            <BrandMark size={18} />
+          </span>
+          <h1
+            class="text-[13.5px] font-semibold tracking-[-0.01em] truncate"
+            style={{ color: "var(--text-primary)" }}
+          >
+            Settings
+          </h1>
+        </div>
+
+        <span class="raycast-lang-pill">Raycast Monochrome</span>
+      </header>
+
+      <Show when={errorMessage()}>
+        {(msg) => (
+          <div class="px-4 pt-3">
+            <div
+              role="alert"
+              class="rounded-[10px] px-3.5 py-2.5 border text-xs"
+              style={{
+                "background-color": "var(--error-bg)",
+                "border-color": "var(--error-border)",
+                color: "var(--error-text)",
+              }}
+            >
+              {msg()}
+            </div>
+          </div>
+        )}
+      </Show>
+
+      <ScrollMaskArea
+        id="settings-scroll-area"
+        role="region"
+        tabIndex={0}
+        ariaLabel="Glossa settings"
+        class="px-4 py-3.5 max-h-[380px] space-y-4"
+      >
+        {/* General */}
+        <div class="space-y-1.5">
+          <div
+            class="px-2 text-[11.5px] font-medium"
+            style={{ color: "var(--text-muted)" }}
+          >
+            General
+          </div>
+          <div class="raycast-split-pane p-1.5">
+            <button
+              type="button"
+              role="switch"
+              id="settings-open-at-login"
+              aria-checked={config().openAtLogin}
+              aria-label="Open at Login"
+              onClick={() => {
+                const nextValue = !config().openAtLogin;
+                void persistConfig(
+                  { ...config(), openAtLogin: nextValue },
+                  nextValue ? "Open at Login enabled" : "Open at Login disabled",
+                );
+              }}
+              class="rc-command-row"
+            >
+              <span class="min-w-0 flex flex-col py-1.5">
+                <span
+                  class="text-[13.5px] font-medium"
+                  style={{ color: "var(--text-primary)" }}
+                >
+                  Open at Login
+                </span>
+                <span class="text-xs" style={{ color: "var(--text-muted)" }}>
+                  Launch Glossa automatically when Windows starts
+                </span>
+              </span>
+              <span
+                class="rc-switch-track shrink-0"
+                data-checked={String(config().openAtLogin)}
+                aria-hidden="true"
+              >
+                <span class="rc-switch-thumb" />
+              </span>
+            </button>
+          </div>
+        </div>
+
+        {/* Global Shortcuts */}
+        <div class="space-y-1.5">
+          <div
+            class="px-2 text-[11.5px] font-medium"
+            style={{ color: "var(--text-muted)" }}
+          >
+            Global Shortcuts
+          </div>
+          <div class="raycast-split-pane p-1.5 space-y-0.5">
+            <div class="rc-command-row !py-2">
+              <label
+                for="shortcut-translate-selection"
+                class="text-[13.5px] font-medium"
+                style={{ color: "var(--text-primary)" }}
+              >
+                Translate Selection
+              </label>
+              <div class="flex items-center gap-2 shrink-0">
+                <span class="raycast-keycap" aria-hidden="true">
+                  {config().shortcuts.translateSelection}
+                </span>
+                <input
+                  id="shortcut-translate-selection"
+                  type="text"
+                  aria-label="Translate Selection shortcut"
+                  value={config().shortcuts.translateSelection}
+                  onInput={(event) =>
+                    updateShortcut("translateSelection", event.currentTarget.value)
+                  }
+                  class="w-[108px] h-7 px-2 rounded-[6px] text-xs font-mono border bg-transparent"
+                  style={{
+                    color: "var(--text-primary)",
+                    "border-color": "var(--interactive-rim)",
+                    "background-color": "var(--capsule-bg)",
+                  }}
+                />
+              </div>
+            </div>
+
+            <div class="rc-command-row !py-2" style={{ "border-color": "var(--divider)" }}>
+              <label
+                for="shortcut-open-wordbook"
+                class="text-[13.5px] font-medium"
+                style={{ color: "var(--text-primary)" }}
+              >
+                Open Wordbook
+              </label>
+              <div class="flex items-center gap-2 shrink-0">
+                <span class="raycast-keycap" aria-hidden="true">
+                  {config().shortcuts.openWordbook}
+                </span>
+                <input
+                  id="shortcut-open-wordbook"
+                  type="text"
+                  aria-label="Open Wordbook shortcut"
+                  value={config().shortcuts.openWordbook}
+                  onInput={(event) =>
+                    updateShortcut("openWordbook", event.currentTarget.value)
+                  }
+                  class="w-[108px] h-7 px-2 rounded-[6px] text-xs font-mono border bg-transparent"
+                  style={{
+                    color: "var(--text-primary)",
+                    "border-color": "var(--interactive-rim)",
+                    "background-color": "var(--capsule-bg)",
+                  }}
+                />
+              </div>
+            </div>
+
+            <div class="rc-command-row !py-2" style={{ "border-color": "var(--divider)" }}>
+              <label
+                for="shortcut-snap-ocr"
+                class="text-[13.5px] font-medium"
+                style={{ color: "var(--text-primary)" }}
+              >
+                Snap OCR
+              </label>
+              <div class="flex items-center gap-2 shrink-0">
+                <span class="raycast-keycap" aria-hidden="true">
+                  {config().shortcuts.snapOcr}
+                </span>
+                <input
+                  id="shortcut-snap-ocr"
+                  type="text"
+                  aria-label="Snap OCR shortcut"
+                  value={config().shortcuts.snapOcr}
+                  onInput={(event) =>
+                    updateShortcut("snapOcr", event.currentTarget.value)
+                  }
+                  class="w-[108px] h-7 px-2 rounded-[6px] text-xs font-mono border bg-transparent"
+                  style={{
+                    color: "var(--text-primary)",
+                    "border-color": "var(--interactive-rim)",
+                    "background-color": "var(--capsule-bg)",
+                  }}
+                />
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {/* Edge Dock */}
+        <div class="space-y-1.5">
+          <div
+            class="px-2 text-[11.5px] font-medium"
+            style={{ color: "var(--text-muted)" }}
+          >
+            Edge Dock
+          </div>
+          <div class="raycast-split-pane p-1.5 space-y-0.5">
+            <button
+              type="button"
+              role="switch"
+              id="settings-edge-dock-enabled"
+              aria-checked={config().edgeDock.enabled}
+              aria-label="Enable Edge Dock"
+              onClick={() => {
+                const nextEnabled = !config().edgeDock.enabled;
+                void updateEdgeDock(
+                  { enabled: nextEnabled },
+                  nextEnabled ? "Edge Dock enabled" : "Edge Dock hidden",
+                );
+              }}
+              class="rc-command-row"
+            >
+              <span class="min-w-0 flex flex-col py-1.5">
+                <span
+                  class="text-[13.5px] font-medium"
+                  style={{ color: "var(--text-primary)" }}
+                >
+                  Enable Edge Dock
+                </span>
+                <span class="text-xs" style={{ color: "var(--text-muted)" }}>
+                  Keep the magnetic G handle pinned to your screen edge
+                </span>
+              </span>
+              <span
+                class="rc-switch-track shrink-0"
+                data-checked={String(config().edgeDock.enabled)}
+                aria-hidden="true"
+              >
+                <span class="rc-switch-thumb" />
+              </span>
+            </button>
+
+            <div class="rc-command-row !py-2">
+              <div class="min-w-0 flex flex-col">
+                <span
+                  class="text-[13.5px] font-medium"
+                  style={{ color: "var(--text-primary)" }}
+                >
+                  Dock Side
+                </span>
+                <span class="text-xs" style={{ color: "var(--text-muted)" }}>
+                  Snap the floating handle to the left or right display edge
+                </span>
+              </div>
+              <div class="shrink-0">
+                <GlidingSegmented
+                  id="settings-dock-side-seg"
+                  ariaLabel="Edge Dock side"
+                  options={DOCK_SIDE_OPTIONS}
+                  value={config().edgeDock.side}
+                  onChange={(nextSide) => {
+                    void updateEdgeDock(
+                      { side: nextSide },
+                      nextSide === "left"
+                        ? "Edge Dock snapped left"
+                        : "Edge Dock snapped right",
+                    );
+                  }}
+                />
+              </div>
+            </div>
+
+            <button
+              type="button"
+              role="switch"
+              id="settings-idle-edge-peek"
+              aria-checked={config().edgeDock.idleEdgePeek}
+              aria-label="Idle Edge Peek"
+              onClick={() => {
+                const nextPeek = !config().edgeDock.idleEdgePeek;
+                void updateEdgeDock(
+                  { idleEdgePeek: nextPeek },
+                  nextPeek
+                    ? "Idle Edge Peek enabled"
+                    : "Idle Edge Peek disabled",
+                );
+              }}
+              class="rc-command-row"
+            >
+              <span class="min-w-0 flex flex-col py-1.5">
+                <span
+                  class="text-[13.5px] font-medium"
+                  style={{ color: "var(--text-primary)" }}
+                >
+                  Idle Edge Peek
+                </span>
+                <span class="text-xs" style={{ color: "var(--text-muted)" }}>
+                  Tuck 6px into the screen edge when idle so scrollbars stay clear
+                </span>
+              </span>
+              <span
+                class="rc-switch-track shrink-0"
+                data-checked={String(config().edgeDock.idleEdgePeek)}
+                aria-hidden="true"
+              >
+                <span class="rc-switch-thumb" />
+              </span>
+            </button>
+          </div>
+        </div>
+
+        {/* Selection Pill */}
+        <div class="space-y-1.5">
+          <div
+            class="px-2 text-[11.5px] font-medium"
+            style={{ color: "var(--text-muted)" }}
+          >
+            Selection Pill
+          </div>
+          <div class="raycast-split-pane p-1.5">
+            <button
+              type="button"
+              role="switch"
+              id="settings-selection-capsule"
+              aria-checked={config().selectionPillEnabled}
+              aria-label="Enable Selection Capsule"
+              onClick={() => {
+                const nextVal = !config().selectionPillEnabled;
+                void persistConfig(
+                  { ...config(), selectionPillEnabled: nextVal },
+                  nextVal
+                    ? "Selection Capsule enabled"
+                    : "Selection Capsule disabled",
+                );
+              }}
+              class="rc-command-row"
+            >
+              <span class="min-w-0 flex flex-col py-1.5">
+                <span
+                  class="text-[13.5px] font-medium"
+                  style={{ color: "var(--text-primary)" }}
+                >
+                  Enable Selection Capsule
+                </span>
+                <span class="text-xs" style={{ color: "var(--text-muted)" }}>
+                  Show the compact Translate and Save capsule near selected text
+                </span>
+              </span>
+              <span
+                class="rc-switch-track shrink-0"
+                data-checked={String(config().selectionPillEnabled)}
+                aria-hidden="true"
+              >
+                <span class="rc-switch-thumb" />
+              </span>
+            </button>
+          </div>
+        </div>
+
+        {/* Appearance */}
+        <div class="space-y-1.5">
+          <div
+            class="px-2 text-[11.5px] font-medium"
+            style={{ color: "var(--text-muted)" }}
+          >
+            Appearance
+          </div>
+          <div class="raycast-split-pane p-1.5">
+            <div class="rc-command-row !py-2 flex-wrap sm:flex-nowrap">
+              <div class="min-w-0 flex flex-col">
+                <span
+                  class="text-[13.5px] font-medium"
+                  style={{ color: "var(--text-primary)" }}
+                >
+                  Theme
+                </span>
+                <span class="text-xs" style={{ color: "var(--text-muted)" }}>
+                  Switch between Smoked Glass Dark and Daylight Glass Light
+                </span>
+              </div>
+              <div class="shrink-0">
+                <GlidingSegmented
+                  id="settings-theme-seg"
+                  ariaLabel="Theme"
+                  options={THEME_OPTIONS}
+                  value={config().theme}
+                  onChange={(nextTheme) => {
+                    void persistConfig(
+                      { ...config(), theme: nextTheme },
+                      nextTheme === "dark"
+                        ? "Smoked Glass Dark applied"
+                        : "Daylight Glass Light applied",
+                    );
+                  }}
+                />
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {/* Translation Engine / Optional AI Provider */}
+        <div class="space-y-1.5">
+          <div
+            class="px-2 text-[11.5px] font-medium"
+            style={{ color: "var(--text-muted)" }}
+          >
+            Translation Engine
+          </div>
+          <div class="raycast-split-pane p-3 space-y-3">
+            <div class="flex items-center justify-between gap-4">
+              <div class="min-w-0">
+                <label
+                  for="settings-provider-select"
+                  class="block text-[13.5px] font-medium"
+                  style={{ color: "var(--text-primary)" }}
+                >
+                  Optional AI Provider
+                </label>
+                <p class="text-xs" style={{ color: "var(--text-muted)" }}>
+                  Use free Google GTX by default or connect a BYOK / local model for Casual and Formal tone
+                </p>
+              </div>
+              <select
+                id="settings-provider-select"
+                aria-label="Translation Engine"
+                value={config().aiProvider.provider}
+                onChange={(event) => {
+                  const nextProvider = event.currentTarget
+                    .value as TranslationProvider;
+                  updateAiProvider({ provider: nextProvider });
+                }}
+                class="h-8 px-2.5 rounded-[8px] text-xs font-medium border shrink-0"
+                style={{
+                  "background-color": "var(--lang-pill-bg)",
+                  color: "var(--text-primary)",
+                  "border-color": "var(--interactive-rim)",
+                }}
+              >
+                <For each={PROVIDER_OPTIONS}>
+                  {(opt) => (
+                    <option
+                      value={opt.value}
+                      selected={opt.value === config().aiProvider.provider}
+                    >
+                      {opt.label}
+                    </option>
+                  )}
+                </For>
+              </select>
+            </div>
+
+            <Show when={config().aiProvider.provider !== "gtx"}>
+              <div
+                class="pt-3 border-t space-y-2.5"
+                style={{ "border-color": "var(--divider)" }}
+              >
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <div class="space-y-1">
+                    <label
+                      for="settings-ai-endpoint"
+                      class="block text-xs font-medium"
+                      style={{ color: "var(--text-muted)" }}
+                    >
+                      Endpoint URL
+                    </label>
+                    <input
+                      id="settings-ai-endpoint"
+                      type="url"
+                      value={config().aiProvider.endpoint}
+                      placeholder={endpointPlaceholder()}
+                      autocomplete="off"
+                      spellcheck={false}
+                      onInput={(event) =>
+                        updateAiProvider(
+                          { endpoint: event.currentTarget.value },
+                          "Endpoint updated",
+                        )
+                      }
+                      class="w-full h-8 px-2.5 rounded-[8px] text-xs font-mono border bg-transparent"
+                      style={{
+                        color: "var(--text-primary)",
+                        "border-color": "var(--interactive-rim)",
+                        "background-color": "var(--capsule-bg)",
+                      }}
+                    />
+                  </div>
+
+                  <div class="space-y-1">
+                    <label
+                      for="settings-ai-model"
+                      class="block text-xs font-medium"
+                      style={{ color: "var(--text-muted)" }}
+                    >
+                      Model
+                    </label>
+                    <input
+                      id="settings-ai-model"
+                      type="text"
+                      value={config().aiProvider.model}
+                      placeholder={modelPlaceholder()}
+                      autocomplete="off"
+                      spellcheck={false}
+                      onInput={(event) =>
+                        updateAiProvider(
+                          { model: event.currentTarget.value },
+                          "Model updated",
+                        )
+                      }
+                      class="w-full h-8 px-2.5 rounded-[8px] text-xs font-mono border bg-transparent"
+                      style={{
+                        color: "var(--text-primary)",
+                        "border-color": "var(--interactive-rim)",
+                        "background-color": "var(--capsule-bg)",
+                      }}
+                    />
+                  </div>
+                </div>
+
+                <div class="space-y-1">
+                  <label
+                    for="settings-ai-api-key"
+                    class="block text-xs font-medium"
+                    style={{ color: "var(--text-muted)" }}
+                  >
+                    API Key
+                  </label>
+                  <input
+                    id="settings-ai-api-key"
+                    type="password"
+                    value={config().aiProvider.apiKey}
+                    placeholder={
+                      config().aiProvider.provider === "ollama"
+                        ? "Optional for local Ollama"
+                        : "Enter API key"
+                    }
+                    autocomplete="off"
+                    spellcheck={false}
+                    onInput={(event) =>
+                      updateAiProvider(
+                        { apiKey: event.currentTarget.value },
+                        "API key updated",
+                      )
+                    }
+                    class="w-full h-8 px-2.5 rounded-[8px] text-xs font-mono border bg-transparent"
+                    style={{
+                      color: "var(--text-primary)",
+                      "border-color": "var(--interactive-rim)",
+                      "background-color": "var(--capsule-bg)",
+                    }}
+                  />
+                </div>
+              </div>
+            </Show>
+          </div>
+        </div>
+      </ScrollMaskArea>
+
+      <footer
+        class="flex items-center justify-between px-4 py-3 border-t"
+        style={{ "border-color": "var(--divider)" }}
+      >
+        <div class="flex items-center gap-3 min-w-0">
+          <button
+            type="button"
+            id="settings-circle-back"
+            aria-label="Back to Translate"
+            onClick={() => props.onBack()}
+            class="circle-btn-wrap hit-44 hit-center hit-compact-y -ml-0.5 relative"
+          >
+            <span class="raycast-circle-btn">
+              <svg
+                aria-hidden="true"
+                width="13"
+                height="13"
+                viewBox="0 0 16 16"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.6"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              >
+                <path d="M10 3.5L5.5 8L10 12.5" />
+              </svg>
+            </span>
+            <span class="rc-tooltip" aria-hidden="true">
+              Back to Translate
+            </span>
+          </button>
+
+          <span
+            role="status"
+            aria-live="polite"
+            class="text-xs truncate"
+            style={{ color: "var(--text-muted)" }}
+          >
+            {statusMessage()}
+          </span>
+        </div>
+
+        <div class="raycast-bottom-capsule shrink-0">
+          <button
+            type="button"
+            id="settings-back-btn"
+            onClick={() => props.onBack()}
+            class="hit-44 hit-center hit-compact-y px-2.5"
+          >
+            <span
+              class="inline-flex items-center gap-2 text-[12.5px] font-medium"
+              style={{ color: "var(--text-primary)" }}
+            >
+              <span>Back to Translate</span>
+              <span class="raycast-keycap" aria-hidden="true">
+                Esc
+              </span>
+            </span>
+          </button>
+        </div>
+      </footer>
+    </section>
+  );
+};
