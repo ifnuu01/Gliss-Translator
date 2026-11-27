@@ -38,10 +38,10 @@ export const BottomCapsuleBar: Component<BottomCapsuleBarProps> = (props) => {
 
   return (
     <div
-      class="flex items-center justify-between px-4 py-3 border-t shrink-0"
+      class="rc-footer-pad flex items-center justify-between gap-2 px-4 py-3 border-t shrink-0"
       style={{ "border-color": "var(--divider)" }}
     >
-      <div class="flex items-center gap-1.5">
+      <div class="flex items-center gap-1.5 shrink-0">
         <Show when={props.onBack}>
           <button
             type="button"
@@ -65,7 +65,7 @@ export const BottomCapsuleBar: Component<BottomCapsuleBarProps> = (props) => {
                 <path d="M10 3.5L5.5 8L10 12.5" />
               </svg>
             </span>
-            <span class="rc-tooltip z-20" aria-hidden="true">
+            <span class="rc-tooltip rc-tooltip-start z-20" aria-hidden="true">
               {props.backLabel ?? "Back to Translate"}
             </span>
           </button>
@@ -95,7 +95,7 @@ export const BottomCapsuleBar: Component<BottomCapsuleBarProps> = (props) => {
                 <path d="M3.5 9.75h5.5" />
               </svg>
             </span>
-            <span class="rc-tooltip z-20" aria-hidden="true">
+            <span class="rc-tooltip rc-tooltip-start z-20" aria-hidden="true">
               {compactTooltip()}
             </span>
           </button>
@@ -112,17 +112,17 @@ export const BottomCapsuleBar: Component<BottomCapsuleBarProps> = (props) => {
             <span class="raycast-circle-btn">
               <svg
                 aria-hidden="true"
-                width="13"
-                height="13"
-                viewBox="0 0 16 16"
+                width="14"
+                height="14"
+                viewBox="0 0 24 24"
                 fill="none"
                 stroke="currentColor"
-                stroke-width="1.45"
+                stroke-width="1.8"
                 stroke-linecap="round"
                 stroke-linejoin="round"
               >
-                <circle cx="8" cy="8" r="2.2" />
-                <path d="M8 2.2v1.3M8 12.5v1.3M2.2 8h1.3M12.5 8h1.3M3.9 3.9l.95.95M11.15 11.15l.95.95M12.1 3.9l-.95.95M4.85 11.15l-.95.95" />
+                <path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2Z" />
+                <path d="M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6Z" />
               </svg>
             </span>
             <span class="rc-tooltip z-20" aria-hidden="true">
@@ -162,7 +162,7 @@ export const BottomCapsuleBar: Component<BottomCapsuleBarProps> = (props) => {
         </Show>
       </div>
 
-      <div class="raycast-bottom-capsule">
+      <div class="raycast-bottom-capsule shrink-0">
         <Show
           when={props.loading}
           fallback={
@@ -179,7 +179,7 @@ export const BottomCapsuleBar: Component<BottomCapsuleBarProps> = (props) => {
                     onClick={() => props.onCopy?.()}
                   >
                     <span
-                      class="inline-flex items-center gap-2 text-[12.5px] font-medium"
+                      class="inline-flex items-center gap-2 text-[12.5px] font-medium whitespace-nowrap"
                       style={{ color: "var(--text-primary)" }}
                     >
                       <span data-testid="capsule-copy-label">{resolvedCopyLabel()}</span>
@@ -204,7 +204,7 @@ export const BottomCapsuleBar: Component<BottomCapsuleBarProps> = (props) => {
                       onClick={() => props.onSave?.()}
                     >
                       <span
-                        class="inline-flex items-center gap-1.5 text-[12.5px]"
+                        class="inline-flex items-center gap-1.5 text-[12.5px] whitespace-nowrap"
                         style={{
                           color: props.saved ? "var(--text-primary)" : "var(--text-muted)",
                         }}
@@ -230,7 +230,7 @@ export const BottomCapsuleBar: Component<BottomCapsuleBarProps> = (props) => {
                 onClick={() => props.onPrimaryAction?.()}
               >
                 <span
-                  class="inline-flex items-center gap-2 text-[12.5px] font-medium"
+                  class="inline-flex items-center gap-2 text-[12.5px] font-medium whitespace-nowrap"
                   style={{ color: "var(--text-primary)" }}
                 >
                   <span>{props.primaryActionLabel}</span>
@@ -254,7 +254,7 @@ export const BottomCapsuleBar: Component<BottomCapsuleBarProps> = (props) => {
             onClick={() => props.onCancel?.()}
           >
             <span
-              class="inline-flex items-center gap-2 text-[12.5px] font-medium"
+              class="inline-flex items-center gap-2 text-[12.5px] font-medium whitespace-nowrap"
               style={{ color: "var(--text-muted)" }}
             >
               <span>Cancel</span>

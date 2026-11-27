@@ -3,6 +3,22 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../App";
 import * as ipc from "../lib/ipc";
 import { getConfig, resetMockBridgeState } from "../lib/ipc";
+import { createDefaultConfig } from "../lib/types";
+
+type EventCallback = (event: { payload?: unknown }) => void;
+
+const mockedTauriListeners = new Map<string, EventCallback>();
+
+vi.mock("@tauri-apps/api/event", () => ({
+  listen: vi.fn(async (eventName: string, handler: EventCallback) => {
+    mockedTauriListeners.set(eventName, handler);
+    return () => {
+      if (mockedTauriListeners.get(eventName) === handler) {
+        mockedTauriListeners.delete(eventName);
+      }
+    };
+  }),
+}));
 
 const FORBIDDEN_INDONESIAN_CHROME = [
   "simpan kata",
@@ -17,11 +33,13 @@ const FORBIDDEN_INDONESIAN_CHROME = [
 describe("Glossa App E2E Integration", () => {
   beforeEach(() => {
     resetMockBridgeState();
+    mockedTauriListeners.clear();
     document.documentElement.removeAttribute("data-theme");
   });
 
   afterEach(() => {
     cleanup();
+    vi.restoreAllMocks();
   });
 
   it("navigates cleanly across Translate, Wordbook, and Settings with 100% English chrome", async () => {
@@ -211,5 +229,40 @@ describe("Glossa App E2E Integration", () => {
     expect(pinSpy).toHaveBeenCalledTimes(2);
     expect(pinSpy).toHaveBeenLastCalledWith(false);
     expect(translatePinBtn.getAttribute("aria-pressed")).toBe("false");
+  });
+
+  it("drives smooth Raycast window open/close stage transitions via Tauri motion events", async () => {
+    const queuedFrames: FrameRequestCallback[] = [];
+    vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb: FrameRequestCallback) => {
+      queuedFrames.push(cb);
+      return queuedFrames.length;
+    });
+    vi.spyOn(window, "cancelAnimationFrame").mockImplementation(() => {});
+    vi.spyOn(ipc, "isTauriRuntime").mockReturnValue(true);
+    vi.spyOn(ipc, "getConfig").mockResolvedValue(createDefaultConfig());
+    vi.spyOn(ipc, "queryWordbook").mockResolvedValue({ items: [], totalCount: 0 });
+
+    render(() => <App />);
+
+    const stage = screen.getByTestId("window-stage");
+    expect(stage.classList.contains("rc-window-stage")).toBe(true);
+    expect(stage.getAttribute("data-stage")).toBe("open");
+
+    await waitFor(() => {
+      expect(mockedTauriListeners.has("glossa://window-animate-in")).toBe(true);
+      expect(mockedTauriListeners.has("glossa://window-animate-out")).toBe(true);
+    });
+
+    // Trigger close fade-out motion
+    mockedTauriListeners.get("glossa://window-animate-out")?.({});
+    expect(stage.getAttribute("data-stage")).toBe("closing");
+
+    // Re-open triggers entering keyframe -> next animation frame transitions cleanly to open
+    mockedTauriListeners.get("glossa://window-animate-in")?.({});
+    expect(stage.getAttribute("data-stage")).toBe("entering");
+    expect(queuedFrames.length).toBe(1);
+
+    queuedFrames[0](16);
+    expect(stage.getAttribute("data-stage")).toBe("open");
   });
 });

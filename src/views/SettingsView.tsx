@@ -256,7 +256,7 @@ export const SettingsView: Component<SettingsViewProps> = (props) => {
         data-testid="settings-drag-region"
         data-tauri-drag-region=""
         onMouseDown={startWindowDragFromMouseDown}
-        class="flex items-center justify-between gap-3 px-5 py-3 border-b shrink-0 select-none"
+        class="rc-drag-region rc-header-pad flex items-center justify-between gap-3 px-5 py-3 border-b shrink-0 select-none"
         style={{ "border-color": "var(--divider)" }}
       >
         <div class="flex items-center gap-2.5 min-w-0">
@@ -271,7 +271,7 @@ export const SettingsView: Component<SettingsViewProps> = (props) => {
           </h1>
         </div>
 
-        <span class="raycast-lang-pill">Raycast Monochrome</span>
+        <span class="raycast-lang-pill whitespace-nowrap shrink-0">Raycast Monochrome</span>
       </header>
 
       <Show when={errorMessage()}>
@@ -490,7 +490,7 @@ export const SettingsView: Component<SettingsViewProps> = (props) => {
               </span>
             </button>
 
-            <div class="rc-command-row !py-2">
+            <div class="rc-command-row !py-2 flex-wrap sm:flex-nowrap gap-y-2">
               <div class="min-w-0 flex flex-col">
                 <span
                   class="text-[13.5px] font-medium"
@@ -616,7 +616,7 @@ export const SettingsView: Component<SettingsViewProps> = (props) => {
             Appearance
           </div>
           <div class="raycast-split-pane p-1.5">
-            <div class="rc-command-row !py-2 flex-wrap sm:flex-nowrap">
+            <div class="rc-command-row !py-2 flex-wrap sm:flex-nowrap gap-y-2">
               <div class="min-w-0 flex flex-col">
                 <span
                   class="text-[13.5px] font-medium"
@@ -705,7 +705,7 @@ export const SettingsView: Component<SettingsViewProps> = (props) => {
                 style={{ "border-color": "var(--divider)" }}
               >
                 <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                  <div class="space-y-1">
+                  <div class="space-y-1 min-w-0">
                     <label
                       for="settings-ai-endpoint"
                       class="block text-xs font-medium"
@@ -735,7 +735,7 @@ export const SettingsView: Component<SettingsViewProps> = (props) => {
                     />
                   </div>
 
-                  <div class="space-y-1">
+                  <div class="space-y-1 min-w-0">
                     <label
                       for="settings-ai-model"
                       class="block text-xs font-medium"
@@ -806,7 +806,7 @@ export const SettingsView: Component<SettingsViewProps> = (props) => {
       </ScrollMaskArea>
 
       <footer
-        class="flex items-center justify-between px-4 py-3 border-t shrink-0"
+        class="rc-footer-pad flex items-center justify-between gap-2 px-4 py-3 border-t shrink-0"
         style={{ "border-color": "var(--divider)" }}
       >
         <div class="flex items-center gap-3 min-w-0">
@@ -832,7 +832,7 @@ export const SettingsView: Component<SettingsViewProps> = (props) => {
                 <path d="M10 3.5L5.5 8L10 12.5" />
               </svg>
             </span>
-            <span class="rc-tooltip" aria-hidden="true">
+            <span class="rc-tooltip rc-tooltip-start z-20" aria-hidden="true">
               Back to Translate
             </span>
           </button>
@@ -855,7 +855,7 @@ export const SettingsView: Component<SettingsViewProps> = (props) => {
             class="hit-44 hit-center hit-compact-y px-2.5"
           >
             <span
-              class="inline-flex items-center gap-2 text-[12.5px] font-medium"
+              class="inline-flex items-center gap-2 text-[12.5px] font-medium whitespace-nowrap"
               style={{ color: "var(--text-primary)" }}
             >
               <span>Back to Translate</span>

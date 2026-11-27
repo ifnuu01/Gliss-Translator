@@ -14,26 +14,48 @@ use std::thread::{self, JoinHandle};
 use std::time::Instant;
 
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
-use windows::Win32::System::Threading::GetCurrentThreadId;
+use windows::Win32::System::Threading::{GetCurrentProcessId, GetCurrentThreadId};
 use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
 use windows::Win32::UI::WindowsAndMessaging::{
-    DispatchMessageW, GetCursorInfo, GetCursorPos, KillTimer, LoadCursorW, PeekMessageW,
-    PostThreadMessageW, SetTimer, TranslateMessage, CURSORINFO, CURSOR_SHOWING,
-    EVENT_OBJECT_TEXTSELECTIONCHANGED, EVENT_SYSTEM_SCROLLINGSTART, IDC_IBEAM, MSG, PM_REMOVE,
-    WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_QUIT, WM_TIMER,
+    DispatchMessageW, GetCursorInfo, GetCursorPos, GetForegroundWindow, GetWindowThreadProcessId,
+    KillTimer, LoadCursorW, PeekMessageW, PostThreadMessageW, SetTimer, TranslateMessage,
+    CURSORINFO, CURSOR_SHOWING, EVENT_OBJECT_TEXTSELECTIONCHANGED, EVENT_SYSTEM_SCROLLINGSTART,
+    IDC_IBEAM, MSG, PM_REMOVE, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_QUIT, WM_TIMER,
 };
 
 use crate::ipc::{ErrorCode, GlossaError};
-use crate::platform::extractor::{is_noise_or_empty, try_extract_via_uia};
+use crate::platform::extractor::{is_noise_or_empty, try_extract_via_uia_with_rect};
+use crate::platform::mini_capsule::{scale_dip, ScreenRect};
+use crate::platform::window_shell::{monitor_metrics_for_point, PointPx, BASE_DPI};
 
 /// Debounce window before emitting a selection event to prevent jitter while dragging.
 pub const SELECTION_DEBOUNCE_MS: u64 = 80;
 
+/// Polling cadence in milliseconds for pointer drag/double-click selection gesture detection.
+pub const GESTURE_POLL_INTERVAL_MS: u32 = 40;
+
+/// Minimum pointer drag travel in physical pixels required to trigger a drag-selection candidate.
+pub const GESTURE_DRAG_MIN_PX: i32 = 6;
+
+/// Maximum elapsed time in milliseconds between two clicks to count as a double-click selection.
+pub const GESTURE_DOUBLE_CLICK_MS: u64 = 450;
+
+/// Maximum distance in physical pixels between two clicks to count as a double-click selection.
+pub const GESTURE_DOUBLE_CLICK_MAX_DIST_PX: i32 = 6;
+
+/// Vertical half-padding in DIPs (`+/-16` DIP) applied when UIA bounding rect is unavailable so
+/// the Selection Mini-Capsule clears the highlighted text line cleanly.
+pub const CURSOR_ANCHOR_HALF_HEIGHT_DIP: i32 = 16;
+
 /// Win32 timer identifier used internally on the hook thread to flush debounced selections.
 const DEBOUNCE_TIMER_ID: usize = 0x7424;
 
-/// Screen coordinate anchor for a detected text selection (never contains process/app names).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Win32 timer identifier used internally on the hook thread to poll pointer selection gestures.
+const GESTURE_POLL_TIMER_ID: usize = 0x7426;
+
+/// Screen coordinate point for a detected text selection (never contains process/app names).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct SelectionPoint {
     pub x: i32,
     pub y: i32,
@@ -43,21 +65,23 @@ pub struct SelectionPoint {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SelectionHookEvent {
     /// Debounced text selection ready for the Selection Mini-Capsule.
+    /// `anchor` is either the UIA text bounding box or a vertically padded cursor rect (`+/-16` DIP).
     /// `preview_text` is populated when `IUIAutomationTextPattern` yields text directly.
     SelectionReady {
-        anchor: SelectionPoint,
+        anchor: ScreenRect,
         preview_text: Option<String>,
     },
     /// Active scroll detected via `EVENT_SYSTEM_SCROLLINGSTART`; dismiss any visible capsule.
     ScrollDismiss,
 }
 
-/// Pure debounce state machine for `EVENT_OBJECT_TEXTSELECTIONCHANGED` and scroll cancellation.
+/// Pure debounce state machine for selection events and scroll cancellation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SelectionDebouncer {
     debounce_ms: u64,
     pending_since_ms: Option<u64>,
     pending_anchor: Option<SelectionPoint>,
+    pending_saw_ibeam: bool,
 }
 
 impl SelectionDebouncer {
@@ -66,33 +90,185 @@ impl SelectionDebouncer {
             debounce_ms,
             pending_since_ms: None,
             pending_anchor: None,
+            pending_saw_ibeam: false,
         }
     }
 
     /// Records a new selection change event, resetting the debounce timer.
     pub fn on_selection_changed(&mut self, now_ms: u64, anchor: SelectionPoint) {
+        self.on_selection_changed_with_ibeam(now_ms, anchor, false);
+    }
+
+    /// Records a new selection change event along with whether an I-beam cursor was observed.
+    pub fn on_selection_changed_with_ibeam(
+        &mut self,
+        now_ms: u64,
+        anchor: SelectionPoint,
+        saw_ibeam: bool,
+    ) {
         self.pending_since_ms = Some(now_ms);
         self.pending_anchor = Some(anchor);
+        self.pending_saw_ibeam = self.pending_saw_ibeam || saw_ibeam;
     }
 
     /// Cancels any pending debounced selection when scrolling begins.
     pub fn on_scroll_start(&mut self) {
         self.pending_since_ms = None;
         self.pending_anchor = None;
+        self.pending_saw_ibeam = false;
     }
 
     /// Returns `Some(anchor)` once at least `debounce_ms` has elapsed since the latest event.
     pub fn poll_ready(&mut self, now_ms: u64) -> Option<SelectionPoint> {
+        self.poll_ready_with_ibeam(now_ms).map(|(pt, _)| pt)
+    }
+
+    /// Returns `Some((anchor, saw_ibeam))` once at least `debounce_ms` has elapsed.
+    pub fn poll_ready_with_ibeam(&mut self, now_ms: u64) -> Option<(SelectionPoint, bool)> {
         let since = self.pending_since_ms?;
         if now_ms.saturating_sub(since) >= self.debounce_ms {
             self.pending_since_ms = None;
-            return self.pending_anchor.take();
+            let saw_ibeam = self.pending_saw_ibeam;
+            self.pending_saw_ibeam = false;
+            return self.pending_anchor.take().map(|pt| (pt, saw_ibeam));
         }
         None
     }
 
     pub fn has_pending(&self) -> bool {
         self.pending_since_ms.is_some()
+    }
+}
+
+/// Candidate emitted by `PointerSelectionGesture` after a drag (`>= 6px`) or double-click release.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GestureCandidate {
+    pub anchor: SelectionPoint,
+    pub saw_ibeam: bool,
+}
+
+/// Pure pointer gesture detector polled on a 40ms timer (zero `WH_MOUSE_LL` / `WH_KEYBOARD_LL`).
+///
+/// Detects drag selections (`>= 6px`) and double-click word selections (`<= 450ms`, `<= 6px`),
+/// ignores tiny single clicks (`< 6px`), and skips gestures whenever Glossa owns the foreground.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct PointerSelectionGesture {
+    was_down: bool,
+    down_pt: SelectionPoint,
+    down_in_own_process: bool,
+    saw_ibeam: bool,
+    last_click_ms: Option<u64>,
+    last_click_pt: Option<SelectionPoint>,
+}
+
+impl PointerSelectionGesture {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Resets in-flight gesture tracking (for example when scrolling starts).
+    pub fn reset(&mut self) {
+        self.was_down = false;
+        self.down_in_own_process = false;
+        self.saw_ibeam = false;
+        self.last_click_ms = None;
+        self.last_click_pt = None;
+    }
+
+    /// Advances the pointer gesture state machine from one 40ms poll snapshot.
+    pub fn poll(
+        &mut self,
+        now_ms: u64,
+        lbutton_down: bool,
+        cursor: SelectionPoint,
+        cursor_is_ibeam: bool,
+        foreground_is_own_process: bool,
+    ) -> Option<GestureCandidate> {
+        if lbutton_down {
+            if !self.was_down {
+                self.was_down = true;
+                self.down_pt = cursor;
+                self.down_in_own_process = foreground_is_own_process;
+                self.saw_ibeam = cursor_is_ibeam;
+            } else {
+                if cursor_is_ibeam {
+                    self.saw_ibeam = true;
+                }
+                if foreground_is_own_process {
+                    self.down_in_own_process = true;
+                }
+            }
+            return None;
+        }
+
+        if !self.was_down {
+            return None;
+        }
+
+        self.was_down = false;
+        let saw_ibeam = self.saw_ibeam || cursor_is_ibeam;
+        let skip_own = self.down_in_own_process || foreground_is_own_process;
+        self.saw_ibeam = false;
+        self.down_in_own_process = false;
+
+        if skip_own {
+            self.last_click_ms = None;
+            self.last_click_pt = None;
+            return None;
+        }
+
+        let dx = i64::from(cursor.x) - i64::from(self.down_pt.x);
+        let dy = i64::from(cursor.y) - i64::from(self.down_pt.y);
+        let drag_dist_sq = dx * dx + dy * dy;
+        let drag_thresh_sq = i64::from(GESTURE_DRAG_MIN_PX) * i64::from(GESTURE_DRAG_MIN_PX);
+
+        if drag_dist_sq >= drag_thresh_sq {
+            self.last_click_ms = None;
+            self.last_click_pt = None;
+            return Some(GestureCandidate {
+                anchor: cursor,
+                saw_ibeam,
+            });
+        }
+
+        // Short click (< 6px): check whether it completes a double-click word selection.
+        let is_double_click = match (self.last_click_ms, self.last_click_pt) {
+            (Some(prev_ms), Some(prev_pt)) => {
+                let dt = now_ms.saturating_sub(prev_ms);
+                let cdx = i64::from(cursor.x) - i64::from(prev_pt.x);
+                let cdy = i64::from(cursor.y) - i64::from(prev_pt.y);
+                let dist_sq = cdx * cdx + cdy * cdy;
+                let max_sq = i64::from(GESTURE_DOUBLE_CLICK_MAX_DIST_PX)
+                    * i64::from(GESTURE_DOUBLE_CLICK_MAX_DIST_PX);
+                dt <= GESTURE_DOUBLE_CLICK_MS && dist_sq <= max_sq
+            }
+            _ => false,
+        };
+
+        if is_double_click {
+            self.last_click_ms = None;
+            self.last_click_pt = None;
+            return Some(GestureCandidate {
+                anchor: cursor,
+                saw_ibeam,
+            });
+        }
+
+        self.last_click_ms = Some(now_ms);
+        self.last_click_pt = Some(cursor);
+        None
+    }
+}
+
+/// Expands a cursor coordinate vertically by `+/-16` DIP (scaled by monitor `dpi`) so the
+/// Selection Mini-Capsule still clears the highlighted text line when UIA bounding rect is absent.
+pub fn padded_cursor_anchor(pt: SelectionPoint, dpi: u32) -> ScreenRect {
+    let pad = scale_dip(CURSOR_ANCHOR_HALF_HEIGHT_DIP, dpi).max(1);
+    ScreenRect {
+        left: pt.x,
+        top: pt.y.saturating_sub(pad),
+        right: pt.x,
+        bottom: pt.y.saturating_add(pad),
     }
 }
 
@@ -103,14 +279,19 @@ pub fn is_ibeam_cursor_match(showing: bool, current_cursor: isize, ibeam_cursor:
 
 /// Pure filter deciding whether candidate selection text should surface the Selection Mini-Capsule.
 ///
-/// - `Some(text)` from UIA is accepted only if it is not empty and not pure code/symbol noise.
-/// - `None` (target app does not expose UIA text directly) is allowed through so the capsule can
-///   appear after I-beam verification and trigger clipboard extraction only if the user clicks it.
-pub fn should_surface_selection(uia_text: Option<&str>) -> bool {
+/// - `Some(text)` from UIA is accepted whenever `!is_noise_or_empty(text)`, even when
+///   `cursor_was_ibeam` is `false` (Chrome, Electron, and VS Code often render custom cursors).
+/// - `None` (target app did not expose UIA text directly) requires `cursor_was_ibeam == true`.
+pub fn should_surface_candidate(uia_text: Option<&str>, cursor_was_ibeam: bool) -> bool {
     match uia_text {
         Some(text) => !is_noise_or_empty(text),
-        None => true,
+        None => cursor_was_ibeam,
     }
+}
+
+/// Convenience wrapper preserving single-argument surface checks assuming an I-beam cursor.
+pub fn should_surface_selection(uia_text: Option<&str>) -> bool {
+    should_surface_candidate(uia_text, true)
 }
 
 /// Queries Win32 `GetCursorInfo()` and verifies the active cursor is `IDC_IBEAM`.
@@ -181,12 +362,38 @@ impl Drop for OwnedWinEventHook {
     }
 }
 
+fn is_lbutton_down() -> bool {
+    // SAFETY: Read-only Win32 asynchronous key state query (no hooks installed).
+    (unsafe { GetAsyncKeyState(i32::from(VK_LBUTTON.0)) } as u16 & 0x8000) != 0
+}
+
+fn is_foreground_own_process() -> bool {
+    // SAFETY: Read-only Win32 foreground HWND query; only compares numeric PIDs, never app names.
+    let hwnd = unsafe { GetForegroundWindow() };
+    if hwnd.0.is_null() {
+        return false;
+    }
+    let mut fg_pid = 0u32;
+    // SAFETY: Writes owning process ID into `fg_pid` without reading any process or window title.
+    unsafe {
+        GetWindowThreadProcessId(hwnd, Some(&mut fg_pid));
+    }
+    if fg_pid == 0 {
+        return false;
+    }
+    // SAFETY: Read-only query for current process ID.
+    let own_pid = unsafe { GetCurrentProcessId() };
+    fg_pid == own_pid
+}
+
 /// Thread-local state accessed only on the dedicated WinEvent hook message-pump thread.
 struct HookThreadState {
     started: Instant,
     debouncer: SelectionDebouncer,
+    gesture: PointerSelectionGesture,
     sender: Sender<SelectionHookEvent>,
     timer_id: usize,
+    gesture_timer_id: usize,
 }
 
 impl HookThreadState {
@@ -210,11 +417,28 @@ impl HookThreadState {
             self.timer_id = 0;
         }
     }
+
+    fn start_gesture_timer(&mut self) {
+        if self.gesture_timer_id == 0 {
+            // SAFETY: Thread timer with `HWND = None` polls pointer gestures at 40ms cadence.
+            self.gesture_timer_id =
+                unsafe { SetTimer(None, GESTURE_POLL_TIMER_ID, GESTURE_POLL_INTERVAL_MS, None) };
+        }
+    }
+
+    fn clear_gesture_timer(&mut self) {
+        if self.gesture_timer_id != 0 {
+            // SAFETY: Killing thread timer created on this thread.
+            let _ = unsafe { KillTimer(None, self.gesture_timer_id) };
+            self.gesture_timer_id = 0;
+        }
+    }
 }
 
 impl Drop for HookThreadState {
     fn drop(&mut self) {
         self.clear_debounce_timer();
+        self.clear_gesture_timer();
     }
 }
 
@@ -239,13 +463,17 @@ unsafe extern "system" fn win_event_callback(
         match event {
             EVENT_SYSTEM_SCROLLINGSTART => {
                 state.debouncer.on_scroll_start();
+                state.gesture.reset();
                 state.clear_debounce_timer();
                 let _ = state.sender.send(SelectionHookEvent::ScrollDismiss);
             }
             EVENT_OBJECT_TEXTSELECTIONCHANGED => {
                 let now_ms = state.now_ms();
                 let anchor = current_cursor_point();
-                state.debouncer.on_selection_changed(now_ms, anchor);
+                let saw_ibeam = is_cursor_ibeam();
+                state
+                    .debouncer
+                    .on_selection_changed_with_ibeam(now_ms, anchor, saw_ibeam);
                 state.arm_debounce_timer();
             }
             _ => {}
@@ -253,36 +481,76 @@ unsafe extern "system" fn win_event_callback(
     });
 }
 
+fn poll_pointer_gesture() {
+    let lbutton_down = is_lbutton_down();
+    let cursor = current_cursor_point();
+    let ibeam = is_cursor_ibeam();
+    let own_fg = is_foreground_own_process();
+
+    HOOK_STATE.with(|slot| {
+        let mut borrow = slot.borrow_mut();
+        let Some(state) = borrow.as_mut() else {
+            return;
+        };
+        let now_ms = state.now_ms();
+        if let Some(candidate) = state
+            .gesture
+            .poll(now_ms, lbutton_down, cursor, ibeam, own_fg)
+        {
+            state.debouncer.on_selection_changed_with_ibeam(
+                now_ms,
+                candidate.anchor,
+                candidate.saw_ibeam,
+            );
+            state.arm_debounce_timer();
+        }
+    });
+}
+
 fn flush_debounced_selection() {
-    let ready_anchor = HOOK_STATE.with(|slot| {
+    let ready = HOOK_STATE.with(|slot| {
         let mut borrow = slot.borrow_mut();
         let state = borrow.as_mut()?;
         let now_ms = state.now_ms();
-        let anchor = state.debouncer.poll_ready(now_ms)?;
+        let ready = state.debouncer.poll_ready_with_ibeam(now_ms)?;
         state.clear_debounce_timer();
-        Some(anchor)
+        Some(ready)
     });
 
-    let Some(anchor) = ready_anchor else {
+    let Some((pt, saw_ibeam)) = ready else {
         return;
     };
 
-    // Gate on I-beam cursor verification before reading UIA selection.
-    if !is_cursor_ibeam() {
+    // Never surface while primary mouse button is still pressed or Glossa owns the foreground.
+    if is_lbutton_down() || is_foreground_own_process() {
         return;
     }
 
-    // Attempt lightweight UIA read; skip empty or pure-code-symbol text immediately.
-    let uia_text = try_extract_via_uia().ok().flatten();
-    if !should_surface_selection(uia_text.as_deref()) {
+    // Attempt lightweight UIA read (text + bounding rect); accept valid UIA text even if the app
+    // uses a custom cursor shape, and require an I-beam cursor when UIA text is unavailable.
+    let uia_snap = try_extract_via_uia_with_rect().ok().flatten();
+    let uia_text = uia_snap.as_ref().map(|snap| snap.text.as_str());
+    let cursor_was_ibeam = saw_ibeam || is_cursor_ibeam();
+    if !should_surface_candidate(uia_text, cursor_was_ibeam) {
         return;
     }
+
+    let anchor = uia_snap
+        .as_ref()
+        .and_then(|snap| snap.bounding_rect)
+        .unwrap_or_else(|| {
+            let dpi = monitor_metrics_for_point(PointPx::new(pt.x, pt.y))
+                .map(|m| m.dpi)
+                .unwrap_or(BASE_DPI);
+            padded_cursor_anchor(pt, dpi)
+        });
+    let preview_text = uia_snap.map(|snap| snap.text);
 
     HOOK_STATE.with(|slot| {
         if let Some(state) = slot.borrow().as_ref() {
             let _ = state.sender.send(SelectionHookEvent::SelectionReady {
                 anchor,
-                preview_text: uia_text,
+                preview_text,
             });
         }
     });
@@ -337,12 +605,16 @@ impl SelectionHookHandle {
                 };
 
                 HOOK_STATE.with(|slot| {
-                    *slot.borrow_mut() = Some(HookThreadState {
+                    let mut state = HookThreadState {
                         started: Instant::now(),
                         debouncer: SelectionDebouncer::new(SELECTION_DEBOUNCE_MS),
+                        gesture: PointerSelectionGesture::new(),
                         sender,
                         timer_id: 0,
-                    });
+                        gesture_timer_id: 0,
+                    };
+                    state.start_gesture_timer();
+                    *slot.borrow_mut() = Some(state);
                 });
 
                 // Force message queue creation before announcing readiness to the parent thread.
@@ -364,7 +636,16 @@ impl SelectionHookHandle {
                         break;
                     }
                     if msg.message == WM_TIMER {
-                        flush_debounced_selection();
+                        let is_gesture_tick = HOOK_STATE.with(|slot| {
+                            slot.borrow()
+                                .as_ref()
+                                .is_some_and(|s| s.gesture_timer_id != 0 && msg.wParam.0 == s.gesture_timer_id)
+                        });
+                        if is_gesture_tick {
+                            poll_pointer_gesture();
+                        } else {
+                            flush_debounced_selection();
+                        }
                         continue;
                     }
                     // SAFETY: Translating and dispatching standard thread messages.
@@ -471,5 +752,88 @@ mod tests {
         assert!(should_surface_selection(Some("selamat pagi")));
         // None means UIA was unavailable; allow capsule so user click can trigger clipboard fallback.
         assert!(should_surface_selection(None));
+    }
+
+    #[test]
+    fn valid_uia_text_surfaces_even_when_cursor_is_not_ibeam() {
+        assert!(should_surface_candidate(Some("idempotent"), false));
+        assert!(should_surface_candidate(Some("selamat pagi"), false));
+        assert!(!should_surface_candidate(Some("   "), false));
+        assert!(!should_surface_candidate(Some("{} => ();"), false));
+    }
+
+    #[test]
+    fn missing_uia_text_requires_ibeam_cursor() {
+        assert!(!should_surface_candidate(None, false));
+        assert!(should_surface_candidate(None, true));
+    }
+
+    #[test]
+    fn padded_cursor_anchor_clears_text_by_at_least_16_dip_above_and_below() {
+        let pt = SelectionPoint { x: 500, y: 400 };
+        let rect_96 = padded_cursor_anchor(pt, 96);
+        assert_eq!(rect_96.left, 500);
+        assert_eq!(rect_96.right, 500);
+        assert!(pt.y - rect_96.top >= 16);
+        assert!(rect_96.bottom - pt.y >= 16);
+
+        let rect_144 = padded_cursor_anchor(pt, 144);
+        assert!(pt.y - rect_144.top >= 24);
+        assert!(rect_144.bottom - pt.y >= 24);
+    }
+
+    #[test]
+    fn pointer_gesture_triggers_on_drag_and_double_click_and_ignores_tiny_or_own_pid() {
+        let mut g = PointerSelectionGesture::new();
+
+        // 1. Drag >= 6px triggers candidate with accumulated saw_ibeam.
+        assert_eq!(
+            g.poll(100, true, SelectionPoint { x: 200, y: 300 }, true, false),
+            None
+        );
+        assert_eq!(
+            g.poll(140, true, SelectionPoint { x: 260, y: 300 }, false, false),
+            None
+        );
+        assert_eq!(
+            g.poll(180, false, SelectionPoint { x: 280, y: 300 }, false, false),
+            Some(GestureCandidate {
+                anchor: SelectionPoint { x: 280, y: 300 },
+                saw_ibeam: true,
+            })
+        );
+
+        // 2. Single tiny click (< 6px) is ignored.
+        assert_eq!(
+            g.poll(300, true, SelectionPoint { x: 400, y: 300 }, true, false),
+            None
+        );
+        assert_eq!(
+            g.poll(340, false, SelectionPoint { x: 402, y: 301 }, true, false),
+            None
+        );
+
+        // 3. Second click within 450ms and <= 6px completes double-click selection.
+        assert_eq!(
+            g.poll(500, true, SelectionPoint { x: 403, y: 300 }, false, false),
+            None
+        );
+        assert_eq!(
+            g.poll(540, false, SelectionPoint { x: 403, y: 300 }, false, false),
+            Some(GestureCandidate {
+                anchor: SelectionPoint { x: 403, y: 300 },
+                saw_ibeam: false,
+            })
+        );
+
+        // 4. Gestures inside Glossa's own foreground PID are always skipped.
+        assert_eq!(
+            g.poll(700, true, SelectionPoint { x: 100, y: 100 }, true, true),
+            None
+        );
+        assert_eq!(
+            g.poll(740, false, SelectionPoint { x: 220, y: 100 }, true, true),
+            None
+        );
     }
 }

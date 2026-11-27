@@ -50,6 +50,7 @@ const RESIZE_GRIPS: readonly ResizeGripSpec[] = [
 ] as const;
 
 export type ActiveView = "translate" | "wordbook" | "settings" | "ready" | "elevated";
+export type WindowStage = "open" | "entering" | "closing";
 
 export interface AppProps {
   initialView?: ActiveView;
@@ -85,6 +86,32 @@ export const App: Component<AppProps> = (props) => {
   const [pinned, setPinned] = createSignal<boolean>(false);
   const [warningNotice, setWarningNotice] = createSignal<string | null>(null);
   const [wordbookRefreshTick, setWordbookRefreshTick] = createSignal<number>(0);
+  const [stage, setStage] = createSignal<WindowStage>("open");
+
+  let stageRef: HTMLDivElement | undefined;
+  let enterRafId: number | undefined;
+
+  const cancelPendingEnterFrame = (): void => {
+    if (enterRafId !== undefined && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(enterRafId);
+    }
+    enterRafId = undefined;
+  };
+
+  const triggerEnterMotion = (): void => {
+    cancelPendingEnterFrame();
+    setStage("entering");
+    // Flush the entering keyframe before transitioning to open on the next animation frame.
+    void stageRef?.getBoundingClientRect();
+    if (typeof requestAnimationFrame === "function") {
+      enterRafId = requestAnimationFrame(() => {
+        enterRafId = undefined;
+        setStage("open");
+      });
+    } else {
+      setStage("open");
+    }
+  };
 
   const refreshWordCount = async (): Promise<void> => {
     try {
@@ -250,6 +277,13 @@ export const App: Component<AppProps> = (props) => {
                 setWarningNotice(message);
               }
             }),
+            listen("glossa://window-animate-in", () => {
+              triggerEnterMotion();
+            }),
+            listen("glossa://window-animate-out", () => {
+              cancelPendingEnterFrame();
+              setStage("closing");
+            }),
           ]);
 
           if (disposed) {
@@ -269,6 +303,7 @@ export const App: Component<AppProps> = (props) => {
 
     onCleanup(() => {
       disposed = true;
+      cancelPendingEnterFrame();
       window.removeEventListener("keydown", handleKeyDown);
       for (const unlisten of unlisteners) {
         unlisten();
@@ -283,102 +318,111 @@ export const App: Component<AppProps> = (props) => {
       data-active-view={view()}
       class="raycast-shell relative w-screen h-screen overflow-hidden flex flex-col bg-transparent p-0"
     >
-      <For each={RESIZE_GRIPS}>
-        {(grip) => (
-          <div
-            aria-hidden="true"
-            data-testid={`resize-handle-${grip.direction}`}
-            data-resize-direction={grip.direction}
-            class={`absolute z-40 ${grip.className}`}
-            onMouseDown={(event) => startWindowResize(grip.direction, event)}
-          />
-        )}
-      </For>
-
-      <Show when={warningNotice()}>
-        {(message) => (
-          <div
-            role="status"
-            aria-live="polite"
-            data-testid="app-warning-banner"
-            class="absolute top-2 left-3 right-3 z-50 px-3.5 py-2 rounded-[10px] border flex items-center justify-between gap-3 text-[12.5px]"
-            style={{
-              "background-color": "var(--error-bg)",
-              "border-color": "rgba(248, 113, 113, 0.28)",
-              color: "var(--error-text)",
-            }}
-          >
-            <span class="truncate">{message()}</span>
-            <button
-              type="button"
-              class="text-[11.5px] font-medium underline shrink-0"
-              onClick={() => setWarningNotice(null)}
-            >
-              Dismiss
-            </button>
-          </div>
-        )}
-      </Show>
-
-      <Switch>
-        <Match when={view() === "translate"}>
-          <TranslateView
-            config={config()}
-            initialText={activeText()}
-            initialDirection={activeDirection()}
-            savedWordCount={savedWordCount()}
-            pinned={pinned()}
-            onPinnedChange={handlePinnedToggle}
-            onOpenWordbook={() => setView("wordbook")}
-            onOpenSettings={() => setView("settings")}
-            onMinimizeToDock={handleMinimizeToDock}
-            onElevatedRestricted={() => setView("elevated")}
-            onConfigChange={handlePartialConfigChange}
-          />
-        </Match>
-
-        <Match when={view() === "wordbook"}>
-          <Show when={wordbookRefreshTick() >= 0} keyed>
-            <WordbookView
-              onBack={() => setView("translate")}
-              onTotalCountChange={(count) => setSavedWordCount(count)}
+      <div
+        ref={(el) => {
+          stageRef = el;
+        }}
+        data-testid="window-stage"
+        data-stage={stage()}
+        class="rc-window-stage relative w-full h-full flex flex-col"
+      >
+        <For each={RESIZE_GRIPS}>
+          {(grip) => (
+            <div
+              aria-hidden="true"
+              data-testid={`resize-handle-${grip.direction}`}
+              data-resize-direction={grip.direction}
+              class={`absolute z-40 ${grip.className}`}
+              onMouseDown={(event) => startWindowResize(grip.direction, event)}
             />
-          </Show>
-        </Match>
+          )}
+        </For>
 
-        <Match when={view() === "settings"}>
-          <SettingsView
-            config={config()}
-            onConfigChange={handleConfigUpdate}
-            onBack={() => setView("translate")}
-          />
-        </Match>
+        <Show when={warningNotice()}>
+          {(message) => (
+            <div
+              role="status"
+              aria-live="polite"
+              data-testid="app-warning-banner"
+              class="absolute top-2 left-3 right-3 z-50 px-3.5 py-2 rounded-[10px] border flex items-center justify-between gap-3 text-[12.5px]"
+              style={{
+                "background-color": "var(--error-bg)",
+                "border-color": "rgba(248, 113, 113, 0.28)",
+                color: "var(--error-text)",
+              }}
+            >
+              <span class="truncate">{message()}</span>
+              <button
+                type="button"
+                class="text-[11.5px] font-medium underline shrink-0"
+                onClick={() => setWarningNotice(null)}
+              >
+                Dismiss
+              </button>
+            </div>
+          )}
+        </Show>
 
-        <Match when={view() === "ready"}>
-          <StatusNoticeView
-            mode="ready"
-            techSafe={config().techSafe}
-            onTechSafeChange={handleTechSafeToggle}
-            pinned={pinned()}
-            onPinnedChange={handlePinnedToggle}
-            onStartTyping={(direction) => routeToTranslate("", direction)}
-            onBackToTranslate={() => setView("translate")}
-          />
-        </Match>
+        <Switch>
+          <Match when={view() === "translate"}>
+            <TranslateView
+              config={config()}
+              initialText={activeText()}
+              initialDirection={activeDirection()}
+              savedWordCount={savedWordCount()}
+              pinned={pinned()}
+              onPinnedChange={handlePinnedToggle}
+              onOpenWordbook={() => setView("wordbook")}
+              onOpenSettings={() => setView("settings")}
+              onMinimizeToDock={handleMinimizeToDock}
+              onElevatedRestricted={() => setView("elevated")}
+              onConfigChange={handlePartialConfigChange}
+            />
+          </Match>
 
-        <Match when={view() === "elevated"}>
-          <StatusNoticeView
-            mode="elevated"
-            techSafe={config().techSafe}
-            onTechSafeChange={handleTechSafeToggle}
-            pinned={pinned()}
-            onPinnedChange={handlePinnedToggle}
-            onBackToTranslate={() => setView("translate")}
-            onSnapOcrResult={handleSnapOcrResult}
-            onSnapOcrError={(err) => setWarningNotice(err.message)}
-          />
-        </Match>
-      </Switch>
+          <Match when={view() === "wordbook"}>
+            <Show when={wordbookRefreshTick() >= 0} keyed>
+              <WordbookView
+                onBack={() => setView("translate")}
+                onTotalCountChange={(count) => setSavedWordCount(count)}
+              />
+            </Show>
+          </Match>
+
+          <Match when={view() === "settings"}>
+            <SettingsView
+              config={config()}
+              onConfigChange={handleConfigUpdate}
+              onBack={() => setView("translate")}
+            />
+          </Match>
+
+          <Match when={view() === "ready"}>
+            <StatusNoticeView
+              mode="ready"
+              techSafe={config().techSafe}
+              onTechSafeChange={handleTechSafeToggle}
+              pinned={pinned()}
+              onPinnedChange={handlePinnedToggle}
+              onStartTyping={(direction) => routeToTranslate("", direction)}
+              onBackToTranslate={() => setView("translate")}
+            />
+          </Match>
+
+          <Match when={view() === "elevated"}>
+            <StatusNoticeView
+              mode="elevated"
+              techSafe={config().techSafe}
+              onTechSafeChange={handleTechSafeToggle}
+              pinned={pinned()}
+              onPinnedChange={handlePinnedToggle}
+              onBackToTranslate={() => setView("translate")}
+              onSnapOcrResult={handleSnapOcrResult}
+              onSnapOcrError={(err) => setWarningNotice(err.message)}
+            />
+          </Match>
+        </Switch>
+      </div>
     </div>
   );
 };

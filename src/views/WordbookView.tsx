@@ -303,7 +303,7 @@ export const WordbookView: Component<WordbookViewProps> = (props) => {
           data-testid="wordbook-drag-region"
           data-tauri-drag-region=""
           onMouseDown={startWindowDragFromMouseDown}
-          class="flex items-center justify-between gap-3 px-5 py-3 border-b select-none"
+          class="rc-drag-region rc-header-pad flex items-center justify-between gap-3 px-5 py-3 border-b select-none"
           style={{ "border-color": "var(--divider)" }}
         >
           <div class="flex items-center gap-2.5 min-w-0">
@@ -333,7 +333,7 @@ export const WordbookView: Component<WordbookViewProps> = (props) => {
           </div>
         </div>
 
-        <div class="rc-search-bar flex items-center gap-2.5 px-5 py-2.5">
+        <div class="rc-header-pad rc-search-bar flex items-center gap-2.5 px-5 py-2.5">
           <svg
             aria-hidden="true"
             width="14"
@@ -486,7 +486,7 @@ export const WordbookView: Component<WordbookViewProps> = (props) => {
                           <div class="min-w-0 flex-1">
                             <div class="flex items-center gap-2 flex-wrap">
                               <span
-                                class="text-[14.5px] font-medium"
+                                class="text-[14.5px] font-medium break-words"
                                 style={{ color: "var(--text-primary)" }}
                               >
                                 {row.entry.term}
@@ -504,7 +504,7 @@ export const WordbookView: Component<WordbookViewProps> = (props) => {
                               </Show>
                             </div>
                             <p
-                              class="mt-1 text-[13.5px] leading-relaxed text-left"
+                              class="mt-1 text-[13.5px] leading-relaxed text-left break-words"
                               style={{ color: "var(--text-muted)" }}
                             >
                               {row.entry.meaning}
@@ -519,7 +519,7 @@ export const WordbookView: Component<WordbookViewProps> = (props) => {
                               }
                             >
                               <span
-                                class="text-xs hidden sm:inline mr-1"
+                                class="rc-row-subtitle text-xs mr-1 whitespace-nowrap"
                                 style={{ color: "var(--text-muted)" }}
                               >
                                 {row.entry.dateLabel}
@@ -600,7 +600,7 @@ export const WordbookView: Component<WordbookViewProps> = (props) => {
       </ScrollMaskArea>
 
       <footer
-        class="flex items-center justify-between px-4 py-3 border-t shrink-0"
+        class="rc-footer-pad flex items-center justify-between gap-2 px-4 py-3 border-t shrink-0"
         style={{ "border-color": "var(--divider)" }}
       >
         <div class="flex items-center gap-3 min-w-0">
@@ -626,7 +626,7 @@ export const WordbookView: Component<WordbookViewProps> = (props) => {
                 <path d="M10 3.5L5.5 8L10 12.5" />
               </svg>
             </span>
-            <span class="rc-tooltip" aria-hidden="true">
+            <span class="rc-tooltip rc-tooltip-start z-20" aria-hidden="true">
               Back to Translate
             </span>
           </button>
@@ -649,7 +649,7 @@ export const WordbookView: Component<WordbookViewProps> = (props) => {
             class="hit-44 hit-center hit-compact-y px-2.5"
           >
             <span
-              class="inline-flex items-center gap-2 text-[12.5px] font-medium"
+              class="inline-flex items-center gap-2 text-[12.5px] font-medium whitespace-nowrap"
               style={{ color: "var(--text-primary)" }}
             >
               <span>Back to Translate</span>

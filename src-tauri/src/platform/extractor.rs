@@ -22,7 +22,7 @@ use windows::Win32::Foundation::{
 use windows::Win32::Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY};
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER,
-    COINIT_APARTMENTTHREADED,
+    COINIT_APARTMENTTHREADED, SAFEARRAY,
 };
 use windows::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, GetClipboardData, GetClipboardSequenceNumber,
@@ -31,11 +31,13 @@ use windows::Win32::System::DataExchange::{
 use windows::Win32::System::Memory::{
     GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE,
 };
+use windows::Win32::System::Ole::{SafeArrayAccessData, SafeArrayDestroy, SafeArrayUnaccessData};
 use windows::Win32::System::Threading::{
     GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows::Win32::UI::Accessibility::{
-    CUIAutomation, IUIAutomation, IUIAutomationTextPattern, UIA_TextPatternId,
+    CUIAutomation, IUIAutomation, IUIAutomationTextPattern, IUIAutomationTextRange,
+    UIA_TextPatternId,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS,
@@ -44,6 +46,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
 
 use crate::ipc::{ErrorCode, GlossaError};
+use crate::platform::mini_capsule::ScreenRect;
 
 /// Standard Win32 clipboard format identifier for UTF-16LE text (`CF_UNICODETEXT`).
 pub const CF_UNICODETEXT: u32 = 13;
@@ -471,11 +474,131 @@ pub fn is_foreground_elevated() -> bool {
     is_uipi_restricted(current_elevated, target)
 }
 
-/// Attempts to read the active text selection via COM `IUIAutomationTextPattern::GetSelection`.
+/// Snapshot of an active UI Automation text selection paired with its optional bounding box.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UiaSelectionSnapshot {
+    pub text: String,
+    pub bounding_rect: Option<ScreenRect>,
+}
+
+/// Unions UIA `GetBoundingRectangles` `[left, top, width, height]` `f64` quads into one
+/// `ScreenRect`, ignoring non-finite or non-positive-size rectangles.
+pub fn union_uia_bounding_quads(values: &[f64]) -> Option<ScreenRect> {
+    let mut union: Option<ScreenRect> = None;
+    let (quads, _) = values.as_chunks::<4>();
+    for &[left, top, width, height] in quads {
+        if !left.is_finite() || !top.is_finite() || !width.is_finite() || !height.is_finite() {
+            continue;
+        }
+        if width <= 0.0 || height <= 0.0 {
+            continue;
+        }
+        let rect = ScreenRect {
+            left: left.floor() as i32,
+            top: top.floor() as i32,
+            right: (left + width).ceil() as i32,
+            bottom: (top + height).ceil() as i32,
+        };
+        union = Some(match union {
+            None => rect,
+            Some(acc) => ScreenRect {
+                left: acc.left.min(rect.left),
+                top: acc.top.min(rect.top),
+                right: acc.right.max(rect.right),
+                bottom: acc.bottom.max(rect.bottom),
+            },
+        });
+    }
+    union
+}
+
+fn union_optional_rects(acc: Option<ScreenRect>, next: Option<ScreenRect>) -> Option<ScreenRect> {
+    match (acc, next) {
+        (Some(a), Some(b)) => Some(ScreenRect {
+            left: a.left.min(b.left),
+            top: a.top.min(b.top),
+            right: a.right.max(b.right),
+            bottom: a.bottom.max(b.bottom),
+        }),
+        (Some(a), None) => Some(a),
+        (None, Some(b)) => Some(b),
+        (None, None) => None,
+    }
+}
+
+/// RAII wrapper ensuring a COM `SAFEARRAY` returned by UIA is always freed via `SafeArrayDestroy`.
+struct OwnedSafeArray(*mut SAFEARRAY);
+
+impl Drop for OwnedSafeArray {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            // SAFETY: `self.0` was returned by `IUIAutomationTextRange::GetBoundingRectangles`.
+            let _ = unsafe { SafeArrayDestroy(self.0) };
+        }
+    }
+}
+
+/// RAII wrapper pairing `SafeArrayAccessData` with `SafeArrayUnaccessData`.
+struct SafeArrayAccessGuard {
+    psa: *const SAFEARRAY,
+    data: *mut c_void,
+}
+
+impl SafeArrayAccessGuard {
+    fn lock(psa: *const SAFEARRAY) -> Option<Self> {
+        let mut data: *mut c_void = std::ptr::null_mut();
+        // SAFETY: `psa` is a valid non-null `SAFEARRAY` pointer owned by `OwnedSafeArray`.
+        unsafe { SafeArrayAccessData(psa, &mut data) }.ok()?;
+        if data.is_null() {
+            // SAFETY: Releases the lock acquired by `SafeArrayAccessData` above.
+            let _ = unsafe { SafeArrayUnaccessData(psa) };
+            return None;
+        }
+        Some(Self { psa, data })
+    }
+}
+
+impl Drop for SafeArrayAccessGuard {
+    fn drop(&mut self) {
+        // SAFETY: Matches a successful `SafeArrayAccessData` call on `self.psa`.
+        let _ = unsafe { SafeArrayUnaccessData(self.psa) };
+    }
+}
+
+fn read_uia_range_bounding_rect(range: &IUIAutomationTextRange) -> Option<ScreenRect> {
+    // SAFETY: Standard COM call returning a 1D `SAFEARRAY` of `f64` quads.
+    let raw_psa = unsafe { range.GetBoundingRectangles() }.ok()?;
+    if raw_psa.is_null() {
+        return None;
+    }
+    let psa = OwnedSafeArray(raw_psa);
+
+    // SAFETY: `psa.0` is non-null and valid while owned by `OwnedSafeArray`.
+    let (dims, elem_size, count) = unsafe {
+        let header = &*psa.0;
+        (
+            header.cDims,
+            header.cbElements as usize,
+            header.rgsabound[0].cElements as usize,
+        )
+    };
+    if dims != 1 || elem_size != size_of::<f64>() || !(4..=4096).contains(&count) {
+        return None;
+    }
+
+    let access = SafeArrayAccessGuard::lock(psa.0)?;
+    // SAFETY: `SafeArrayAccessData` locked `count` contiguous `f64` elements for the guard lifetime.
+    let values = unsafe { std::slice::from_raw_parts(access.data.cast::<f64>(), count) };
+    union_uia_bounding_quads(values)
+}
+
+/// Attempts to read the active text selection and its screen bounding rectangle via COM
+/// `IUIAutomationTextPattern::GetSelection` and `IUIAutomationTextRange::GetBoundingRectangles`.
 ///
-/// Returns `Ok(Some(text))` when UIA exposes non-empty non-noise text, or `Ok(None)` when the
-/// focused control does not implement `TextPattern` or has no UIA selection.
-pub fn try_extract_via_uia() -> Result<Option<String>, GlossaError> {
+/// Returns `Ok(Some(snapshot))` when UIA exposes non-empty, non-noise text (with `bounding_rect`
+/// gracefully falling back to `None` if unavailable), or `Ok(None)` when the focused control does
+/// not implement `TextPattern` or has no UIA selection.
+pub fn try_extract_via_uia_with_rect() -> Result<Option<UiaSelectionSnapshot>, GlossaError> {
     let _com = ComGuard::init_sta()?;
     // SAFETY: Creating standard in-process UI Automation COM server on an STA thread.
     let automation: IUIAutomation =
@@ -512,6 +635,7 @@ pub fn try_extract_via_uia() -> Result<Option<String>, GlossaError> {
     }
 
     let mut combined = String::new();
+    let mut bounding_rect: Option<ScreenRect> = None;
     for idx in 0..count {
         // SAFETY: `idx` is bounded by `0..count`.
         let Ok(range) = (unsafe { ranges.GetElement(idx) }) else {
@@ -527,13 +651,25 @@ pub fn try_extract_via_uia() -> Result<Option<String>, GlossaError> {
                 combined.push('\n');
             }
             combined.push_str(&chunk);
+            bounding_rect = union_optional_rects(bounding_rect, read_uia_range_bounding_rect(&range));
             if combined.len() >= MAX_EXTRACTED_CHARS {
                 break;
             }
         }
     }
 
-    Ok(normalize_extracted_text(&combined))
+    Ok(normalize_extracted_text(&combined).map(|text| UiaSelectionSnapshot {
+        text,
+        bounding_rect,
+    }))
+}
+
+/// Attempts to read the active text selection via COM `IUIAutomationTextPattern::GetSelection`.
+///
+/// Returns `Ok(Some(text))` when UIA exposes non-empty non-noise text, or `Ok(None)` when the
+/// focused control does not implement `TextPattern` or has no UIA selection.
+pub fn try_extract_via_uia() -> Result<Option<String>, GlossaError> {
+    try_extract_via_uia_with_rect().map(|opt| opt.map(|snap| snap.text))
 }
 
 fn read_clipboard_utf16_open() -> Option<Vec<u16>> {
@@ -883,5 +1019,30 @@ mod tests {
     fn copy_clean_text_rejects_empty_input_without_touching_clipboard() {
         let err = copy_clean_text("   ").expect_err("blank copy must be rejected");
         assert_eq!(err.code, ErrorCode::EmptyInput);
+    }
+
+    #[test]
+    fn union_uia_bounding_quads_merges_valid_rects_and_ignores_invalid() {
+        assert_eq!(union_uia_bounding_quads(&[]), None);
+        assert_eq!(union_uia_bounding_quads(&[10.0, 20.0, 0.0, 18.0]), None);
+        assert_eq!(
+            union_uia_bounding_quads(&[f64::NAN, 10.0, 40.0, 18.0]),
+            None
+        );
+
+        let merged = union_uia_bounding_quads(&[
+            100.4, 200.2, 80.3, 18.4, // -> [100, 200, 181, 219]
+            95.0, 220.0, 120.5, 20.0, // -> [95, 220, 216, 240]
+            50.0, 50.0, -10.0, 10.0, // invalid negative width, ignored
+        ]);
+        assert_eq!(
+            merged,
+            Some(ScreenRect {
+                left: 95,
+                top: 200,
+                right: 216,
+                bottom: 240,
+            })
+        );
     }
 }

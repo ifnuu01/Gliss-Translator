@@ -8,7 +8,8 @@
     height: 100%;
     margin: 0;
     padding: 0;
-    background: transparent;
+    background: transparent !important;
+    background-color: transparent !important;
     overflow: hidden;
     scrollbar-width: none;
   }
@@ -93,7 +94,6 @@
 :root,
 [data-theme="dark"],
 .raycast-canvas[data-theme="dark"] {
-  color-scheme: dark;
   --canvas-bg: #0D0D0D;
   --silk-1: rgba(255, 255, 255, 0.10);
   --silk-2: rgba(255, 255, 255, 0.04);
@@ -101,7 +101,7 @@
     radial-gradient(75% 58% at 24% 6%, rgba(255, 255, 255, 0.12) 0%, rgba(255, 255, 255, 0.03) 50%, rgba(0, 0, 0, 0) 100%),
     linear-gradient(180deg, #252525 0%, #191919 52%, #141414 100%);
   --win-border: rgba(255, 255, 255, 0.15);
-  --win-shadow: 0 32px 70px rgba(0, 0, 0, 0.78), 0 10px 26px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.14);
+  --win-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14);
   --pane-bg:
     radial-gradient(85% 90% at 14% 12%, rgba(255, 255, 255, 0.11) 0%, rgba(255, 255, 255, 0.04) 52%, rgba(255, 255, 255, 0.025) 100%);
   --pane-border: rgba(255, 255, 255, 0.08);
@@ -129,14 +129,13 @@
 
 [data-theme="light"],
 .raycast-canvas[data-theme="light"] {
-  color-scheme: light;
   --canvas-bg: #DCDFE4;
   --silk-1: rgba(255, 255, 255, 0.85);
   --silk-2: rgba(255, 255, 255, 0.45);
   --win-bg:
     radial-gradient(75% 58% at 24% 6%, rgba(255, 255, 255, 0.95) 0%, rgba(246, 246, 247, 0.96) 100%);
   --win-border: rgba(0, 0, 0, 0.12);
-  --win-shadow: 0 28px 60px rgba(0, 0, 0, 0.16), 0 8px 20px rgba(0, 0, 0, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.95);
+  --win-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.95);
   --pane-bg: linear-gradient(180deg, #FFFFFF 0%, #FBFBFB 100%);
   --pane-border: rgba(0, 0, 0, 0.08);
   --divider: rgba(0, 0, 0, 0.08);
@@ -173,20 +172,97 @@
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI Variable Text", "Segoe UI", Inter, system-ui, sans-serif;
 }
 
-/* Dose cap R-10: backdrop-filter strictly on the single main floating window */
 .raycast-window {
   width: 100%;
   height: 100%;
   display: flex;
   flex-direction: column;
   overflow: hidden;
+  container-type: size;
+  container-name: glossa-win;
   background: var(--win-bg);
-  backdrop-filter: blur(26px);
-  -webkit-backdrop-filter: blur(26px);
   border: 1px solid var(--win-border);
-  border-radius: 18px;
+  border-radius: 16px;
   box-shadow: var(--win-shadow);
   color: var(--text-primary);
+}
+
+.raycast-window,
+[data-theme="dark"] .raycast-window {
+  color-scheme: dark;
+}
+
+[data-theme="light"] .raycast-window {
+  color-scheme: light;
+}
+
+.rc-window-stage {
+  width: 100%;
+  height: 100%;
+  transform-origin: center center;
+  will-change: opacity, transform;
+}
+
+.rc-window-stage[data-stage="entering"] {
+  opacity: 0;
+  transform: translate3d(0, 6px, 0) scale(0.985);
+}
+
+.rc-window-stage[data-stage="open"] {
+  opacity: 1;
+  transform: translate3d(0, 0, 0) scale(1);
+  transition:
+    opacity 170ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 170ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.rc-window-stage[data-stage="closing"] {
+  opacity: 0;
+  transform: translate3d(0, 5px, 0) scale(0.985);
+  pointer-events: none;
+  transition:
+    opacity 120ms cubic-bezier(0.32, 0.72, 0, 1),
+    transform 120ms cubic-bezier(0.32, 0.72, 0, 1);
+}
+
+@container glossa-win (max-height: 455px) {
+  .rc-quick-actions-wrap {
+    display: none;
+  }
+}
+
+@container glossa-win (max-width: 580px) {
+  .rc-row-subtitle {
+    display: none;
+  }
+
+  .rc-header-pad {
+    padding-inline: 14px;
+  }
+
+  .rc-pane-pad {
+    padding: 12px 14px;
+  }
+
+  .rc-pane-pad.rc-pane-left {
+    padding-right: 22px;
+  }
+
+  .rc-pane-pad.rc-pane-right {
+    padding-left: 22px;
+  }
+
+  .rc-footer-pad {
+    padding-inline: 12px;
+  }
+
+  .rc-tone-drawer[data-open="true"] {
+    max-width: 142px;
+  }
+
+  .rc-tone-drawer .rc-seg-item {
+    padding: 0 8px;
+  }
 }
 
 .raycast-split-pane {
@@ -259,7 +335,9 @@ button:active .raycast-circle-btn {
 
 .rc-tooltip {
   position: absolute;
-  left: 40px;
+  bottom: calc(100% + 8px);
+  left: 50%;
+  top: auto;
   white-space: nowrap;
   padding: 3px 9px;
   border-radius: 6px;
@@ -269,7 +347,7 @@ button:active .raycast-circle-btn {
   color: var(--text-primary);
   border: 1px solid var(--interactive-rim);
   opacity: 0;
-  transform: translateX(-4px);
+  transform: translate(-50%, 4px);
   pointer-events: none;
   transition: opacity 150ms ease, transform 150ms cubic-bezier(0.32, 0.72, 0, 1);
 }
@@ -277,7 +355,41 @@ button:active .raycast-circle-btn {
 .circle-btn-wrap:hover .rc-tooltip,
 .circle-btn-wrap:focus-visible .rc-tooltip {
   opacity: 1;
-  transform: translateX(0);
+  transform: translate(-50%, 0);
+}
+
+.rc-tooltip-start {
+  left: 0;
+  transform: translateY(4px);
+}
+
+.circle-btn-wrap:hover .rc-tooltip-start,
+.circle-btn-wrap:focus-visible .rc-tooltip-start {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+.rc-drag-region {
+  cursor: grab;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.rc-drag-region:active {
+  cursor: grabbing;
+}
+
+.rc-drag-region button:not(:disabled),
+.rc-drag-region a[href],
+.rc-drag-region select:not(:disabled),
+.rc-drag-region [role="switch"]:not([aria-disabled="true"]),
+.rc-drag-region [role="radio"]:not([aria-disabled="true"]) {
+  cursor: pointer;
+}
+
+.rc-drag-region input,
+.rc-drag-region textarea {
+  cursor: text;
 }
 
 @keyframes capsulePopIn {
@@ -423,6 +535,7 @@ button:hover .rc-header-capsule {
   font-size: 12px;
   font-weight: 500;
   line-height: 1;
+  white-space: nowrap;
   color: var(--text-muted);
   transition: color 200ms ease;
 }
@@ -726,6 +839,7 @@ button:hover .rc-swap-btn {
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .rc-window-stage,
   .rc-switch-track,
   .rc-switch-thumb,
   .rc-seg-glider,
@@ -744,5 +858,10 @@ button:hover .rc-swap-btn {
   .rc-anim {
     transition: none !important;
     animation: none !important;
+  }
+
+  .rc-window-stage[data-stage="entering"],
+  .rc-window-stage[data-stage="closing"] {
+    transform: none !important;
   }
 }

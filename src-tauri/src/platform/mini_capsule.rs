@@ -61,7 +61,7 @@ pub const CAPSULE_WIDTH_DIP: i32 = 248;
 pub const CAPSULE_DIVIDER_X_DIP: i32 = 148;
 
 /// Vertical gap in DIPs between the selection/cursor anchor and the capsule.
-pub const CAPSULE_ANCHOR_GAP_DIP: i32 = 6;
+pub const CAPSULE_ANCHOR_GAP_DIP: i32 = 10;
 
 /// Duration in milliseconds that `"Save Word"` displays `"Saved"` after click.
 pub const SAVED_FEEDBACK_MS: u64 = 900;
@@ -1562,9 +1562,52 @@ mod tests {
         );
         assert!(!p.flipped_above);
         assert_eq!(p.x, 550 - CAPSULE_WIDTH_DIP / 2);
-        assert_eq!(p.y, 326);
+        assert_eq!(p.y, 320 + CAPSULE_ANCHOR_GAP_DIP);
         assert!(p.x >= work.left && p.x + p.width <= work.right);
         assert!(p.y >= work.top && p.y + p.height <= work.bottom);
+    }
+
+    #[test]
+    fn capsule_rect_never_vertically_overlaps_anchor_below_or_flipped_above() {
+        let work = standard_work_area();
+
+        // Standard mid-screen selection: capsule sits strictly below with >= 10 DIP separation.
+        let mid_anchor = ScreenRect {
+            left: 420,
+            top: 300,
+            right: 580,
+            bottom: 322,
+        };
+        let below = compute_capsule_placement(
+            mid_anchor,
+            work,
+            CAPSULE_WIDTH_DIP,
+            CAPSULE_HEIGHT_DIP,
+            CAPSULE_ANCHOR_GAP_DIP,
+        );
+        let below_rect = below.rect();
+        assert!(!below.flipped_above);
+        assert!(below_rect.top >= mid_anchor.bottom + CAPSULE_ANCHOR_GAP_DIP);
+        assert!(below_rect.top >= mid_anchor.bottom);
+
+        // Near-taskbar selection: capsule flips strictly above with >= 10 DIP separation.
+        let low_anchor = ScreenRect {
+            left: 420,
+            top: 995,
+            right: 580,
+            bottom: 1018,
+        };
+        let above = compute_capsule_placement(
+            low_anchor,
+            work,
+            CAPSULE_WIDTH_DIP,
+            CAPSULE_HEIGHT_DIP,
+            CAPSULE_ANCHOR_GAP_DIP,
+        );
+        let above_rect = above.rect();
+        assert!(above.flipped_above);
+        assert!(above_rect.bottom <= low_anchor.top - CAPSULE_ANCHOR_GAP_DIP);
+        assert!(above_rect.bottom <= low_anchor.top);
     }
 
     #[test]
