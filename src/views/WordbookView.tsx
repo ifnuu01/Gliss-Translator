@@ -1,0 +1,654 @@
+import {
+  For,
+  Show,
+  createMemo,
+  createSignal,
+  onCleanup,
+  onMount,
+  type Component,
+} from "solid-js";
+import { BrandMark } from "../components/BrandMark";
+import {
+  GlidingSegmented,
+  type SegmentedOption,
+} from "../components/GlidingSegmented";
+import { ScrollMaskArea } from "../components/ScrollMaskArea";
+import {
+  deleteWord,
+  normalizeGlossaError,
+  queryWordbook,
+} from "../lib/ipc";
+import type { DateBucket, WordEntry, WordbookFilter } from "../lib/types";
+
+const SEARCH_DEBOUNCE_MS = 120;
+const MAX_RENDERED_WORDS = 300;
+const DATE_BUCKET_ORDER: readonly DateBucket[] = ["Today", "Yesterday", "Earlier"];
+
+const FILTER_OPTIONS: readonly [
+  SegmentedOption<WordbookFilter>,
+  SegmentedOption<WordbookFilter>,
+] = [
+  { value: "all", label: "All", id: "wb-filter-all" },
+  { value: "today", label: "Today", id: "wb-filter-today" },
+];
+
+interface IndexedWordRow {
+  entry: WordEntry;
+  flatIndex: number;
+}
+
+interface GroupedWordSection {
+  bucket: DateBucket;
+  rows: IndexedWordRow[];
+}
+
+export interface WordbookViewProps {
+  onBack: () => void;
+  initialFilter?: WordbookFilter;
+  onTotalCountChange?: (totalCount: number) => void;
+  class?: string;
+}
+
+function speakTermSafely(term: string): boolean {
+  const cleaned = term.trim();
+  if (cleaned.length === 0) {
+    return false;
+  }
+  if (
+    typeof window === "undefined" ||
+    typeof window.speechSynthesis === "undefined" ||
+    typeof window.speechSynthesis.speak !== "function" ||
+    typeof SpeechSynthesisUtterance === "undefined"
+  ) {
+    return false;
+  }
+
+  try {
+    const utterance = new SpeechSynthesisUtterance(cleaned);
+    utterance.lang = "en-US";
+    if (typeof window.speechSynthesis.cancel === "function") {
+      window.speechSynthesis.cancel();
+    }
+    window.speechSynthesis.speak(utterance);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export const WordbookView: Component<WordbookViewProps> = (props) => {
+  const [query, setQuery] = createSignal("");
+  const [filter, setFilter] = createSignal<WordbookFilter>(
+    props.initialFilter ?? "all",
+  );
+  const [items, setItems] = createSignal<WordEntry[]>([]);
+  const [totalCount, setTotalCount] = createSignal(0);
+  const [loading, setLoading] = createSignal(true);
+  const [errorMessage, setErrorMessage] = createSignal<string | null>(null);
+  const [selectedIndex, setSelectedIndex] = createSignal(0);
+  const [deletingId, setDeletingId] = createSignal<number | null>(null);
+  const [statusMessage, setStatusMessage] = createSignal("");
+
+  let searchInputRef: HTMLInputElement | undefined;
+  let debounceTimerId: number | undefined;
+  let activeRequestSeq = 0;
+  let isDisposed = false;
+  const rowRefs = new Map<number, HTMLDivElement>();
+
+  const groupedSections = createMemo<GroupedWordSection[]>(() => {
+    const capped = items().slice(0, MAX_RENDERED_WORDS);
+    const buckets = new Map<DateBucket, WordEntry[]>([
+      ["Today", []],
+      ["Yesterday", []],
+      ["Earlier", []],
+    ]);
+
+    for (const entry of capped) {
+      const target = buckets.get(entry.group);
+      if (target) {
+        target.push(entry);
+      } else {
+        buckets.get("Earlier")?.push(entry);
+      }
+    }
+
+    const sections: GroupedWordSection[] = [];
+    let flatIndex = 0;
+
+    for (const bucket of DATE_BUCKET_ORDER) {
+      const bucketEntries = buckets.get(bucket) ?? [];
+      if (bucketEntries.length === 0) {
+        continue;
+      }
+      const rows: IndexedWordRow[] = bucketEntries.map((entry) => ({
+        entry,
+        flatIndex: flatIndex++,
+      }));
+      sections.push({ bucket, rows });
+    }
+
+    return sections;
+  });
+
+  const flatRows = createMemo<IndexedWordRow[]>(() =>
+    groupedSections().flatMap((section) => section.rows),
+  );
+
+  const hasActiveFilter = createMemo(
+    () => query().trim().length > 0 || filter() === "today",
+  );
+
+  const clearPendingDebounce = (): void => {
+    if (debounceTimerId !== undefined) {
+      window.clearTimeout(debounceTimerId);
+      debounceTimerId = undefined;
+    }
+  };
+
+  const runQuery = async (
+    nextQuery: string,
+    nextFilter: WordbookFilter,
+    preserveSelection = false,
+  ): Promise<void> => {
+    const reqSeq = ++activeRequestSeq;
+    setLoading(true);
+    setErrorMessage(null);
+
+    try {
+      const payload = await queryWordbook(nextQuery, nextFilter);
+      if (isDisposed || reqSeq !== activeRequestSeq) {
+        return;
+      }
+
+      const cappedItems = payload.items.slice(0, MAX_RENDERED_WORDS);
+      setItems(cappedItems);
+      setTotalCount(payload.totalCount);
+      props.onTotalCountChange?.(payload.totalCount);
+
+      if (cappedItems.length === 0) {
+        setSelectedIndex(0);
+      } else if (preserveSelection) {
+        setSelectedIndex((prev) =>
+          Math.max(0, Math.min(prev, cappedItems.length - 1)),
+        );
+      } else {
+        setSelectedIndex(0);
+      }
+    } catch (err: unknown) {
+      if (isDisposed || reqSeq !== activeRequestSeq) {
+        return;
+      }
+      const normalized = normalizeGlossaError(err);
+      setErrorMessage(normalized.message);
+    } finally {
+      if (!isDisposed && reqSeq === activeRequestSeq) {
+        setLoading(false);
+      }
+    }
+  };
+
+  const handleSearchInput = (nextValue: string): void => {
+    setQuery(nextValue);
+    clearPendingDebounce();
+    debounceTimerId = window.setTimeout(() => {
+      debounceTimerId = undefined;
+      void runQuery(nextValue, filter());
+    }, SEARCH_DEBOUNCE_MS);
+  };
+
+  const handleFilterChange = (nextFilter: WordbookFilter): void => {
+    if (nextFilter === filter()) {
+      return;
+    }
+    clearPendingDebounce();
+    setFilter(nextFilter);
+    void runQuery(query(), nextFilter);
+  };
+
+  const handleResetFilters = (): void => {
+    clearPendingDebounce();
+    setQuery("");
+    setFilter("all");
+    void runQuery("", "all");
+    searchInputRef?.focus();
+  };
+
+  const handleArrowNavigation = (event: KeyboardEvent): void => {
+    if (event.key !== "ArrowDown" && event.key !== "ArrowUp") {
+      return;
+    }
+    const rows = flatRows();
+    if (rows.length === 0) {
+      return;
+    }
+
+    event.preventDefault();
+    const nextIndex =
+      event.key === "ArrowDown"
+        ? Math.min(rows.length - 1, selectedIndex() + 1)
+        : Math.max(0, selectedIndex() - 1);
+
+    setSelectedIndex(nextIndex);
+    const targetEl = rowRefs.get(nextIndex);
+    targetEl?.scrollIntoView?.({ block: "nearest" });
+  };
+
+  const handleSpeak = (term: string): void => {
+    const spoke = speakTermSafely(term);
+    if (spoke) {
+      setStatusMessage(`Pronouncing ${term}`);
+    } else {
+      setStatusMessage("Speech playback unavailable");
+    }
+  };
+
+  const handleDelete = async (entry: WordEntry): Promise<void> => {
+    if (deletingId() === entry.id) {
+      return;
+    }
+    setDeletingId(entry.id);
+    setErrorMessage(null);
+
+    try {
+      await deleteWord(entry.id);
+      if (isDisposed) {
+        return;
+      }
+      setStatusMessage(`Deleted ${entry.term}`);
+      await runQuery(query(), filter(), true);
+    } catch (err: unknown) {
+      if (isDisposed) {
+        return;
+      }
+      const normalized = normalizeGlossaError(err);
+      setErrorMessage(normalized.message);
+    } finally {
+      if (!isDisposed) {
+        setDeletingId(null);
+      }
+    }
+  };
+
+  onMount(() => {
+    searchInputRef?.focus();
+    void runQuery(query(), filter());
+
+    const handleGlobalKeyDown = (event: KeyboardEvent): void => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        props.onBack();
+      }
+    };
+
+    window.addEventListener("keydown", handleGlobalKeyDown);
+    onCleanup(() => {
+      isDisposed = true;
+      clearPendingDebounce();
+      window.removeEventListener("keydown", handleGlobalKeyDown);
+    });
+  });
+
+  return (
+    <section
+      aria-label="Wordbook"
+      class={props.class ? `raycast-window max-w-[700px] ${props.class}` : "raycast-window max-w-[700px]"}
+    >
+      <header class="border-b" style={{ "border-color": "var(--divider)" }}>
+        <div class="flex items-center justify-between gap-3 px-5 py-3 border-b" style={{ "border-color": "var(--divider)" }}>
+          <div class="flex items-center gap-2.5 min-w-0">
+            <span class="inline-flex items-center justify-center shrink-0" style={{ color: "var(--text-primary)" }}>
+              <BrandMark size={18} />
+            </span>
+            <h1 class="text-[13.5px] font-semibold tracking-[-0.01em] truncate" style={{ color: "var(--text-primary)" }}>
+              Wordbook
+            </h1>
+            <span
+              data-testid="wb-count-badge"
+              class="raycast-lang-pill"
+              aria-label={`${totalCount()} saved words`}
+            >
+              {totalCount()}
+            </span>
+          </div>
+
+          <div class="flex items-center gap-2 shrink-0">
+            <GlidingSegmented
+              id="wb-filter-seg"
+              ariaLabel="Filter wordbook by date"
+              options={FILTER_OPTIONS}
+              value={filter()}
+              onChange={handleFilterChange}
+            />
+          </div>
+        </div>
+
+        <div class="flex items-center gap-2.5 px-5 py-2.5">
+          <svg
+            aria-hidden="true"
+            width="14"
+            height="14"
+            viewBox="0 0 16 16"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.6"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            class="shrink-0"
+            style={{ color: "var(--text-muted)" }}
+          >
+            <circle cx="7.2" cy="7.2" r="4.6" />
+            <path d="M10.8 10.8L13.8 13.8" />
+          </svg>
+          <label for="wb-search-input" class="sr-only">
+            Search saved words
+          </label>
+          <input
+            ref={(el) => {
+              searchInputRef = el;
+            }}
+            id="wb-search-input"
+            type="text"
+            value={query()}
+            placeholder="Search saved words..."
+            autocomplete="off"
+            spellcheck={false}
+            onInput={(event) => handleSearchInput(event.currentTarget.value)}
+            onKeyDown={handleArrowNavigation}
+            class="w-full bg-transparent border-0 p-0 text-[14px] focus:outline-none"
+            style={{ color: "var(--text-primary)" }}
+          />
+          <Show when={query().length > 0}>
+            <button
+              type="button"
+              aria-label="Clear search"
+              onClick={() => handleSearchInput("")}
+              class="hit-44 hit-center hit-compact-y shrink-0"
+            >
+              <span class="raycast-keycap">Clear</span>
+            </button>
+          </Show>
+        </div>
+      </header>
+
+      <Show when={errorMessage()}>
+        {(msg) => (
+          <div class="px-4 pt-3">
+            <div
+              role="alert"
+              class="rounded-[10px] px-3.5 py-2.5 border text-xs"
+              style={{
+                "background-color": "var(--error-bg)",
+                "border-color": "var(--error-border)",
+                color: "var(--error-text)",
+              }}
+            >
+              {msg()}
+            </div>
+          </div>
+        )}
+      </Show>
+
+      <ScrollMaskArea
+        id="wb-rows-container"
+        role="region"
+        tabIndex={0}
+        ariaLabel="Saved vocabulary list"
+        class="px-3.5 py-2.5 max-h-[304px]"
+        onKeyDown={handleArrowNavigation}
+      >
+        <Show
+          when={flatRows().length > 0}
+          fallback={
+            <Show
+              when={!loading()}
+              fallback={
+                <div role="status" aria-live="polite" class="px-3 py-6 space-y-2.5">
+                  <div class="rc-pulse-label text-xs font-medium" style={{ color: "var(--text-muted)" }}>
+                    Loading saved words...
+                  </div>
+                  <div class="rc-skeleton-bar w-2/3" />
+                  <div class="rc-skeleton-bar rc-skeleton-delay-1 w-11/12" />
+                </div>
+              }
+            >
+              <div class="raycast-split-pane p-6 text-center my-2">
+                <div class="text-[13.5px] font-medium" style={{ color: "var(--text-primary)" }}>
+                  No matching words
+                </div>
+                <p class="text-xs mt-1" style={{ color: "var(--text-muted)" }}>
+                  {hasActiveFilter()
+                    ? "Try a different keyword or view all saved words."
+                    : "Save translations from Translate to build your personal wordbook."}
+                </p>
+                <Show when={hasActiveFilter()}>
+                  <div class="mt-3.5 flex justify-center">
+                    <button
+                      type="button"
+                      id="wb-reset-filters-btn"
+                      onClick={handleResetFilters}
+                      class="hit-44 hit-center hit-compact-y"
+                    >
+                      <span
+                        class="rc-header-capsule !px-3.5 text-xs font-medium"
+                        style={{ color: "var(--text-primary)" }}
+                      >
+                        Show All Words
+                      </span>
+                    </button>
+                  </div>
+                </Show>
+              </div>
+            </Show>
+          }
+        >
+          <For each={groupedSections()}>
+            {(section) => (
+              <div class="pt-1 pb-1.5" data-wb-group={section.bucket}>
+                <div
+                  class="px-2.5 pb-1 text-[11.5px] font-medium"
+                  style={{ color: "var(--text-muted)" }}
+                >
+                  {section.bucket}
+                </div>
+                <div class="space-y-0.5">
+                  <For each={section.rows}>
+                    {(row) => {
+                      const isSelected = () => selectedIndex() === row.flatIndex;
+                      const isDeleting = () => deletingId() === row.entry.id;
+
+                      return (
+                        <div
+                          ref={(el) => {
+                            rowRefs.set(row.flatIndex, el);
+                            onCleanup(() => {
+                              if (rowRefs.get(row.flatIndex) === el) {
+                                rowRefs.delete(row.flatIndex);
+                              }
+                            });
+                          }}
+                          data-wb-idx={row.flatIndex}
+                          data-wb-id={row.entry.id}
+                          data-selected={isSelected() ? "true" : "false"}
+                          onMouseEnter={() => setSelectedIndex(row.flatIndex)}
+                          class="rc-command-row wb-item-row !items-start !py-2.5 !px-3.5 group"
+                        >
+                          <div class="min-w-0 flex-1">
+                            <div class="flex items-center gap-2 flex-wrap">
+                              <span
+                                class="text-[14.5px] font-medium"
+                                style={{ color: "var(--text-primary)" }}
+                              >
+                                {row.entry.term}
+                              </span>
+                              <Show when={row.entry.phonetic.trim().length > 0}>
+                                <span
+                                  class="text-xs font-mono"
+                                  style={{ color: "var(--text-muted)" }}
+                                >
+                                  {row.entry.phonetic}
+                                </span>
+                              </Show>
+                              <Show when={row.entry.pos.trim().length > 0}>
+                                <span class="raycast-lang-pill">{row.entry.pos}</span>
+                              </Show>
+                            </div>
+                            <p
+                              class="mt-1 text-[13.5px] leading-relaxed text-left"
+                              style={{ color: "var(--text-muted)" }}
+                            >
+                              {row.entry.meaning}
+                            </p>
+                          </div>
+
+                          <div class="flex items-center gap-1 shrink-0 pt-0.5">
+                            <Show
+                              when={
+                                row.entry.dateLabel.trim().length > 0 &&
+                                row.entry.dateLabel !== section.bucket
+                              }
+                            >
+                              <span
+                                class="text-xs hidden sm:inline mr-1"
+                                style={{ color: "var(--text-muted)" }}
+                              >
+                                {row.entry.dateLabel}
+                              </span>
+                            </Show>
+
+                            <button
+                              type="button"
+                              aria-label={`Pronounce ${row.entry.term}`}
+                              title={`Pronounce ${row.entry.term}`}
+                              onClick={() => handleSpeak(row.entry.term)}
+                              class="hit-44 hit-center hit-compact-y"
+                            >
+                              <span
+                                class="inline-flex items-center justify-center w-7 h-7 rounded-full transition-colors"
+                                style={{ color: "var(--text-muted)" }}
+                              >
+                                <svg
+                                  aria-hidden="true"
+                                  width="14"
+                                  height="14"
+                                  viewBox="0 0 16 16"
+                                  fill="none"
+                                  stroke="currentColor"
+                                  stroke-width="1.5"
+                                >
+                                  <path
+                                    d="M2.5 6v4h2.8L9 13V3L5.3 6H2.5z"
+                                    stroke-linejoin="round"
+                                  />
+                                  <path
+                                    d="M11.5 5.5a3.5 3.5 0 010 5"
+                                    stroke-linecap="round"
+                                  />
+                                </svg>
+                              </span>
+                            </button>
+
+                            <button
+                              type="button"
+                              aria-label={`Delete ${row.entry.term}`}
+                              title={`Delete ${row.entry.term}`}
+                              disabled={isDeleting()}
+                              onClick={() => void handleDelete(row.entry)}
+                              class="hit-44 hit-center hit-compact-y opacity-65 group-hover:opacity-100 focus-visible:opacity-100 transition-opacity"
+                            >
+                              <span
+                                class="inline-flex items-center justify-center w-7 h-7 rounded-full"
+                                style={{ color: "var(--text-muted)" }}
+                              >
+                                <svg
+                                  aria-hidden="true"
+                                  width="13.5"
+                                  height="13.5"
+                                  viewBox="0 0 16 16"
+                                  fill="none"
+                                  stroke="currentColor"
+                                  stroke-width="1.5"
+                                  stroke-linecap="round"
+                                  stroke-linejoin="round"
+                                >
+                                  <path d="M3.2 4.5h9.6" />
+                                  <path d="M6.2 4.5V3.1a.8.8 0 01.8-.8h2a.8.8 0 01.8.8v1.4" />
+                                  <path d="M4.6 4.5l.6 8.1a1 1 0 001 .9h3.6a1 1 0 001-.9l.6-8.1" />
+                                </svg>
+                              </span>
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    }}
+                  </For>
+                </div>
+              </div>
+            )}
+          </For>
+        </Show>
+      </ScrollMaskArea>
+
+      <footer
+        class="flex items-center justify-between px-4 py-3 border-t"
+        style={{ "border-color": "var(--divider)" }}
+      >
+        <div class="flex items-center gap-3 min-w-0">
+          <button
+            type="button"
+            id="wb-circle-back"
+            aria-label="Back to Translate"
+            onClick={() => props.onBack()}
+            class="circle-btn-wrap hit-44 hit-center hit-compact-y -ml-0.5 relative"
+          >
+            <span class="raycast-circle-btn">
+              <svg
+                aria-hidden="true"
+                width="13"
+                height="13"
+                viewBox="0 0 16 16"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.6"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              >
+                <path d="M10 3.5L5.5 8L10 12.5" />
+              </svg>
+            </span>
+            <span class="rc-tooltip" aria-hidden="true">
+              Back to Translate
+            </span>
+          </button>
+
+          <span
+            role="status"
+            aria-live="polite"
+            class="text-xs truncate"
+            style={{ color: "var(--text-muted)" }}
+          >
+            {statusMessage()}
+          </span>
+        </div>
+
+        <div class="raycast-bottom-capsule shrink-0">
+          <button
+            type="button"
+            id="wb-back-btn"
+            onClick={() => props.onBack()}
+            class="hit-44 hit-center hit-compact-y px-2.5"
+          >
+            <span
+              class="inline-flex items-center gap-2 text-[12.5px] font-medium"
+              style={{ color: "var(--text-primary)" }}
+            >
+              <span>Back to Translate</span>
+              <span class="raycast-keycap" aria-hidden="true">
+                Esc
+              </span>
+            </span>
+          </button>
+        </div>
+      </footer>
+    </section>
+  );
+};
