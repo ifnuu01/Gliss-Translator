@@ -10,6 +10,7 @@ pub mod llm_client;
 pub mod sanitizer;
 #[allow(dead_code)]
 pub mod tech_shield;
+pub mod tone_style;
 
 use std::future::Future;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -174,28 +175,39 @@ impl TranslatorService {
         self.translate_with_runner(
             req,
             direction_locked_by_user,
-            move |payload, direction, tone| async move {
-                match cfg.provider {
-                    TranslationProvider::Gtx => {
-                        gtx.translate(&payload, direction).await.map(Into::into)
-                    }
-                    TranslationProvider::OpenaiCompatible
-                    | TranslationProvider::Gemini
-                    | TranslationProvider::Ollama => {
-                        let translated_text = llm
-                            .translate_with_tone(
-                                &payload,
-                                direction,
-                                tone,
-                                &cfg,
-                                preserve_placeholders,
-                            )
-                            .await?;
-                        Ok(ProviderTranslation {
-                            translated_text,
-                            phonetic: None,
-                            part_of_speech: None,
-                        })
+            move |payload, direction, tone| {
+                let gtx = gtx.clone();
+                let llm = llm.clone();
+                let cfg = cfg.clone();
+                async move {
+                    match cfg.provider {
+                        TranslationProvider::Gtx => {
+                            let mut output: ProviderTranslation =
+                                gtx.translate(&payload, direction).await?.into();
+                            if direction == Direction::IdEn {
+                                output.translated_text =
+                                    tone_style::apply_english_tone(&output.translated_text, tone);
+                            }
+                            Ok(output)
+                        }
+                        TranslationProvider::OpenaiCompatible
+                        | TranslationProvider::Gemini
+                        | TranslationProvider::Ollama => {
+                            let translated_text = llm
+                                .translate_with_tone(
+                                    &payload,
+                                    direction,
+                                    tone,
+                                    &cfg,
+                                    preserve_placeholders,
+                                )
+                                .await?;
+                            Ok(ProviderTranslation {
+                                translated_text,
+                                phonetic: None,
+                                part_of_speech: None,
+                            })
+                        }
                     }
                 }
             },
@@ -211,7 +223,7 @@ impl TranslatorService {
         runner: F,
     ) -> Result<TranslateResponse, GlossaError>
     where
-        F: FnOnce(String, Direction, ReplyTone) -> Fut,
+        F: Fn(String, Direction, ReplyTone) -> Fut,
         Fut: Future<Output = Result<ProviderTranslation, GlossaError>>,
     {
         if req.text.trim().is_empty() {
@@ -229,8 +241,9 @@ impl TranslatorService {
             ));
         }
 
-        let detected_direction =
+        let mut detected_direction =
             lang_detect::suggest_direction(&cleaned, direction_locked_by_user);
+        let mut effective_direction = detected_direction.unwrap_or(req.direction);
 
         let protected = if req.tech_safe {
             Some(tech_shield::protect_tokens(&cleaned))
@@ -240,33 +253,39 @@ impl TranslatorService {
         let outbound_text = protected
             .as_ref()
             .map(|shield| shield.masked_text.clone())
-            .unwrap_or(cleaned);
+            .unwrap_or_else(|| cleaned.clone());
 
         let (token, _guard) = self.registry.register(req.req_id);
-        let provider_fut = runner(outbound_text, req.direction, req.tone);
+        let mut raw_output = run_cancellable(
+            &token,
+            req.req_id,
+            runner(outbound_text.clone(), effective_direction, req.tone),
+        )
+        .await?;
 
-        let raw_output = tokio::select! {
-            biased;
-            () = token.cancelled() => {
-                return Err(GlossaError::new(
-                    ErrorCode::Cancelled,
-                    format!("Translation request {} was cancelled.", req.req_id),
-                ));
+        let mut translated_text = restore_if_needed(&raw_output.translated_text, protected.as_ref());
+
+        // Identical-Output Safety Net: if unlocked, cleaned has natural alphabetic words, and
+        // the provider echoed the source unchanged, retry once in the opposite direction.
+        if !direction_locked_by_user
+            && has_alphabetic_natural_words(&cleaned)
+            && translated_text.trim().eq_ignore_ascii_case(cleaned.trim())
+        {
+            let flipped_direction = flip_direction(effective_direction);
+            let retry_raw = run_cancellable(
+                &token,
+                req.req_id,
+                runner(outbound_text, flipped_direction, req.tone),
+            )
+            .await?;
+            let retry_restored = restore_if_needed(&retry_raw.translated_text, protected.as_ref());
+            if !retry_restored.trim().eq_ignore_ascii_case(cleaned.trim()) {
+                effective_direction = flipped_direction;
+                detected_direction = Some(effective_direction);
+                raw_output = retry_raw;
+                translated_text = retry_restored;
             }
-            result = provider_fut => result?,
-        };
-
-        if token.is_cancelled() {
-            return Err(GlossaError::new(
-                ErrorCode::Cancelled,
-                format!("Translation request {} was cancelled.", req.req_id),
-            ));
         }
-
-        let translated_text = match protected {
-            Some(ref shield) => tech_shield::restore_tokens(&raw_output.translated_text, shield),
-            None => raw_output.translated_text,
-        };
 
         Ok(TranslateResponse {
             req_id: req.req_id,
@@ -276,6 +295,56 @@ impl TranslatorService {
             part_of_speech: raw_output.part_of_speech,
         })
     }
+}
+
+fn flip_direction(direction: Direction) -> Direction {
+    match direction {
+        Direction::EnId => Direction::IdEn,
+        Direction::IdEn => Direction::EnId,
+    }
+}
+
+fn has_alphabetic_natural_words(cleaned: &str) -> bool {
+    let stripped = tech_shield::strip_tech_tokens(cleaned);
+    stripped
+        .split(|ch: char| !ch.is_alphabetic())
+        .any(|word| !word.is_empty())
+}
+
+fn restore_if_needed(raw_text: &str, protected: Option<&tech_shield::ProtectedText>) -> String {
+    match protected {
+        Some(shield) => tech_shield::restore_tokens(raw_text, shield),
+        None => raw_text.to_owned(),
+    }
+}
+
+async fn run_cancellable<Fut>(
+    token: &CancellationToken,
+    req_id: u64,
+    provider_fut: Fut,
+) -> Result<ProviderTranslation, GlossaError>
+where
+    Fut: Future<Output = Result<ProviderTranslation, GlossaError>>,
+{
+    let raw_output = tokio::select! {
+        biased;
+        () = token.cancelled() => {
+            return Err(GlossaError::new(
+                ErrorCode::Cancelled,
+                format!("Translation request {req_id} was cancelled."),
+            ));
+        }
+        result = provider_fut => result?,
+    };
+
+    if token.is_cancelled() {
+        return Err(GlossaError::new(
+            ErrorCode::Cancelled,
+            format!("Translation request {req_id} was cancelled."),
+        ));
+    }
+
+    Ok(raw_output)
 }
 
 #[cfg(test)]
@@ -291,6 +360,7 @@ mod tests {
             direction: Direction::EnId,
             tech_safe: true,
             tone: ReplyTone::Casual,
+            direction_locked: false,
         }
     }
 
@@ -302,13 +372,16 @@ mod tests {
         for text in ["", "   \n\t  "] {
             let calls_clone = Arc::clone(&calls);
             let err = service
-                .translate_with_runner(sample_req(1, text), false, move |_, _, _| async move {
-                    calls_clone.fetch_add(1, AtomicOrdering::SeqCst);
-                    Ok(ProviderTranslation {
-                        translated_text: "never".to_owned(),
-                        phonetic: None,
-                        part_of_speech: None,
-                    })
+                .translate_with_runner(sample_req(1, text), false, move |_, _, _| {
+                    let calls_inner = Arc::clone(&calls_clone);
+                    async move {
+                        calls_inner.fetch_add(1, AtomicOrdering::SeqCst);
+                        Ok(ProviderTranslation {
+                            translated_text: "never".to_owned(),
+                            phonetic: None,
+                            part_of_speech: None,
+                        })
+                    }
                 })
                 .await
                 .expect_err("must reject empty input");
@@ -365,14 +438,17 @@ mod tests {
                 .translate_with_runner(
                     sample_req(42, "Please translate this sentence."),
                     false,
-                    move |_, _, _| async move {
-                        started_signal.notify_one();
-                        tokio::time::sleep(Duration::from_secs(10)).await;
-                        Ok(ProviderTranslation {
-                            translated_text: "too late".to_owned(),
-                            phonetic: None,
-                            part_of_speech: None,
-                        })
+                    move |_, _, _| {
+                        let sig = Arc::clone(&started_signal);
+                        async move {
+                            sig.notify_one();
+                            tokio::time::sleep(Duration::from_secs(10)).await;
+                            Ok(ProviderTranslation {
+                                translated_text: "too late".to_owned(),
+                                phonetic: None,
+                                part_of_speech: None,
+                            })
+                        }
                     },
                 )
                 .await
@@ -401,14 +477,17 @@ mod tests {
                 .translate_with_runner(
                     sample_req(100, "First request in flight."),
                     true,
-                    move |_, _, _| async move {
-                        first_signal.notify_one();
-                        tokio::time::sleep(Duration::from_secs(10)).await;
-                        Ok(ProviderTranslation {
-                            translated_text: "stale".to_owned(),
-                            phonetic: None,
-                            part_of_speech: None,
-                        })
+                    move |_, _, _| {
+                        let sig = Arc::clone(&first_signal);
+                        async move {
+                            sig.notify_one();
+                            tokio::time::sleep(Duration::from_secs(10)).await;
+                            Ok(ProviderTranslation {
+                                translated_text: "stale".to_owned(),
+                                phonetic: None,
+                                part_of_speech: None,
+                            })
+                        }
                     },
                 )
                 .await
@@ -441,5 +520,108 @@ mod tests {
             .expect_err("first must be cancelled");
         assert_eq!(first_err.code, ErrorCode::Cancelled);
         assert_eq!(service.registry().active_req_id(), None);
+    }
+
+    #[tokio::test]
+    async fn auto_overrides_stale_request_direction_when_unlocked() {
+        let service = TranslatorService::new().expect("service");
+        let mut req = sample_req(
+            200,
+            "None. Existing layout and schema contracts remain fully backwards compatible.",
+        );
+        // Stale direction from previous session (IdEn) should be overridden to EnId.
+        req.direction = Direction::IdEn;
+
+        let seen_dirs = Arc::new(Mutex::new(Vec::new()));
+        let seen_clone = Arc::clone(&seen_dirs);
+
+        let resp = service
+            .translate_with_runner(req, false, move |_, dir, _| {
+                let seen = Arc::clone(&seen_clone);
+                async move {
+                    seen.lock().expect("lock").push(dir);
+                    Ok(ProviderTranslation {
+                        translated_text:
+                            "Tidak ada. Kontrak tata letak dan skema yang ada tetap sepenuhnya kompatibel mundur."
+                                .to_owned(),
+                        phonetic: None,
+                        part_of_speech: None,
+                    })
+                }
+            })
+            .await
+            .expect("ok");
+
+        assert_eq!(seen_dirs.lock().expect("lock").as_slice(), &[Direction::EnId]);
+        assert_eq!(resp.detected_direction, Some(Direction::EnId));
+    }
+
+    #[tokio::test]
+    async fn identical_output_safety_net_flips_direction_once_and_restores_tokens() {
+        let service = TranslatorService::new().expect("service");
+        let mut req = sample_req(201, "Compatible `schema_v2`");
+        // Ambiguous short text (< 2 natural words after stripping `schema_v2`) sent with wrong IdEn direction.
+        req.direction = Direction::IdEn;
+
+        let seen_dirs = Arc::new(Mutex::new(Vec::new()));
+        let seen_clone = Arc::clone(&seen_dirs);
+
+        let resp = service
+            .translate_with_runner(req, false, move |masked, dir, _| {
+                let seen = Arc::clone(&seen_clone);
+                async move {
+                    seen.lock().expect("lock").push(dir);
+                    let out = match dir {
+                        // Wrong direction echoes input verbatim.
+                        Direction::IdEn => masked,
+                        // Flipped direction produces real translation while preserving placeholder.
+                        Direction::EnId => masked.replace("Compatible", "Kompatibel"),
+                    };
+                    Ok(ProviderTranslation {
+                        translated_text: out,
+                        phonetic: None,
+                        part_of_speech: None,
+                    })
+                }
+            })
+            .await
+            .expect("ok");
+
+        assert_eq!(
+            seen_dirs.lock().expect("lock").as_slice(),
+            &[Direction::IdEn, Direction::EnId]
+        );
+        assert_eq!(resp.translated_text, "Kompatibel `schema_v2`");
+        assert_eq!(resp.detected_direction, Some(Direction::EnId));
+    }
+
+    #[tokio::test]
+    async fn direction_locked_true_prevents_auto_override_and_identical_flip_retry() {
+        let service = TranslatorService::new().expect("service");
+        let mut req = sample_req(202, "Existing contracts remain fully compatible.");
+        req.direction = Direction::IdEn;
+        req.direction_locked = true;
+
+        let seen_dirs = Arc::new(Mutex::new(Vec::new()));
+        let seen_clone = Arc::clone(&seen_dirs);
+
+        let resp = service
+            .translate_with_runner(req, true, move |masked, dir, _| {
+                let seen = Arc::clone(&seen_clone);
+                async move {
+                    seen.lock().expect("lock").push(dir);
+                    Ok(ProviderTranslation {
+                        translated_text: masked,
+                        phonetic: None,
+                        part_of_speech: None,
+                    })
+                }
+            })
+            .await
+            .expect("ok");
+
+        assert_eq!(seen_dirs.lock().expect("lock").as_slice(), &[Direction::IdEn]);
+        assert_eq!(resp.detected_direction, None);
+        assert_eq!(resp.translated_text, "Existing contracts remain fully compatible.");
     }
 }

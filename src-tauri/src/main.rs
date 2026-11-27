@@ -16,7 +16,9 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, Position, WindowEvent};
+use tauri::{
+    AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, Position, Size, WindowEvent,
+};
 use windows::Win32::Foundation::{LPARAM, POINT, WPARAM};
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -35,8 +37,8 @@ use crate::platform::mini_capsule::{CapsuleAction, DismissReason, MiniCapsuleHan
 use crate::platform::selection_hook::{SelectionHookEvent, SelectionHookHandle};
 use crate::platform::window_shell::{
     apply_dwm_to_webview_window, compute_popup_anchor, monitor_metrics_for_point, resume_webview,
-    try_suspend_webview, AnchorTrigger, BlurAction, DwmShellStyle, PointPx, PopupAnchorRequest,
-    RectPx, SizePx, ToggleAction, WindowCoordinator,
+    scale_dip_px, try_suspend_webview, AnchorTrigger, BlurAction, DwmShellStyle, PointPx,
+    PopupAnchorRequest, RectPx, SizePx, ToggleAction, WindowCoordinator,
 };
 use crate::platform::z_order_keeper::ZOrderKeeper;
 
@@ -79,6 +81,38 @@ fn bump_hide_seq(hide_seq: &AtomicU64) -> u64 {
 /// Returns `true` only when `expected_seq` is still the active hide sequence token.
 fn should_commit_delayed_hide(hide_seq: &AtomicU64, expected_seq: u64) -> bool {
     hide_seq.load(Ordering::Acquire) == expected_seq
+}
+
+/// Computes the target physical window height and top Y coordinate when toggling Compact Mode.
+///
+/// - Entering compact mode (`compact == true`) shrinks the bottom edge upward by 148 DIP (min 340 DIP)
+///   while keeping `current_y` fixed.
+/// - Leaving compact mode (`compact == false`) expands downward by 148 DIP (clamped to `[488..820]` DIP),
+///   shifting `new_y` upward only if expanding would overflow `work_area.bottom`.
+pub fn compute_compact_window_height(
+    current_h: i32,
+    current_y: i32,
+    work_area: RectPx,
+    dpi: u32,
+    compact: bool,
+) -> (i32, i32) {
+    let expanded_min_h = scale_dip_px(488, dpi);
+    let compact_h = scale_dip_px(340, dpi);
+    let max_h = scale_dip_px(820, dpi);
+    let delta_h = scale_dip_px(148, dpi);
+
+    if compact {
+        let new_h = (current_h - delta_h).max(compact_h);
+        (new_h, current_y)
+    } else {
+        let new_h = (current_h + delta_h).max(expanded_min_h).min(max_h);
+        let new_y = if current_y + new_h > work_area.bottom {
+            (work_area.bottom - new_h).max(work_area.top)
+        } else {
+            current_y
+        };
+        (new_h, new_y)
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -461,6 +495,7 @@ impl ShellRuntime {
                     direction: cfg.default_direction,
                     tech_safe: cfg.tech_safe,
                     tone: ReplyTone::Casual,
+                    direction_locked: false,
                 };
 
                 let translated = state
@@ -916,6 +951,40 @@ impl PlatformBridge for ShellRuntime {
             let _ = apply_dwm_to_webview_window(&window, style);
         });
     }
+
+    fn on_set_compact_mode(&self, compact: bool) {
+        self.run_on_main_window(move |window| {
+            let Ok(size) = window.outer_size() else {
+                return;
+            };
+            let Ok(pos) = window.outer_position() else {
+                return;
+            };
+            let probe = PointPx::new(
+                pos.x + (size.width as i32) / 2,
+                pos.y + (size.height as i32) / 2,
+            );
+            let Ok(metrics) = monitor_metrics_for_point(probe) else {
+                return;
+            };
+            let (new_h, new_y) = compute_compact_window_height(
+                size.height as i32,
+                pos.y,
+                metrics.work_area,
+                metrics.dpi,
+                compact,
+            );
+            let _ = window.set_size(Size::Physical(PhysicalSize::new(
+                size.width,
+                new_h.max(1) as u32,
+            )));
+            if new_y != pos.y {
+                let _ = window.set_position(Position::Physical(PhysicalPosition::new(
+                    pos.x, new_y,
+                )));
+            }
+        });
+    }
 }
 
 fn build_tray_menu(app: &tauri::App) -> tauri::Result<Menu<tauri::Wry>> {
@@ -1080,9 +1149,11 @@ fn main() {
             ipc::save_word,
             ipc::query_wordbook,
             ipc::delete_word,
+            ipc::bulk_delete_words,
             ipc::get_edge_dock_state,
             ipc::set_edge_dock_state,
             ipc::set_window_pinned,
+            ipc::set_window_compact_mode,
             ipc::minimize_to_edge_dock,
             ipc::trigger_snap_ocr,
             ipc::get_config,
@@ -1138,5 +1209,48 @@ mod tests {
 
         assert!(!should_commit_delayed_hide(&hide_seq, first_hide));
         assert!(should_commit_delayed_hide(&hide_seq, second_hide));
+    }
+
+    #[test]
+    fn compact_window_height_shrinks_upward_keeping_top_fixed() {
+        let work = RectPx::new(0, 0, 1920, 1040);
+        let (new_h, new_y) = compute_compact_window_height(488, 200, work, 96, true);
+        assert_eq!(new_h, 340);
+        assert_eq!(new_y, 200);
+
+        // Tall window shrinks by 148 DIP rather than snapping all the way to 340.
+        let (tall_h, tall_y) = compute_compact_window_height(640, 150, work, 96, true);
+        assert_eq!(tall_h, 492);
+        assert_eq!(tall_y, 150);
+
+        // Short window never shrinks below compact floor (340 DIP).
+        let (floor_h, floor_y) = compute_compact_window_height(380, 150, work, 96, true);
+        assert_eq!(floor_h, 340);
+        assert_eq!(floor_y, 150);
+    }
+
+    #[test]
+    fn compact_window_height_expands_downward_and_clamps_above_taskbar() {
+        let work = RectPx::new(0, 0, 1920, 1040);
+
+        // Ample room below: expands downward with top fixed.
+        let (exp_h, exp_y) = compute_compact_window_height(340, 200, work, 96, false);
+        assert_eq!(exp_h, 488);
+        assert_eq!(exp_y, 200);
+
+        // Near taskbar: expands to 488 and shifts top upward so bottom stays inside work_area.
+        let (clamped_h, clamped_y) = compute_compact_window_height(340, 700, work, 96, false);
+        assert_eq!(clamped_h, 488);
+        assert_eq!(clamped_y, 1040 - 488);
+        assert!(clamped_y + clamped_h <= work.bottom);
+
+        // Respects max height ceiling (820 DIP) and scales cleanly at 150% DPI (144).
+        let (max_h, _) = compute_compact_window_height(780, 40, work, 96, false);
+        assert_eq!(max_h, 820);
+
+        let work_hidpi = RectPx::new(0, 0, 2880, 1560);
+        let (hidpi_h, hidpi_y) = compute_compact_window_height(510, 200, work_hidpi, 144, false);
+        assert_eq!(hidpi_h, scale_dip_px(488, 144));
+        assert_eq!(hidpi_y, 200);
     }
 }

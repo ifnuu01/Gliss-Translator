@@ -338,6 +338,29 @@ function mockDeleteWord(id: number): void {
   mockState.words.splice(idx, 1);
 }
 
+function mockBulkDeleteWords(ids: number[]): number {
+  if (ids.length === 0) {
+    const err: GlossaError = {
+      code: "INVALID_INPUT",
+      message: "At least one word id is required for bulk deletion.",
+    };
+    throw err;
+  }
+  for (const id of ids) {
+    if (!Number.isInteger(id) || id <= 0) {
+      const err: GlossaError = {
+        code: "INVALID_INPUT",
+        message: `Word id ${id} is not valid.`,
+      };
+      throw err;
+    }
+  }
+  const idSet = new Set(ids);
+  const before = mockState.words.length;
+  mockState.words = mockState.words.filter((entry) => !idSet.has(entry.id));
+  return before - mockState.words.length;
+}
+
 async function runIpc<T>(command: string, args?: Record<string, unknown>): Promise<T> {
   try {
     return await invoke<T>(command, args);
@@ -417,6 +440,13 @@ export async function deleteWord(id: number): Promise<void> {
   await runIpc<void>("delete_word", { id });
 }
 
+export async function bulkDeleteWords(ids: number[]): Promise<number> {
+  if (!isTauriRuntime()) {
+    return mockBulkDeleteWords(ids);
+  }
+  return runIpc<number>("bulk_delete_words", { ids });
+}
+
 export async function getEdgeDockState(): Promise<EdgeDockConfig> {
   if (!isTauriRuntime()) {
     return { ...mockState.config.edgeDock };
@@ -443,6 +473,13 @@ export async function setWindowPinned(pinned: boolean): Promise<void> {
     return;
   }
   await runIpc<void>("set_window_pinned", { pinned });
+}
+
+export async function setWindowCompactMode(compact: boolean): Promise<void> {
+  if (!isTauriRuntime()) {
+    return;
+  }
+  await runIpc<void>("set_window_compact_mode", { compact });
 }
 
 export async function minimizeToEdgeDock(): Promise<void> {

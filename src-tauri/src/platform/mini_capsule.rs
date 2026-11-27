@@ -55,13 +55,13 @@ use crate::ipc::{ErrorCode, GlossaError};
 pub const CAPSULE_HEIGHT_DIP: i32 = 34;
 
 /// Standard DIP width of the Selection Mini-Capsule pill (`[ G Translate Alt+Q | Save Word ]`).
-pub const CAPSULE_WIDTH_DIP: i32 = 248;
+pub const CAPSULE_WIDTH_DIP: i32 = 276;
 
 /// Divider X position in DIPs separating the Translate zone (left) and Save Word zone (right).
-pub const CAPSULE_DIVIDER_X_DIP: i32 = 148;
+pub const CAPSULE_DIVIDER_X_DIP: i32 = 152;
 
 /// Vertical gap in DIPs between the selection/cursor anchor and the capsule.
-pub const CAPSULE_ANCHOR_GAP_DIP: i32 = 10;
+pub const CAPSULE_ANCHOR_GAP_DIP: i32 = 22;
 
 /// Duration in milliseconds that `"Save Word"` displays `"Saved"` after click.
 pub const SAVED_FEEDBACK_MS: u64 = 900;
@@ -227,12 +227,25 @@ pub fn compute_capsule_placement(
 
     let max_y = (work_area.bottom - capsule_height).max(work_area.top);
     let below_y = anchor.bottom.saturating_add(gap_px);
+    let above_y = anchor
+        .top
+        .saturating_sub(gap_px)
+        .saturating_sub(capsule_height);
 
     let (y, flipped_above) = if below_y.saturating_add(capsule_height) <= work_area.bottom {
         (below_y.clamp(work_area.top, max_y), false)
-    } else {
-        let above_y = anchor.top.saturating_sub(gap_px).saturating_sub(capsule_height);
+    } else if above_y >= work_area.top {
         (above_y.clamp(work_area.top, max_y), true)
+    } else {
+        // Anchor spans almost the entire vertical work area; dock cleanly near the bottom margin
+        // inside rcWork so the primary selection top/cursor line stays unobstructed.
+        let bottom_margin = gap_px.min(12);
+        let fallback_y = work_area
+            .bottom
+            .saturating_sub(capsule_height)
+            .saturating_sub(bottom_margin)
+            .clamp(work_area.top, max_y);
+        (fallback_y, false)
     };
 
     CapsulePlacement {
@@ -991,7 +1004,7 @@ fn render_capsule_layered(
         RECT {
             left: layout.divider_x + (26.0 * scale).round() as i32,
             top: 0,
-            right: layout.width - (10.0 * scale).round() as i32,
+            right: layout.width - (12.0 * scale).round() as i32,
             bottom: layout.height,
         },
         &label_font,
@@ -1640,12 +1653,63 @@ mod tests {
             bottom: 1040,
         };
         let left_edge = ScreenRect::from_point(1924, 400);
-        let p_left = compute_capsule_placement(left_edge, work, 248, 34, 6);
+        let p_left = compute_capsule_placement(
+            left_edge,
+            work,
+            CAPSULE_WIDTH_DIP,
+            CAPSULE_HEIGHT_DIP,
+            CAPSULE_ANCHOR_GAP_DIP,
+        );
         assert_eq!(p_left.x, 1920);
 
         let right_edge = ScreenRect::from_point(3838, 400);
-        let p_right = compute_capsule_placement(right_edge, work, 248, 34, 6);
+        let p_right = compute_capsule_placement(
+            right_edge,
+            work,
+            CAPSULE_WIDTH_DIP,
+            CAPSULE_HEIGHT_DIP,
+            CAPSULE_ANCHOR_GAP_DIP,
+        );
         assert_eq!(p_right.x + p_right.width, 3840);
+    }
+
+    #[test]
+    fn capsule_layout_276_dip_gives_save_word_generous_non_clipping_width() {
+        assert_eq!(CAPSULE_WIDTH_DIP, 276);
+        assert_eq!(CAPSULE_DIVIDER_X_DIP, 152);
+        assert_eq!(CAPSULE_ANCHOR_GAP_DIP, 22);
+
+        let layout = CapsuleLayout::for_dpi(96);
+        assert_eq!(layout.width, 276);
+        assert_eq!(layout.divider_x, 152);
+        let text_left = layout.divider_x + 26;
+        let text_right = layout.width - 12;
+        assert!(
+            text_right - text_left >= 84,
+            "Save Word label rect must be >= 84 DIP wide to prevent clipping"
+        );
+    }
+
+    #[test]
+    fn placement_handles_full_height_anchor_cleanly_inside_work_area() {
+        let work = standard_work_area();
+        let full_anchor = ScreenRect {
+            left: 300,
+            top: 10,
+            right: 700,
+            bottom: 1030,
+        };
+        let p = compute_capsule_placement(
+            full_anchor,
+            work,
+            CAPSULE_WIDTH_DIP,
+            CAPSULE_HEIGHT_DIP,
+            CAPSULE_ANCHOR_GAP_DIP,
+        );
+        assert!(!p.flipped_above);
+        assert!(p.y >= work.top);
+        assert!(p.y + p.height <= work.bottom);
+        assert!(p.y >= work.bottom - CAPSULE_HEIGHT_DIP - 12);
     }
 
     #[test]

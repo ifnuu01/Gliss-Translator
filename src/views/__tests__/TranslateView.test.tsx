@@ -561,4 +561,107 @@ describe("TranslateView & StatusNoticeView", () => {
     expect(settingsSvg?.querySelectorAll("path").length).toBe(2);
     settingsRender.unmount();
   });
+
+  it("syncs compact mode with setWindowCompactMode IPC and ResizeObserver height <= 455px", async () => {
+    const originalResizeObserver = globalThis.ResizeObserver;
+    let windowObserverCallback: ResizeObserverCallback | undefined;
+    const windowDisconnectMock = vi.fn();
+
+    class MockResizeObserver {
+      private cb: ResizeObserverCallback;
+      private isWindowObserver = false;
+      constructor(cb: ResizeObserverCallback) {
+        this.cb = cb;
+      }
+      observe = vi.fn((target: Element) => {
+        if (target.classList.contains("raycast-window")) {
+          this.isWindowObserver = true;
+          windowObserverCallback = this.cb;
+        }
+      });
+      unobserve = vi.fn();
+      disconnect = vi.fn(() => {
+        if (this.isWindowObserver) {
+          windowDisconnectMock();
+        }
+      });
+    }
+
+    Object.defineProperty(globalThis, "ResizeObserver", {
+      value: MockResizeObserver,
+      configurable: true,
+      writable: true,
+    });
+
+    try {
+      const compactSpy = vi.spyOn(ipc, "setWindowCompactMode").mockResolvedValue();
+      const { getByTestId, queryByTestId, unmount } = render(() => <TranslateView />);
+
+      const compactBtn = getByTestId("compact-mode-btn");
+      expect(compactBtn.getAttribute("aria-pressed")).toBe("false");
+      expect(getByTestId("quick-actions-section")).toBeTruthy();
+      expect(windowObserverCallback).toBeDefined();
+
+      // Simulate native window resized shorter than 455px -> button reflects Show Quick Actions.
+      windowObserverCallback?.(
+        [
+          {
+            contentRect: { height: 420 } as DOMRectReadOnly,
+          } as ResizeObserverEntry,
+        ],
+        {} as ResizeObserver,
+      );
+
+      expect(compactBtn.getAttribute("aria-pressed")).toBe("true");
+      expect(compactBtn.getAttribute("aria-label")).toBe("Show Quick Actions");
+      expect(queryByTestId("quick-actions-section")).toBeNull();
+
+      // Clicking "Show Quick Actions" requests native window expansion (compact = false).
+      fireEvent.click(compactBtn);
+      await flushMicrotasks();
+      expect(compactSpy).toHaveBeenCalledWith(false);
+      expect(compactBtn.getAttribute("aria-pressed")).toBe("false");
+      expect(getByTestId("quick-actions-section")).toBeTruthy();
+
+      // Clicking again requests native window shrink (compact = true).
+      fireEvent.click(compactBtn);
+      await flushMicrotasks();
+      expect(compactSpy).toHaveBeenCalledWith(true);
+
+      unmount();
+      expect(windowDisconnectMock).toHaveBeenCalledTimes(1);
+    } finally {
+      Object.defineProperty(globalThis, "ResizeObserver", {
+        value: originalResizeObserver,
+        configurable: true,
+        writable: true,
+      });
+    }
+  });
+
+  it("auto-detects Indonesian initialText onMount, recognizes expanded technical English markers, and sends directionLocked", async () => {
+    expect(
+      detectDirectionFromText("None. Existing layout and schema contracts remain fully backwards compatible."),
+    ).toBe("en-id");
+
+    const translateSpy = vi.spyOn(ipc, "translateText").mockResolvedValue({
+      reqId: 1,
+      translatedText: "Please review this issue as soon as possible.",
+      detectedDirection: "id-en",
+    });
+
+    const { getByTestId } = render(() => (
+      <TranslateView initialText="Tolong periksa masalah ini segera ya." />
+    ));
+    await flushMicrotasks();
+
+    expect(getByTestId("header-direction-label").textContent).toBe("Indonesian to English");
+    expect(getByTestId("tone-drawer").getAttribute("title")).toContain("GTX");
+    expect(translateSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        direction: "id-en",
+        directionLocked: false,
+      }),
+    );
+  });
 });

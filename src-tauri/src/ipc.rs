@@ -54,6 +54,8 @@ pub struct TranslateRequest {
     pub direction: Direction,
     pub tech_safe: bool,
     pub tone: ReplyTone,
+    #[serde(default)]
+    pub direction_locked: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -144,6 +146,7 @@ pub trait PlatformBridge: Send + Sync {
     fn on_pinned_changed(&self, pinned: bool);
     fn on_minimize_to_edge_dock(&self);
     fn on_theme_changed(&self, theme: ThemeMode);
+    fn on_set_compact_mode(&self, compact: bool);
 }
 
 /// Formats a quoted Windows Run registry command for `exe_path`.
@@ -415,6 +418,12 @@ impl AppState {
             bridge.on_theme_changed(theme);
         }
     }
+
+    pub fn notify_set_compact_mode(&self, compact: bool) {
+        if let Some(bridge) = self.bridge_clone() {
+            bridge.on_set_compact_mode(compact);
+        }
+    }
 }
 
 #[tauri::command]
@@ -424,7 +433,11 @@ pub async fn translate_text(
 ) -> Result<TranslateResponse, GlossaError> {
     require_text(&req.text, "Text to translate")?;
     let ai_config = state.config_snapshot().ai_provider;
-    state.translator().translate(req, &ai_config, false).await
+    let direction_locked = req.direction_locked;
+    state
+        .translator()
+        .translate(req, &ai_config, direction_locked)
+        .await
 }
 
 #[tauri::command]
@@ -472,6 +485,11 @@ pub fn delete_word(state: State<'_, AppState>, id: i64) -> Result<(), GlossaErro
 }
 
 #[tauri::command]
+pub fn bulk_delete_words(state: State<'_, AppState>, ids: Vec<i64>) -> Result<u64, GlossaError> {
+    state.wordbook().delete_words(&ids)
+}
+
+#[tauri::command]
 pub fn get_edge_dock_state(state: State<'_, AppState>) -> EdgeDockConfig {
     state.config_snapshot().edge_dock
 }
@@ -490,6 +508,11 @@ pub fn set_edge_dock_state(
 pub fn set_window_pinned(state: State<'_, AppState>, pinned: bool) {
     state.set_pinned(pinned);
     state.notify_pinned_changed(pinned);
+}
+
+#[tauri::command]
+pub fn set_window_compact_mode(state: State<'_, AppState>, compact: bool) {
+    state.notify_set_compact_mode(compact);
 }
 
 #[tauri::command]
@@ -554,6 +577,7 @@ mod tests {
         pinned_updates: Mutex<Vec<bool>>,
         minimize_count: Mutex<usize>,
         theme_updates: Mutex<Vec<ThemeMode>>,
+        compact_updates: Mutex<Vec<bool>>,
     }
 
     impl MockPlatformBridge {
@@ -563,6 +587,7 @@ mod tests {
                 pinned_updates: Mutex::new(Vec::new()),
                 minimize_count: Mutex::new(0),
                 theme_updates: Mutex::new(Vec::new()),
+                compact_updates: Mutex::new(Vec::new()),
             }
         }
     }
@@ -588,6 +613,13 @@ mod tests {
 
         fn on_theme_changed(&self, theme: ThemeMode) {
             self.theme_updates.lock().expect("theme lock").push(theme);
+        }
+
+        fn on_set_compact_mode(&self, compact: bool) {
+            self.compact_updates
+                .lock()
+                .expect("compact lock")
+                .push(compact);
         }
     }
 
@@ -636,6 +668,18 @@ mod tests {
         assert_eq!(req.direction, Direction::IdEn);
         assert!(!req.tech_safe);
         assert_eq!(req.tone, ReplyTone::Formal);
+        assert!(!req.direction_locked);
+
+        let locked_req: TranslateRequest = serde_json::from_value(json!({
+            "reqId": 43,
+            "text": "retry handler",
+            "direction": "id-en",
+            "techSafe": true,
+            "tone": "casual",
+            "directionLocked": true
+        }))
+        .expect("parse locked");
+        assert!(locked_req.direction_locked);
     }
 
     #[test]
@@ -807,6 +851,8 @@ mod tests {
         state.notify_edge_dock_updated(&dock);
         state.notify_minimize_to_edge_dock();
         state.notify_theme_changed(ThemeMode::Light);
+        state.notify_set_compact_mode(true);
+        state.notify_set_compact_mode(false);
 
         assert_eq!(bridge.pinned_updates.lock().unwrap().as_slice(), &[true, false]);
         assert_eq!(bridge.dock_updates.lock().unwrap().len(), 1);
@@ -814,6 +860,10 @@ mod tests {
         assert_eq!(
             bridge.theme_updates.lock().unwrap().as_slice(),
             &[ThemeMode::Light]
+        );
+        assert_eq!(
+            bridge.compact_updates.lock().unwrap().as_slice(),
+            &[true, false]
         );
     }
 

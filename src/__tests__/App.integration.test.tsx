@@ -192,7 +192,7 @@ describe("Glossa App E2E Integration", () => {
     expect(shell.classList.contains("w-screen")).toBe(true);
     expect(shell.classList.contains("h-screen")).toBe(true);
     expect(shell.classList.contains("bg-transparent")).toBe(true);
-    expect(shell.classList.contains("p-0")).toBe(true);
+    expect(shell.classList.contains("p-[1px]")).toBe(true);
 
     const directions = [
       "North",

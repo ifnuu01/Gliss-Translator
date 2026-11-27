@@ -52,7 +52,10 @@ const EN_WORDS: &[&str] = &[
     "tomorrow", "yesterday", "help", "looks", "seems", "think", "know", "maybe", "probably",
     "actually", "really", "don't", "doesn't", "didn't", "won't", "wouldn't", "can't", "couldn't",
     "shouldn't", "isn't", "aren't", "wasn't", "weren't", "haven't", "hasn't", "it's", "that's",
-    "there's", "we're", "you're", "they're", "i'm", "i've", "we've",
+    "there's", "we're", "you're", "they're", "i'm", "i've", "we've", "none", "existing", "remain",
+    "remains", "fully", "changes", "breaking", "support", "supports", "default", "enable",
+    "enabled", "disable", "disabled", "update", "updated", "remove", "removed", "return",
+    "returns", "compatible", "backwards", "backward", "layout", "schema", "contracts",
 ];
 
 /// Evaluates at least two natural-language words after stripping Tech-Safe tokens and returns a
@@ -209,5 +212,11 @@ mod tests {
         let sample = "Tolong kirim pembaruan ini ke tim segera.";
         assert_eq!(suggest_direction(sample, true), None);
         assert_eq!(suggest_direction(sample, false), Some(Direction::IdEn));
+    }
+
+    #[test]
+    fn detects_technical_english_prose_with_expanded_vocabulary() {
+        let sample = "None. Existing schema contracts remain fully backwards compatible.";
+        assert_eq!(detect_en_or_id(sample), Some(Direction::EnId));
     }
 }

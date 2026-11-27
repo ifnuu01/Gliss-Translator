@@ -14,6 +14,7 @@ import {
 } from "../components/GlidingSegmented";
 import { ScrollMaskArea } from "../components/ScrollMaskArea";
 import {
+  bulkDeleteWords,
   deleteWord,
   normalizeGlossaError,
   queryWordbook,
@@ -42,6 +43,10 @@ interface GroupedWordSection {
   bucket: DateBucket;
   rows: IndexedWordRow[];
 }
+
+type DeleteConfirmTarget =
+  | { kind: "single"; entry: WordEntry }
+  | { kind: "bulk"; ids: number[] };
 
 export interface WordbookViewProps {
   onBack: () => void;
@@ -88,6 +93,10 @@ export const WordbookView: Component<WordbookViewProps> = (props) => {
   const [errorMessage, setErrorMessage] = createSignal<string | null>(null);
   const [selectedIndex, setSelectedIndex] = createSignal(0);
   const [deletingId, setDeletingId] = createSignal<number | null>(null);
+  const [selectMode, setSelectMode] = createSignal(false);
+  const [selectedIds, setSelectedIds] = createSignal<ReadonlySet<number>>(new Set());
+  const [isBulkDeleting, setIsBulkDeleting] = createSignal(false);
+  const [confirmDelete, setConfirmDelete] = createSignal<DeleteConfirmTarget | null>(null);
   const [statusMessage, setStatusMessage] = createSignal("");
 
   let searchInputRef: HTMLInputElement | undefined;
@@ -255,6 +264,14 @@ export const WordbookView: Component<WordbookViewProps> = (props) => {
       if (isDisposed) {
         return;
       }
+      setSelectedIds((prev) => {
+        if (!prev.has(entry.id)) {
+          return prev;
+        }
+        const next = new Set(prev);
+        next.delete(entry.id);
+        return next;
+      });
       setStatusMessage(`Deleted ${entry.term}`);
       await runQuery(query(), filter(), true);
     } catch (err: unknown) {
@@ -270,6 +287,80 @@ export const WordbookView: Component<WordbookViewProps> = (props) => {
     }
   };
 
+  const handleBulkDelete = async (ids: number[]): Promise<void> => {
+    if (ids.length === 0 || isBulkDeleting()) {
+      return;
+    }
+    setIsBulkDeleting(true);
+    setErrorMessage(null);
+
+    try {
+      const deletedCount = await bulkDeleteWords(ids);
+      if (isDisposed) {
+        return;
+      }
+      setSelectedIds(new Set<number>());
+      setSelectMode(false);
+      setStatusMessage(
+        `Deleted ${deletedCount} ${deletedCount === 1 ? "word" : "words"}`,
+      );
+      await runQuery(query(), filter(), true);
+    } catch (err: unknown) {
+      if (isDisposed) {
+        return;
+      }
+      const normalized = normalizeGlossaError(err);
+      setErrorMessage(normalized.message);
+    } finally {
+      if (!isDisposed) {
+        setIsBulkDeleting(false);
+      }
+    }
+  };
+
+  const toggleSelectMode = (): void => {
+    if (selectMode()) {
+      setSelectMode(false);
+      setSelectedIds(new Set<number>());
+      return;
+    }
+    setSelectMode(true);
+  };
+
+  const toggleRowSelection = (id: number): void => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) {
+        next.delete(id);
+      } else {
+        next.add(id);
+      }
+      return next;
+    });
+  };
+
+  const handleSelectAllVisible = (): void => {
+    const visibleIds = flatRows().map((row) => row.entry.id);
+    setSelectedIds(new Set(visibleIds));
+  };
+
+  const handleClearSelection = (): void => {
+    setSelectedIds(new Set<number>());
+  };
+
+  const handleConfirmDeleteAction = async (): Promise<void> => {
+    const target = confirmDelete();
+    if (target === null) {
+      return;
+    }
+    setConfirmDelete(null);
+    if (target.kind === "single") {
+      await handleDelete(target.entry);
+    } else {
+      await handleBulkDelete(target.ids);
+    }
+  };
+
   onMount(() => {
     searchInputRef?.focus();
     void runQuery(query(), filter());
@@ -277,6 +368,10 @@ export const WordbookView: Component<WordbookViewProps> = (props) => {
     const handleGlobalKeyDown = (event: KeyboardEvent): void => {
       if (event.key === "Escape") {
         event.preventDefault();
+        if (confirmDelete() !== null) {
+          setConfirmDelete(null);
+          return;
+        }
         props.onBack();
       }
     };
@@ -294,8 +389,8 @@ export const WordbookView: Component<WordbookViewProps> = (props) => {
       aria-label="Wordbook"
       class={
         props.class
-          ? `raycast-window w-full h-full flex flex-col overflow-hidden ${props.class}`
-          : "raycast-window w-full h-full flex flex-col overflow-hidden"
+          ? `raycast-window relative w-full h-full flex flex-col overflow-hidden ${props.class}`
+          : "raycast-window relative w-full h-full flex flex-col overflow-hidden"
       }
     >
       <header class="border-b shrink-0" style={{ "border-color": "var(--divider)" }}>
@@ -323,6 +418,16 @@ export const WordbookView: Component<WordbookViewProps> = (props) => {
           </div>
 
           <div class="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              data-testid="wb-select-mode-btn"
+              aria-pressed={selectMode()}
+              data-active={String(selectMode())}
+              onClick={toggleSelectMode}
+              class="rc-pill-btn"
+            >
+              Select
+            </button>
             <GlidingSegmented
               id="wb-filter-seg"
               ariaLabel="Filter wordbook by date"
@@ -379,6 +484,68 @@ export const WordbookView: Component<WordbookViewProps> = (props) => {
             </button>
           </Show>
         </div>
+
+        <Show when={selectMode()}>
+          <div
+            data-testid="wb-bulk-action-bar"
+            class="rc-header-pad flex items-center justify-between gap-2 px-5 py-2 border-t"
+            style={{ "border-color": "var(--divider)" }}
+          >
+            <div class="flex items-center gap-2 min-w-0">
+              <button
+                type="button"
+                data-testid="wb-select-all-btn"
+                onClick={handleSelectAllVisible}
+                disabled={flatRows().length === 0}
+                class="rc-pill-btn"
+              >
+                Select All
+              </button>
+              <Show when={selectedIds().size > 0}>
+                <button
+                  type="button"
+                  data-testid="wb-clear-selection-btn"
+                  onClick={handleClearSelection}
+                  class="rc-pill-btn"
+                >
+                  Clear
+                </button>
+              </Show>
+              <span
+                data-testid="wb-selected-count"
+                class="text-xs whitespace-nowrap"
+                style={{ color: "var(--text-muted)" }}
+              >
+                {selectedIds().size} selected
+              </span>
+            </div>
+
+            <div class="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                data-testid="wb-bulk-delete-btn"
+                disabled={selectedIds().size === 0 || isBulkDeleting()}
+                onClick={() =>
+                  setConfirmDelete({
+                    kind: "bulk",
+                    ids: Array.from(selectedIds()),
+                  })
+                }
+                class="rc-pill-btn rc-pill-btn-danger"
+              >
+                Delete Selected
+              </button>
+              <button
+                type="button"
+                data-testid="wb-select-done-btn"
+                onClick={toggleSelectMode}
+                class="rc-pill-btn"
+              >
+                Done
+              </button>
+            </div>
+          </div>
+        </Show>
       </header>
 
       <Show when={errorMessage()}>
@@ -466,6 +633,7 @@ export const WordbookView: Component<WordbookViewProps> = (props) => {
                     {(row) => {
                       const isSelected = () => selectedIndex() === row.flatIndex;
                       const isDeleting = () => deletingId() === row.entry.id;
+                      const isChecked = () => selectedIds().has(row.entry.id);
 
                       return (
                         <div
@@ -481,8 +649,31 @@ export const WordbookView: Component<WordbookViewProps> = (props) => {
                           data-wb-id={row.entry.id}
                           data-selected={isSelected() ? "true" : "false"}
                           onMouseEnter={() => setSelectedIndex(row.flatIndex)}
-                          class="rc-command-row wb-item-row !items-start !py-2.5 !px-3.5 group"
+                          onClick={() => {
+                            if (selectMode()) {
+                              toggleRowSelection(row.entry.id);
+                            }
+                          }}
+                          class={
+                            selectMode()
+                              ? "rc-command-row wb-item-row !items-start !py-2.5 !px-3.5 group cursor-pointer"
+                              : "rc-command-row wb-item-row !items-start !py-2.5 !px-3.5 group"
+                          }
                         >
+                          <Show when={selectMode()}>
+                            <div class="pt-1 shrink-0">
+                              <input
+                                type="checkbox"
+                                data-testid={`wb-select-row-${row.entry.id}`}
+                                aria-label={`Select ${row.entry.term}`}
+                                checked={isChecked()}
+                                onClick={(event) => event.stopPropagation()}
+                                onChange={() => toggleRowSelection(row.entry.id)}
+                                class="rc-checkbox"
+                              />
+                            </div>
+                          </Show>
+
                           <div class="min-w-0 flex-1">
                             <div class="flex items-center gap-2 flex-wrap">
                               <span
@@ -530,7 +721,10 @@ export const WordbookView: Component<WordbookViewProps> = (props) => {
                               type="button"
                               aria-label={`Pronounce ${row.entry.term}`}
                               title={`Pronounce ${row.entry.term}`}
-                              onClick={() => handleSpeak(row.entry.term)}
+                              onClick={(event) => {
+                                event.stopPropagation();
+                                handleSpeak(row.entry.term);
+                              }}
                               class="hit-44 hit-center hit-compact-y"
                             >
                               <span
@@ -563,7 +757,10 @@ export const WordbookView: Component<WordbookViewProps> = (props) => {
                               aria-label={`Delete ${row.entry.term}`}
                               title={`Delete ${row.entry.term}`}
                               disabled={isDeleting()}
-                              onClick={() => void handleDelete(row.entry)}
+                              onClick={(event) => {
+                                event.stopPropagation();
+                                setConfirmDelete({ kind: "single", entry: row.entry });
+                              }}
                               class="hit-44 hit-center hit-compact-y opacity-65 group-hover:opacity-100 focus-visible:opacity-100 transition-opacity"
                             >
                               <span
@@ -660,6 +857,84 @@ export const WordbookView: Component<WordbookViewProps> = (props) => {
           </button>
         </div>
       </footer>
+
+      <Show when={confirmDelete()}>
+        {(target) => {
+          const modalTitle = (): string => {
+            const current = target();
+            if (current.kind === "single") {
+              return "Delete word?";
+            }
+            const count = current.ids.length;
+            return `Delete ${count} ${count === 1 ? "word" : "words"}?`;
+          };
+
+          const modalDescription = (): string => {
+            const current = target();
+            if (current.kind === "single") {
+              return `"${current.entry.term}" will be permanently removed from your wordbook.`;
+            }
+            const count = current.ids.length;
+            return `${count} selected ${count === 1 ? "word" : "words"} will be permanently removed from your wordbook.`;
+          };
+
+          return (
+            <div
+              class="rc-modal-backdrop"
+              onClick={() => setConfirmDelete(null)}
+            >
+              <div
+                role="alertdialog"
+                aria-modal="true"
+                aria-labelledby="wb-delete-confirm-title"
+                data-testid="wb-delete-confirm-modal"
+                class="rc-modal-card space-y-3"
+                onClick={(event) => event.stopPropagation()}
+              >
+                <div class="space-y-1.5">
+                  <h2
+                    id="wb-delete-confirm-title"
+                    class="text-[14.5px] font-semibold tracking-[-0.01em]"
+                    style={{ color: "var(--text-primary)" }}
+                  >
+                    {modalTitle()}
+                  </h2>
+                  <p
+                    class="text-[12.5px] leading-relaxed break-words"
+                    style={{ color: "var(--text-muted)" }}
+                  >
+                    {modalDescription()}
+                  </p>
+                </div>
+
+                <div class="flex items-center justify-end gap-2 pt-1">
+                  <button
+                    type="button"
+                    data-testid="wb-cancel-delete-btn"
+                    onClick={() => setConfirmDelete(null)}
+                    class="rc-pill-btn"
+                  >
+                    <span>Cancel</span>
+                    <span class="raycast-keycap" aria-hidden="true">
+                      Esc
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="wb-confirm-delete-btn"
+                    onClick={() => {
+                      void handleConfirmDeleteAction();
+                    }}
+                    class="rc-pill-btn rc-pill-btn-danger"
+                  >
+                    Delete
+                  </button>
+                </div>
+              </div>
+            </div>
+          );
+        }}
+      </Show>
     </section>
   );
 };

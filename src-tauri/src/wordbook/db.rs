@@ -476,6 +476,42 @@ impl WordbookDb {
         }
         Ok(())
     }
+
+    /// Deletes multiple saved words atomically inside a single SQLite transaction.
+    ///
+    /// Rejects empty lists or any non-positive id with [`ErrorCode::InvalidInput`] before opening
+    /// a transaction, and returns the exact number of deleted rows.
+    pub fn delete_words(&self, ids: &[i64]) -> Result<u64, GlossaError> {
+        if ids.is_empty() {
+            return Err(GlossaError::new(
+                ErrorCode::InvalidInput,
+                "At least one word id is required for bulk deletion.",
+            ));
+        }
+        for &id in ids {
+            if id <= 0 {
+                return Err(GlossaError::new(
+                    ErrorCode::InvalidInput,
+                    format!("Word id {id} is not valid."),
+                ));
+            }
+        }
+
+        let mut conn = self.lock_conn();
+        let tx = conn.transaction().map_err(db_error)?;
+        let mut deleted: u64 = 0;
+        {
+            let mut stmt = tx
+                .prepare("DELETE FROM saved_words WHERE id = ?1")
+                .map_err(db_error)?;
+            for &id in ids {
+                let affected = stmt.execute(params![id]).map_err(db_error)?;
+                deleted = deleted.saturating_add(affected as u64);
+            }
+        }
+        tx.commit().map_err(db_error)?;
+        Ok(deleted)
+    }
 }
 
 fn collect_rows(
@@ -915,6 +951,84 @@ mod tests {
         let payload = db.query_wordbook("", WordbookFilter::All).expect("query");
         assert_eq!(payload.total_count, 1);
         assert_eq!(payload.items[0].id, second.id);
+    }
+
+    #[test]
+    fn delete_words_rejects_empty_or_invalid_ids_without_modifying_rows() {
+        let db = WordbookDb::open_in_memory().expect("open");
+        let first = db.save_word("first", "pertama", None, None).expect("first");
+
+        assert_eq!(
+            db.delete_words(&[]).expect_err("empty list rejected").code,
+            ErrorCode::InvalidInput
+        );
+        assert_eq!(
+            db.delete_words(&[first.id, 0])
+                .expect_err("zero id rejected")
+                .code,
+            ErrorCode::InvalidInput
+        );
+        assert_eq!(
+            db.delete_words(&[first.id, -5])
+                .expect_err("negative id rejected")
+                .code,
+            ErrorCode::InvalidInput
+        );
+
+        let payload = db.query_wordbook("", WordbookFilter::All).expect("query");
+        assert_eq!(payload.total_count, 1);
+        assert_eq!(payload.items[0].id, first.id);
+    }
+
+    #[test]
+    fn delete_words_deletes_selected_rows_and_returns_exact_count() {
+        let db = WordbookDb::open_in_memory().expect("open");
+        let a = db.save_word("alpha", "satu", None, None).expect("a");
+        let b = db.save_word("beta", "dua", None, None).expect("b");
+        let c = db.save_word("gamma", "tiga", None, None).expect("c");
+
+        // Duplicate id and missing id should not inflate deleted count.
+        let deleted = db
+            .delete_words(&[a.id, c.id, c.id, 9999])
+            .expect("bulk delete");
+        assert_eq!(deleted, 2);
+
+        let payload = db.query_wordbook("", WordbookFilter::All).expect("query");
+        assert_eq!(payload.total_count, 1);
+        assert_eq!(payload.items[0].id, b.id);
+    }
+
+    #[test]
+    fn delete_words_is_transactionally_atomic_on_mid_batch_failure() {
+        let db = WordbookDb::open_in_memory().expect("open");
+        let first = db.save_word("keep_me", "tetap", None, None).expect("first");
+        let guarded = db
+            .save_word("abort_trigger", "batal", None, None)
+            .expect("guarded");
+
+        {
+            let conn = db.lock_conn();
+            conn.execute_batch(
+                r#"
+                CREATE TRIGGER abort_guarded_delete
+                BEFORE DELETE ON saved_words
+                WHEN OLD.term = 'abort_trigger'
+                BEGIN
+                    SELECT RAISE(ABORT, 'simulated mid-batch failure');
+                END;
+                "#,
+            )
+            .expect("create trigger");
+        }
+
+        let err = db
+            .delete_words(&[first.id, guarded.id])
+            .expect_err("second delete must abort transaction");
+        assert_eq!(err.code, ErrorCode::Database);
+
+        // First row deletion must be rolled back so both rows remain intact.
+        let payload = db.query_wordbook("", WordbookFilter::All).expect("query");
+        assert_eq!(payload.total_count, 2);
     }
 
     #[test]

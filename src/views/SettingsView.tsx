@@ -270,8 +270,6 @@ export const SettingsView: Component<SettingsViewProps> = (props) => {
             Settings
           </h1>
         </div>
-
-        <span class="raycast-lang-pill whitespace-nowrap shrink-0">Raycast Monochrome</span>
       </header>
 
       <Show when={errorMessage()}>
