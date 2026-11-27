@@ -26,9 +26,9 @@ tags: [integration, ocr, tray, e2e, release, tauri]
 ### Execution Plan (Tracer-Bullet Steps)
 - [ ] **Step 1:** Audit all merged Wave 2 (`translator`, `wordbook`, `platform/*`) and Wave 3 (`TranslateView`, `StatusNoticeView`, `WordbookView`, `SettingsView`) seams in `main`.
 - [ ] **Step 2:** Implement `src-tauri/src/platform/ocr_win.rs` using Win32 desktop region capture overlay + offline `Windows.Media.Ocr` (`OcrEngine::TryCreateFromUserProfileLanguages`) for `Alt+Shift+Q` and Admin/Elevated fallback.
-- [ ] **Step 3:** Complete `src-tauri/src/ipc.rs` and `src-tauri/src/main.rs` wiring: System Tray (`Folded Monolith G` icon + English menu: `Open Translate`, `Open Wordbook`, `Toggle Edge Dock`, `Settings`, `Quit`), Global Hotkeys (`Alt+Q`, `Alt+W`, `Alt+Shift+Q`), WinEvent selection & Edge Dock callbacks, and Tauri events (`glossa://open-translate`, `glossa://open-wordbook`, `glossa://elevated-restricted`, `glossa://word-saved`).
+- [ ] **Step 3:** Complete `src-tauri/src/ipc.rs` and `src-tauri/src/main.rs` wiring: System Tray (`Folded Monolith G` icon + English menu: `Open Translate`, `Open Wordbook`, `Toggle Edge Dock`, `Settings`, `Quit`), `Open at Login` registry toggle (`HKCU\Software\Microsoft\Windows\CurrentVersion\Run`), Global Hotkeys (`Alt+Q`, `Alt+W`, `Alt+Shift+Q`), WinEvent selection & Edge Dock callbacks, and Tauri events (`glossa://open-translate`, `glossa://open-wordbook`, `glossa://elevated-restricted`, `glossa://word-saved`).
 - [ ] **Step 4:** Wire `src/App.tsx` unified single-WebView router connecting all views (`translate`, `wordbook`, `settings`, `empty`, `error`), theme synchronization (`dark` / `light`), global event listeners, and keyboard shortcuts (`Alt+Q`, `Alt+W`, `Alt+S`, `Ctrl+S`, `Esc`).
-- [ ] **Step 5:** Write E2E frontend integration tests (`src/__tests__/App.integration.test.tsx`), run full Rust + SolidJS test suites, clippy, and verify compact release binary (`cargo build --release`).
+- [ ] **Step 5:** Write E2E frontend integration tests (`src/__tests__/App.integration.test.tsx`), run full Rust + SolidJS test suites, clippy, and build both portable `glossa.exe` and the Windows 11 NSIS installer (`npm run tauri build` producing `src-tauri/target/release/bundle/nsis/Glossa_*_x64-setup.exe`).
 
 ## 1. Context & Objective ("The Why & What")
 - **Problem:** Enam modul paralel dari Wave 2 & Wave 3 perlu disatukan menjadi aplikasi desktop Windows 11 yang utuh dengan fitur **Snap OCR** (`Alt+Shift+Q`) berbasis `Windows.Media.Ocr` bawaan Windows (0 KB bloat), menu System Tray berbahasa Inggris, dan rilis biner ultra-ringan.
@@ -50,7 +50,7 @@ tags: [integration, ocr, tray, e2e, release, tauri]
 - [ ] 2. `main.rs` boots cleanly into Tray + Edge Dock without popping up an empty white window on login/launch (`visible: false` at startup), registers global hotkeys (`Alt+Q`, `Alt+W`, `Alt+Shift+Q`), starts `SelectionHook` + `EdgeDock` + `ZOrderKeeper`, and cleanly shuts down hooks/windows on `Quit`.
 - [ ] 3. Clicking `Elevated Window Notice -> Snap OCR` inside `StatusNoticeView` triggers `trigger_snap_ocr()`, routes recognized text back into `TranslateView`, and translates immediately.
 - [ ] 4. Clicking `Save Word` on `Selection Capsule` executes background translation + `WordbookDb::save_word` upsert without waking/opening the main WebView2 pop-up window, then notifies `App.tsx` (`glossa://word-saved`) if already loaded.
-- [ ] 5. Release build produces compact binary (record exact `.exe` size and build output in `penjelasan.md`), zero compiler warnings (`clippy -- -D warnings`), zero `any`/`@ts-ignore`, and zero failing tests.
+- [ ] 5. Release & Installer build produces compact portable `glossa.exe` and Windows 11 NSIS installer (`src-tauri/target/release/bundle/nsis/Glossa_*_x64-setup.exe`) plus working `Open at Login` registry sync (`HKCU\Software\Microsoft\Windows\CurrentVersion\Run`); record exact binary & installer byte sizes in `penjelasan.md`, with zero compiler warnings (`clippy -- -D warnings`), zero `any`/`@ts-ignore`, and zero failing tests.
 
 ## 4. Edge Cases & Failure Scenarios
 1. **Hotkey Already Registered by Another App:** Handle `RegisterHotKey` conflict gracefully (emit non-fatal warning badge / tray notification, never panic on startup).
@@ -70,6 +70,7 @@ npm run build
 cargo test --manifest-path src-tauri/Cargo.toml
 cargo clippy --manifest-path src-tauri/Cargo.toml -- -D warnings
 cargo build --release --manifest-path src-tauri/Cargo.toml
+npm run tauri build
 ```
 
 ## 7. Deliverable Documentation

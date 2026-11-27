@@ -44,7 +44,7 @@ tags: [foundation, tauri, solidjs, tailwind, ipc, config]
 
 ## 3. Acceptance Criteria
 - [ ] 1. Host Rust toolchain verified (`rustc --version`, `cargo --version`); if missing on Windows host, installed cleanly via `winget install --id Rustlang.Rustup -e --silent` (with Visual Studio Build Tools / `x86_64-pc-windows-msvc` target verified).
-- [ ] 2. `src/lib/types.ts` defines exact contracts from `design-refs/ARCHITECTURE.md`: `Direction`, `ReplyTone`, `DockSide`, `WordbookFilter`, `DateBucket`, `TranslateRequest`, `TranslateResponse`, `WordEntry`, `WordbookPayload`, `EdgeDockConfig`, `AppConfig`, `GlossaError`.
+- [ ] 2. `src/lib/types.ts` defines exact contracts from `design-refs/ARCHITECTURE.md`: `Direction`, `ReplyTone`, `DockSide`, `WordbookFilter`, `DateBucket`, `TranslateRequest`, `TranslateResponse`, `WordEntry`, `WordbookPayload`, `EdgeDockConfig`, `AppConfig` (including `openAtLogin: boolean` defaulting `false`), `GlossaError`.
 - [ ] 3. `src/lib/ipc.ts` routes to Tauri `invoke` when `"__TAURI_INTERNALS__" in window`, and automatically provides a deterministic `MockBridge` otherwise so Wave 3 UI development & Vitest run without needing Win32 runtime.
 - [ ] 4. `src/styles/app.css` mirrors every Raycast token from `design-refs/DESIGN.md` and `design-refs/popup_ui_prototype.html` (`--win-bg`, `--pane-bg`, `--lang-pill-bg: #3B3B3B`, `:where(.hit-44)`, `.hit-44::after`, `@property --fade-start/--fade-end`, `.rc-scroll-area`, `scrollbar-width: none`, `color-scheme: dark|light`, `prefers-reduced-motion`).
 - [ ] 5. `BrandMark.tsx` embeds the locked `Folded Monolith G` vector (`design-refs/glossa-logo.svg`), `GlidingSegmented.tsx` implements the `28px` pill glider (`360ms cubic-bezier(0.22, 1, 0.36, 1)`), and `ScrollMaskArea.tsx` implements the CSS mask edge fade + scroll listener fallback with zero ugly Windows scrollbars.
@@ -58,7 +58,7 @@ tags: [foundation, tauri, solidjs, tailwind, ipc, config]
 4. **Zero Specificity on `.hit-44`:** CSS MUST use `:where(.hit-44)` so `.absolute` utility classes on nested buttons always take precedence over `position: relative`.
 
 ## 5. Worker Gap-Finding & Improvement Protocol
-- Audit `tauri.conf.json` window flags (`transparent: true`, `decorations: false`, `shadow: false` or DWM handled cleanly, `visible: false` startup in tray/edge-dock mode).
+- Audit `tauri.conf.json` window & bundle flags (`transparent: true`, `decorations: false`, `visible: false` startup in tray/edge-dock mode, `bundle.targets: ["nsis"]`, and multi-size `.ico` generated from `design-refs/glossa-logo.svg`).
 - Verify whether any dependency version conflict exists in `Cargo.toml` or `package.json` and document chosen compatible versions in `penjelasan.md`.
 - Record all improvements and discovered edge cases in `tickets/TKT-742-01-foundation-tauri-solid-tokens/penjelasan.md` under `Improvements & Gaps Identified`.
 
