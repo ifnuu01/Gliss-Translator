@@ -1,7 +1,7 @@
 ---
 id: TKT-742-03-sqlite-wordbook-engine
 title: SQLite Wordbook Engine, Upsert & Chronological Date Buckets
-status: TODO
+status: DONE
 priority: P1
 assignee: AI Worker (agy)
 created_at: 2026-11-27
@@ -13,7 +13,7 @@ tags: [rust, sqlite, rusqlite, wordbook, database]
 * **Type**: Backend / Database
 * **Assigned Agent**: `agy`
 * **File Targets**: `src-tauri/src/wordbook/mod.rs`, `src-tauri/src/wordbook/db.rs`
-* **Status**: Todo
+* **Status**: Done
 
 # TKT-742-03: SQLite Wordbook Engine, Upsert & Chronological Date Buckets
 

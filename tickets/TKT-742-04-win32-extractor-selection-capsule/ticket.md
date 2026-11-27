@@ -1,7 +1,7 @@
 ---
 id: TKT-742-04-win32-extractor-selection-capsule
 title: Win32 Zero-History Extractor, UIPI Admin Check & Selection Capsule
-status: TODO
+status: DONE
 priority: P1
 assignee: AI Worker (agy)
 created_at: 2026-11-27
@@ -13,7 +13,7 @@ tags: [rust, win32, uiautomation, clipboard, selection-capsule, direct2d]
 * **Type**: Backend / Windows Platform
 * **Assigned Agent**: `agy`
 * **File Targets**: `src-tauri/src/platform/extractor.rs`, `src-tauri/src/platform/selection_hook.rs`, `src-tauri/src/platform/mini_capsule.rs` (plus module declarations in `src-tauri/src/platform/mod.rs` scoped strictly to these modules)
-* **Status**: Todo
+* **Status**: Done
 
 # TKT-742-04: Win32 Zero-History Extractor, UIPI Admin Check & Selection Capsule
 

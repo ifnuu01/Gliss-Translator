@@ -1,7 +1,7 @@
 ---
 id: TKT-742-05-win32-magnetic-edge-dock-shell
 title: Win32 Magnetic Edge Dock, Z-Order Keeper & Window Shell
-status: TODO
+status: DONE
 priority: P1
 assignee: AI Worker (agy)
 created_at: 2026-11-27
@@ -13,7 +13,7 @@ tags: [rust, win32, edge-dock, topmost, acrylic, webview2]
 * **Type**: Backend / Windows Platform
 * **Assigned Agent**: `agy`
 * **File Targets**: `src-tauri/src/platform/edge_dock.rs`, `src-tauri/src/platform/z_order_keeper.rs`, `src-tauri/src/platform/window_shell.rs`
-* **Status**: Todo
+* **Status**: Done
 
 # TKT-742-05: Win32 Magnetic Edge Dock, Z-Order Keeper & Window Shell
 

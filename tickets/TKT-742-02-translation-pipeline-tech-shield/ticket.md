@@ -1,7 +1,7 @@
 ---
 id: TKT-742-02-translation-pipeline-tech-shield
 title: Rust Translation Pipeline, Tech-Safe Shield, Tone & Cancellation
-status: TODO
+status: DONE
 priority: P1
 assignee: AI Worker (agy)
 created_at: 2026-11-27
@@ -13,7 +13,7 @@ tags: [rust, translator, tech-safe, async, cancellation]
 * **Type**: Backend / Core Pipeline
 * **Assigned Agent**: `agy`
 * **File Targets**: `src-tauri/src/translator/mod.rs`, `src-tauri/src/translator/sanitizer.rs`, `src-tauri/src/translator/tech_shield.rs`, `src-tauri/src/translator/lang_detect.rs`, `src-tauri/src/translator/gtx_client.rs`, `src-tauri/src/translator/llm_client.rs`
-* **Status**: Todo
+* **Status**: Done
 
 # TKT-742-02: Rust Translation Pipeline, Tech-Safe Shield, Tone & Cancellation
 
