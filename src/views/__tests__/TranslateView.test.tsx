@@ -1,0 +1,446 @@
+import { cleanup, fireEvent, render } from "@solidjs/testing-library";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import * as ipc from "../../lib/ipc";
+import type { TranslateRequest, TranslateResponse, WordEntry } from "../../lib/types";
+import { StatusNoticeView } from "../StatusNoticeView";
+import { TranslateView, detectDirectionFromText } from "../TranslateView";
+
+function createDeferred<T>(): {
+  promise: Promise<T>;
+  resolve: (value: T) => void;
+  reject: (reason?: unknown) => void;
+} {
+  let resolveFn!: (value: T) => void;
+  let rejectFn!: (reason?: unknown) => void;
+  const promise = new Promise<T>((resolve, reject) => {
+    resolveFn = resolve;
+    rejectFn = reject;
+  });
+  return { promise, resolve: resolveFn, reject: rejectFn };
+}
+
+function mockReducedMotion(matches: boolean): void {
+  Object.defineProperty(window, "matchMedia", {
+    writable: true,
+    configurable: true,
+    value: vi.fn().mockImplementation((query: string) => ({
+      matches: query === "(prefers-reduced-motion: reduce)" ? matches : false,
+      media: query,
+      onchange: null,
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    })),
+  });
+}
+
+async function flushMicrotasks(): Promise<void> {
+  await Promise.resolve();
+  await Promise.resolve();
+}
+
+describe("TranslateView & StatusNoticeView", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    ipc.resetMockBridgeState();
+    mockReducedMotion(false);
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+  });
+
+  it("renders 100% English UI chrome, Raycast split layout, and zero Glossa title or Indonesian labels", () => {
+    const { container, getByText, getByPlaceholderText, getByTestId } = render(() => (
+      <TranslateView savedWordCount={6} />
+    ));
+
+    expect(getByTestId("header-direction-label").textContent).toBe("English to Indonesian");
+    expect(getByText("Tech-Safe")).toBeTruthy();
+    expect(getByPlaceholderText("Select text anywhere or type here...")).toBeTruthy();
+    expect(getByText("Type on the left to translate.")).toBeTruthy();
+    expect(getByText("Quick Actions")).toBeTruthy();
+    expect(getByText("Save to Wordbook")).toBeTruthy();
+    expect(getByText("Open Wordbook")).toBeTruthy();
+    expect(getByText("Swap Languages")).toBeTruthy();
+    expect(getByText("Copy Translation")).toBeTruthy();
+    expect(getByText("Save")).toBeTruthy();
+
+    const fullText = container.textContent ?? "";
+    expect(fullText).not.toContain("Glossa");
+    expect(fullText).not.toContain("Simpan Kata");
+    expect(fullText).not.toContain("Kosakata");
+    expect(fullText).not.toContain("Aksi Cepat");
+    expect(fullText).not.toContain("Batal");
+
+    const scrollAreas = container.querySelectorAll(".rc-scroll-area");
+    expect(scrollAreas.length).toBe(2);
+    scrollAreas.forEach((area) => {
+      expect(area.classList.contains("max-h-[196px]")).toBe(true);
+    });
+
+    const targetText = getByTestId("translate-target-text");
+    expect(targetText.classList.contains("text-left")).toBe(true);
+    expect(targetText.classList.contains("leading-[1.62]")).toBe(true);
+
+    expect(getByTestId("header-tech-safe-btn").classList.contains("hit-44")).toBe(true);
+    expect(getByTestId("header-pin-btn").classList.contains("hit-44")).toBe(true);
+    expect(getByTestId("compact-mode-btn").classList.contains("hit-44")).toBe(true);
+  });
+
+  it("preserves DOM node identity on Tech-Safe switch and updates ARIA/data attributes smoothly", async () => {
+    const translateSpy = vi.spyOn(ipc, "translateText");
+    const { getByTestId } = render(() => <TranslateView />);
+
+    const switchBtn = getByTestId("header-tech-safe-btn");
+    const switchTrack = getByTestId("header-tech-safe-track");
+
+    expect(switchBtn.getAttribute("role")).toBe("switch");
+    expect(switchBtn.getAttribute("aria-checked")).toBe("true");
+    expect(switchTrack.getAttribute("data-checked")).toBe("true");
+
+    fireEvent.click(switchBtn);
+    await flushMicrotasks();
+
+    expect(getByTestId("header-tech-safe-btn")).toBe(switchBtn);
+    expect(getByTestId("header-tech-safe-track")).toBe(switchTrack);
+    expect(document.contains(switchBtn)).toBe(true);
+    expect(document.contains(switchTrack)).toBe(true);
+    expect(switchBtn.getAttribute("aria-checked")).toBe("false");
+    expect(switchTrack.getAttribute("data-checked")).toBe("false");
+    expect(translateSpy).not.toHaveBeenCalled();
+  });
+
+  it("synchronizes HeaderBar Pin button with setWindowPinned IPC", async () => {
+    const pinSpy = vi.spyOn(ipc, "setWindowPinned").mockResolvedValue();
+    const { getByTestId } = render(() => <TranslateView />);
+
+    const pinBtn = getByTestId("header-pin-btn");
+    expect(pinBtn.getAttribute("aria-pressed")).toBe("false");
+
+    fireEvent.click(pinBtn);
+    await flushMicrotasks();
+    expect(pinBtn.getAttribute("aria-pressed")).toBe("true");
+    expect(pinSpy).toHaveBeenCalledWith(true);
+
+    fireEvent.click(pinBtn);
+    await flushMicrotasks();
+    expect(pinBtn.getAttribute("aria-pressed")).toBe("false");
+    expect(pinSpy).toHaveBeenCalledWith(false);
+  });
+
+  it("swaps languages with 180deg rotation, 135ms crossfade, Casual/Formal drawer on id-en, and locks directionLockedByUser", async () => {
+    const translateSpy = vi.spyOn(ipc, "translateText");
+    const { getByTestId, getByRole } = render(() => <TranslateView />);
+
+    const swapBtn = getByTestId("center-swap-btn");
+    const swapDisc = getByTestId("center-swap-disc");
+    const toneDrawer = getByTestId("tone-drawer");
+    const textarea = getByTestId("source-textarea") as HTMLTextAreaElement;
+
+    expect(toneDrawer.getAttribute("data-open")).toBe("false");
+    expect(swapDisc.style.transform).toBe("rotate(0deg)");
+
+    fireEvent.click(swapBtn);
+    expect(swapDisc.style.transform).toBe("rotate(180deg)");
+
+    vi.advanceTimersByTime(135);
+    await flushMicrotasks();
+
+    expect(getByTestId("header-direction-label").textContent).toBe("Indonesian to English");
+    expect(toneDrawer.getAttribute("data-open")).toBe("true");
+
+    const toneGroup = getByRole("radiogroup", { name: "English tone" });
+    expect(toneGroup.getAttribute("data-active-index")).toBe("0");
+
+    const casualRadio = getByRole("radio", { name: "Casual" });
+    const formalRadio = getByRole("radio", { name: "Formal" });
+    expect(casualRadio.getAttribute("aria-checked")).toBe("true");
+    expect(formalRadio.getAttribute("aria-checked")).toBe("false");
+
+    fireEvent.click(formalRadio);
+    expect(formalRadio.getAttribute("aria-checked")).toBe("true");
+    expect(toneGroup.getAttribute("data-active-index")).toBe("1");
+
+    // Typing strong English text MUST NOT override direction once directionLockedByUser is true
+    fireEvent.input(textarea, {
+      target: { value: "Ensure every retry handler remains idempotent" },
+    });
+    vi.advanceTimersByTime(220);
+    await flushMicrotasks();
+
+    expect(getByTestId("header-direction-label").textContent).toBe("Indonesian to English");
+    expect(translateSpy).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        direction: "id-en",
+        tone: "formal",
+      }),
+    );
+  });
+
+  it("swaps immediately without setTimeout delay when prefers-reduced-motion is active and supports Alt+S", async () => {
+    mockReducedMotion(true);
+    const { getByTestId } = render(() => <TranslateView />);
+
+    fireEvent.keyDown(window, { key: "s", altKey: true });
+    await flushMicrotasks();
+
+    expect(getByTestId("header-direction-label").textContent).toBe("Indonesian to English");
+    expect(getByTestId("tone-drawer").getAttribute("data-open")).toBe("true");
+  });
+
+  it("auto-detects language only at >= 2 natural words when directionLockedByUser is false", async () => {
+    expect(detectDirectionFromText("sudah")).toBeNull();
+    expect(detectDirectionFromText("saya sudah perbaiki masalah ini")).toBe("id-en");
+    expect(detectDirectionFromText("Ensure every retry handler remains idempotent")).toBe("en-id");
+
+    const { getByTestId } = render(() => <TranslateView />);
+    const textarea = getByTestId("source-textarea") as HTMLTextAreaElement;
+
+    fireEvent.input(textarea, { target: { value: "sudah" } });
+    expect(getByTestId("header-direction-label").textContent).toBe("English to Indonesian");
+
+    fireEvent.input(textarea, {
+      target: { value: "saya sudah perbaiki masalah ini" },
+    });
+    expect(getByTestId("header-direction-label").textContent).toBe("Indonesian to English");
+    expect(getByTestId("tone-drawer").getAttribute("data-open")).toBe("true");
+  });
+
+  it("debounces typing at 220ms, drops stale reqId responses, renders shimmer, and cancels via Esc", async () => {
+    const d1 = createDeferred<TranslateResponse>();
+    const d2 = createDeferred<TranslateResponse>();
+    const d3 = createDeferred<TranslateResponse>();
+
+    let callIndex = 0;
+    const translateSpy = vi
+      .spyOn(ipc, "translateText")
+      .mockImplementation((req: TranslateRequest) => {
+        callIndex += 1;
+        if (callIndex === 1) {
+          return d1.promise;
+        }
+        if (callIndex === 2) {
+          return d2.promise;
+        }
+        return d3.promise.then((res) => ({ ...res, reqId: req.reqId }));
+      });
+    const cancelSpy = vi.spyOn(ipc, "cancelTranslation").mockResolvedValue();
+
+    const { getByTestId, queryByTestId, getByText } = render(() => <TranslateView />);
+    const textarea = getByTestId("source-textarea") as HTMLTextAreaElement;
+
+    fireEvent.input(textarea, { target: { value: "first query" } });
+    vi.advanceTimersByTime(200);
+    expect(translateSpy).not.toHaveBeenCalled();
+
+    vi.advanceTimersByTime(20);
+    expect(translateSpy).toHaveBeenCalledTimes(1);
+    expect(translateSpy.mock.calls[0][0].reqId).toBe(1);
+    expect(getByTestId("translate-loading-shimmer")).toBeTruthy();
+    expect(getByText("Translating text...")).toBeTruthy();
+    expect(getByTestId("capsule-cancel-btn")).toBeTruthy();
+
+    // Type again while req 1 is still in flight
+    fireEvent.input(textarea, { target: { value: "second query" } });
+    vi.advanceTimersByTime(220);
+    expect(translateSpy).toHaveBeenCalledTimes(2);
+    expect(translateSpy.mock.calls[1][0].reqId).toBe(2);
+
+    // Resolve req 2 first, then stale req 1 late
+    d2.resolve({ reqId: 2, translatedText: "Fresh second result" });
+    await flushMicrotasks();
+    expect(getByTestId("translate-target-text").textContent).toBe("Fresh second result");
+
+    d1.resolve({ reqId: 1, translatedText: "Stale first result" });
+    await flushMicrotasks();
+    expect(getByTestId("translate-target-text").textContent).toBe("Fresh second result");
+
+    // Trigger req 3 and cancel with Esc while shimmer is active
+    fireEvent.input(textarea, { target: { value: "third query" } });
+    vi.advanceTimersByTime(220);
+    expect(translateSpy).toHaveBeenCalledTimes(3);
+    expect(getByTestId("translate-loading-shimmer")).toBeTruthy();
+
+    fireEvent.keyDown(window, { key: "Escape" });
+    await flushMicrotasks();
+    expect(cancelSpy).toHaveBeenCalledWith(3);
+    expect(queryByTestId("translate-loading-shimmer")).toBeNull();
+
+    // Late resolution of cancelled req 3 must be ignored
+    d3.resolve({ reqId: 3, translatedText: "Should not appear" });
+    await flushMicrotasks();
+    expect(getByTestId("translate-target-text").textContent).toBe("Fresh second result");
+
+    // Clearing input via backspace resets placeholder without firing IPC
+    fireEvent.input(textarea, { target: { value: "" } });
+    vi.advanceTimersByTime(300);
+    await flushMicrotasks();
+    expect(translateSpy).toHaveBeenCalledTimes(3);
+    expect(getByTestId("translate-target-text").textContent).toBe(
+      "Type on the left to translate.",
+    );
+  });
+
+  it("supports sub-selection aware Save [Ctrl+S], 240-char fallback cap, and 1000ms Saved feedback", async () => {
+    vi.spyOn(ipc, "translateText").mockResolvedValue({
+      reqId: 1,
+      translatedText: "Menghasilkan efek yang sama meski diulang.",
+      phonetic: "/ˌaɪ.demˈpoʊ.tənt/",
+      partOfSpeech: "adjective",
+    });
+
+    const savedEntry: WordEntry = {
+      id: 201,
+      term: "idempotent",
+      phonetic: "/ˌaɪ.demˈpoʊ.tənt/",
+      pos: "adjective",
+      meaning: "Menghasilkan efek yang sama meski diulang.",
+      group: "Today",
+      dateLabel: "Today",
+    };
+    const saveSpy = vi.spyOn(ipc, "saveWord").mockResolvedValue(savedEntry);
+
+    const { getByTestId } = render(() => (
+      <TranslateView initialText="Retry handlers must remain idempotent always." />
+    ));
+    await flushMicrotasks();
+
+    const textarea = getByTestId("source-textarea") as HTMLTextAreaElement;
+    const start = textarea.value.indexOf("idempotent");
+    textarea.setSelectionRange(start, start + "idempotent".length);
+
+    fireEvent.keyDown(window, { key: "s", ctrlKey: true });
+    await flushMicrotasks();
+
+    expect(saveSpy).toHaveBeenCalledWith(
+      "idempotent",
+      "Menghasilkan efek yang sama meski diulang.",
+      "/ˌaɪ.demˈpoʊ.tənt/",
+      "adjective",
+    );
+    expect(getByTestId("capsule-save-label").textContent).toBe("Saved");
+
+    vi.advanceTimersByTime(1000);
+    expect(getByTestId("capsule-save-label").textContent).toBe("Save");
+
+    // Without sub-selection, long input is capped cleanly at 240 characters
+    const longSource = "a".repeat(265);
+    vi.spyOn(ipc, "translateText").mockResolvedValueOnce({
+      reqId: 2,
+      translatedText: "Long translated meaning",
+    });
+    fireEvent.input(textarea, { target: { value: longSource } });
+    vi.advanceTimersByTime(220);
+    await flushMicrotasks();
+
+    textarea.setSelectionRange(0, 0);
+    fireEvent.click(getByTestId("capsule-save-btn"));
+    await flushMicrotasks();
+
+    const savedTermArg = saveSpy.mock.calls[1][0];
+    expect(Array.from(savedTermArg).length).toBe(240);
+  });
+
+  it("handles Copy Translation [Enter] 1000ms feedback, Shift+Enter newline safety, focused button safety, Compact Mode, and Wordbook callback", async () => {
+    vi.spyOn(ipc, "translateText").mockResolvedValue({
+      reqId: 1,
+      translatedText: "Hasil terjemahan bersih.",
+    });
+    const copySpy = vi.spyOn(ipc, "copyCleanText").mockResolvedValue();
+    const openWordbookSpy = vi.fn();
+
+    const { getByTestId, queryByTestId } = render(() => (
+      <TranslateView initialText="Clean translation result." onOpenWordbook={openWordbookSpy} />
+    ));
+    await flushMicrotasks();
+
+    const textarea = getByTestId("source-textarea") as HTMLTextAreaElement;
+    textarea.focus();
+
+    // Shift+Enter inside textarea must not trigger copy
+    fireEvent.keyDown(textarea, { key: "Enter", shiftKey: true });
+    await flushMicrotasks();
+    expect(copySpy).not.toHaveBeenCalled();
+
+    // Enter inside textarea triggers copy + 1000ms "Copied" feedback
+    fireEvent.keyDown(textarea, { key: "Enter", shiftKey: false });
+    await flushMicrotasks();
+    expect(copySpy).toHaveBeenCalledWith("Hasil terjemahan bersih.");
+    expect(getByTestId("capsule-copy-label").textContent).toBe("Copied");
+
+    vi.advanceTimersByTime(1000);
+    expect(getByTestId("capsule-copy-label").textContent).toBe("Copy Translation");
+
+    // Enter when focused on a button must not intercept for copy
+    const compactBtn = getByTestId("compact-mode-btn");
+    compactBtn.focus();
+    fireEvent.keyDown(compactBtn, { key: "Enter" });
+    await flushMicrotasks();
+    expect(copySpy).toHaveBeenCalledTimes(1);
+
+    // Compact Mode toggles Quick Actions visibility
+    expect(getByTestId("quick-actions-section")).toBeTruthy();
+    fireEvent.click(compactBtn);
+    expect(compactBtn.getAttribute("aria-pressed")).toBe("true");
+    expect(queryByTestId("quick-actions-section")).toBeNull();
+
+    // Alt+W invokes onOpenWordbook
+    fireEvent.keyDown(window, { key: "w", altKey: true });
+    expect(openWordbookSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it("renders StatusNoticeView ready and elevated modes with proper ARIA roles and Snap OCR trigger", async () => {
+    const startTypingSpy = vi.fn();
+    const backSpy = vi.fn();
+
+    const readyRender = render(() => (
+      <StatusNoticeView
+        mode="ready"
+        onStartTyping={startTypingSpy}
+        onBackToTranslate={backSpy}
+      />
+    ));
+
+    expect(readyRender.getByText("Ready to Translate")).toBeTruthy();
+    expect(readyRender.getByText("No text selected")).toBeTruthy();
+    expect(readyRender.getByText("Start Typing (ID to EN)")).toBeTruthy();
+
+    fireEvent.click(readyRender.getByTestId("capsule-primary-btn"));
+    expect(startTypingSpy).toHaveBeenCalledWith("id-en");
+
+    readyRender.unmount();
+
+    const ocrSpy = vi
+      .spyOn(ipc, "triggerSnapOcr")
+      .mockResolvedValue("Captured from elevated window");
+    const ocrResultSpy = vi.fn();
+
+    const elevatedRender = render(() => (
+      <StatusNoticeView
+        mode="elevated"
+        onSnapOcrResult={ocrResultSpy}
+        onBackToTranslate={backSpy}
+      />
+    ));
+
+    expect(elevatedRender.getByText("Elevated Window Notice")).toBeTruthy();
+    const alertCard = elevatedRender.getByRole("alert");
+    expect(alertCard.textContent).toContain(
+      "Selection capture is restricted on Administrator windows",
+    );
+    expect(elevatedRender.getByText("Snap OCR")).toBeTruthy();
+    const primaryBtn = elevatedRender.getByTestId("capsule-primary-btn");
+    expect(primaryBtn.textContent).toContain("Alt+Shift+Q");
+    expect(elevatedRender.getAllByText("Alt+Shift+Q").length).toBe(2);
+
+    fireEvent.click(primaryBtn);
+    await flushMicrotasks();
+    expect(ocrSpy).toHaveBeenCalledTimes(1);
+    expect(ocrResultSpy).toHaveBeenCalledWith("Captured from elevated window");
+  });
+});

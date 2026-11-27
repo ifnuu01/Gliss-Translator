@@ -1,0 +1,1229 @@
+import {
+  Show,
+  createEffect,
+  createSignal,
+  onCleanup,
+  onMount,
+  type Component,
+  type JSX,
+} from "solid-js";
+import { BottomCapsuleBar } from "../components/BottomCapsuleBar";
+import { HeaderBar } from "../components/HeaderBar";
+import { ScrollMaskArea } from "../components/ScrollMaskArea";
+import {
+  cancelTranslation,
+  copyCleanText,
+  minimizeToEdgeDock,
+  normalizeGlossaError,
+  saveWord,
+  translateText,
+} from "../lib/ipc";
+import type { AppConfig, Direction, ReplyTone } from "../lib/types";
+
+const DEBOUNCE_MS = 220;
+const SWAP_CROSSFADE_MS = 135;
+const FEEDBACK_FLASH_MS = 1000;
+const MAX_SAVE_TERM_CHARS = 240;
+
+const INDONESIAN_MARKERS: ReadonlySet<string> = new Set([
+  "yang",
+  "dan",
+  "di",
+  "ke",
+  "dari",
+  "ini",
+  "itu",
+  "untuk",
+  "dengan",
+  "tidak",
+  "bisa",
+  "sudah",
+  "belum",
+  "saya",
+  "aku",
+  "kamu",
+  "anda",
+  "kita",
+  "kami",
+  "mereka",
+  "mas",
+  "mbak",
+  "pak",
+  "bu",
+  "ya",
+  "dong",
+  "sih",
+  "aja",
+  "banget",
+  "akan",
+  "sedang",
+  "telah",
+  "pada",
+  "juga",
+  "atau",
+  "karena",
+  "kalau",
+  "jika",
+  "tetapi",
+  "tapi",
+  "hanya",
+  "lebih",
+  "sangat",
+  "lagi",
+  "baru",
+  "semua",
+  "setiap",
+  "harus",
+  "mau",
+  "ingin",
+  "perlu",
+  "tolong",
+  "terima",
+  "kasih",
+  "mohon",
+  "maaf",
+  "selamat",
+  "perbaiki",
+  "masalah",
+  "isu",
+  "hari",
+  "besok",
+  "kemarin",
+  "sekarang",
+  "nanti",
+  "gimana",
+  "kenapa",
+  "apa",
+  "siapa",
+  "dimana",
+  "kapan",
+  "bagaimana",
+  "ada",
+  "bukan",
+  "jangan",
+  "boleh",
+  "pernah",
+  "masih",
+  "sampai",
+  "seperti",
+  "oleh",
+  "tentang",
+  "antara",
+  "dalam",
+  "sebelum",
+  "sesudah",
+  "setelah",
+  "supaya",
+  "agar",
+  "meski",
+  "meskipun",
+  "walaupun",
+  "namun",
+  "sehingga",
+  "ketika",
+  "saat",
+  "buat",
+  "bikin",
+  "kirim",
+  "balas",
+  "lihat",
+  "tanya",
+  "jawab",
+  "bantu",
+  "punya",
+  "pakai",
+  "jadi",
+  "sama",
+  "lain",
+  "dulu",
+  "terus",
+  "mungkin",
+  "pasti",
+  "baik",
+  "bagus",
+  "cepat",
+  "selesai",
+  "mulai",
+  "tunggu",
+  "coba",
+  "simpan",
+  "buka",
+  "tutup",
+  "pastikan",
+  "periksa",
+  "gagal",
+  "berhasil",
+  "aman",
+  "jelas",
+  "tetap",
+  "selalu",
+  "segera",
+  "butuh",
+]);
+
+const ENGLISH_MARKERS: ReadonlySet<string> = new Set([
+  "the",
+  "and",
+  "is",
+  "are",
+  "was",
+  "were",
+  "be",
+  "been",
+  "being",
+  "have",
+  "has",
+  "had",
+  "do",
+  "does",
+  "did",
+  "will",
+  "would",
+  "shall",
+  "should",
+  "can",
+  "could",
+  "may",
+  "might",
+  "must",
+  "to",
+  "of",
+  "in",
+  "for",
+  "on",
+  "with",
+  "at",
+  "by",
+  "from",
+  "about",
+  "as",
+  "into",
+  "through",
+  "during",
+  "before",
+  "after",
+  "between",
+  "under",
+  "again",
+  "then",
+  "once",
+  "here",
+  "there",
+  "when",
+  "where",
+  "why",
+  "how",
+  "all",
+  "any",
+  "both",
+  "each",
+  "few",
+  "more",
+  "most",
+  "other",
+  "some",
+  "such",
+  "no",
+  "not",
+  "only",
+  "own",
+  "same",
+  "so",
+  "than",
+  "too",
+  "very",
+  "just",
+  "but",
+  "if",
+  "or",
+  "because",
+  "until",
+  "while",
+  "that",
+  "this",
+  "these",
+  "those",
+  "what",
+  "which",
+  "who",
+  "your",
+  "our",
+  "their",
+  "his",
+  "her",
+  "its",
+  "my",
+  "we",
+  "they",
+  "you",
+  "she",
+  "he",
+  "it",
+  "please",
+  "thanks",
+  "thank",
+  "hello",
+  "sorry",
+  "ensure",
+  "every",
+  "remains",
+  "never",
+  "always",
+  "without",
+  "within",
+  "whether",
+  "however",
+  "therefore",
+  "although",
+  "since",
+  "unless",
+]);
+
+export function detectDirectionFromText(text: string): Direction | null {
+  const words = text
+    .toLowerCase()
+    .split(/[^a-z]+/)
+    .filter((token) => token.length >= 2);
+
+  if (words.length < 2) {
+    return null;
+  }
+
+  let idScore = 0;
+  let enScore = 0;
+
+  for (const word of words) {
+    if (INDONESIAN_MARKERS.has(word)) {
+      idScore += 2;
+    } else if (word.length >= 6 && /(nya|kan|lah|kah)$/.test(word)) {
+      idScore += 1;
+    }
+
+    if (ENGLISH_MARKERS.has(word)) {
+      enScore += 2;
+    }
+  }
+
+  if (idScore > enScore && idScore > 0) {
+    return "id-en";
+  }
+  if (enScore > idScore && enScore > 0) {
+    return "en-id";
+  }
+  return null;
+}
+
+function truncateCodepoints(input: string, maxChars: number): string {
+  const chars = Array.from(input);
+  if (chars.length <= maxChars) {
+    return input;
+  }
+  return chars.slice(0, maxChars).join("");
+}
+
+function prefersReducedMotion(): boolean {
+  return (
+    typeof window !== "undefined" &&
+    typeof window.matchMedia === "function" &&
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches
+  );
+}
+
+function isInteractiveElement(node: EventTarget | null): boolean {
+  if (!(node instanceof Element)) {
+    return false;
+  }
+  return (
+    node.closest(
+      'button, select, a[href], [role="button"], [role="radio"], [role="switch"], [role="tab"]',
+    ) !== null
+  );
+}
+
+function isInteractiveElementFocused(target: EventTarget | null): boolean {
+  const active = typeof document !== "undefined" ? document.activeElement : null;
+  return isInteractiveElement(active) || isInteractiveElement(target);
+}
+
+export interface TranslateViewProps {
+  config?: AppConfig;
+  initialText?: string;
+  initialDirection?: Direction;
+  savedWordCount?: number;
+  onOpenWordbook?: () => void;
+  onOpenSettings?: () => void;
+  onMinimizeToDock?: () => void;
+  onElevatedRestricted?: () => void;
+  onConfigChange?: (
+    partial: Partial<Pick<AppConfig, "techSafe" | "defaultDirection" | "defaultTone">>,
+  ) => void;
+}
+
+export const TranslateView: Component<TranslateViewProps> = (props) => {
+  const [direction, setDirection] = createSignal<Direction>(
+    props.initialDirection ?? props.config?.defaultDirection ?? "en-id",
+  );
+  const [directionLockedByUser, setDirectionLockedByUser] = createSignal<boolean>(false);
+  const [techSafe, setTechSafe] = createSignal<boolean>(props.config?.techSafe ?? true);
+  const [tone, setTone] = createSignal<ReplyTone>(props.config?.defaultTone ?? "casual");
+  const [pinned, setPinned] = createSignal<boolean>(false);
+  const [compactMode, setCompactMode] = createSignal<boolean>(false);
+
+  const [sourceText, setSourceText] = createSignal<string>(props.initialText ?? "");
+  const [translatedText, setTranslatedText] = createSignal<string>("");
+  const [lastPhonetic, setLastPhonetic] = createSignal<string | undefined>(undefined);
+  const [lastPos, setLastPos] = createSignal<string | undefined>(undefined);
+
+  const [isLoading, setIsLoading] = createSignal<boolean>(false);
+  const [activeReqId, setActiveReqId] = createSignal<number | null>(null);
+  const [errorMessage, setErrorMessage] = createSignal<string | null>(null);
+
+  const [swapAngle, setSwapAngle] = createSignal<number>(0);
+  const [swapPhase, setSwapPhase] = createSignal<"idle" | "out" | "in">("idle");
+  const [copiedFeedback, setCopiedFeedback] = createSignal<boolean>(false);
+  const [savedFeedback, setSavedFeedback] = createSignal<boolean>(false);
+  const [liveStatus, setLiveStatus] = createSignal<string>("");
+  const [localSavedDelta, setLocalSavedDelta] = createSignal<number>(0);
+
+  let textareaRef: HTMLTextAreaElement | undefined;
+  let currentReqId = 0;
+  let debounceTimer: ReturnType<typeof setTimeout> | undefined;
+  let swapTimer: ReturnType<typeof setTimeout> | undefined;
+  let copyTimer: ReturnType<typeof setTimeout> | undefined;
+  let saveTimer: ReturnType<typeof setTimeout> | undefined;
+  let statusTimer: ReturnType<typeof setTimeout> | undefined;
+  let lastSyncedInitialText = props.initialText;
+  let lastSyncedInitialDirection = props.initialDirection;
+
+  const isIdToEn = (): boolean => direction() === "id-en";
+  const srcLangLabel = (): string => (isIdToEn() ? "Indonesian" : "English");
+  const tgtLangLabel = (): string => (isIdToEn() ? "English" : "Indonesian");
+
+  const announce = (message: string): void => {
+    if (statusTimer !== undefined) {
+      clearTimeout(statusTimer);
+    }
+    setLiveStatus(message);
+    statusTimer = setTimeout(() => {
+      setLiveStatus("");
+    }, 1800);
+  };
+
+  const syncTextareaHeight = (): void => {
+    if (!textareaRef) {
+      return;
+    }
+    const supportsFieldSizing =
+      typeof CSS !== "undefined" &&
+      typeof CSS.supports === "function" &&
+      CSS.supports("field-sizing", "content");
+    if (!supportsFieldSizing) {
+      textareaRef.style.height = "auto";
+      textareaRef.style.height = `${Math.max(98, textareaRef.scrollHeight)}px`;
+    }
+  };
+
+  const clearDebounce = (): void => {
+    if (debounceTimer !== undefined) {
+      clearTimeout(debounceTimer);
+      debounceTimer = undefined;
+    }
+  };
+
+  const executeTranslation = async (
+    rawText: string,
+    overrides?: {
+      direction?: Direction;
+      techSafe?: boolean;
+      tone?: ReplyTone;
+    },
+  ): Promise<void> => {
+    const trimmed = rawText.trim();
+    if (trimmed.length === 0) {
+      currentReqId += 1;
+      setIsLoading(false);
+      setActiveReqId(null);
+      setTranslatedText("");
+      setLastPhonetic(undefined);
+      setLastPos(undefined);
+      setErrorMessage(null);
+      return;
+    }
+
+    currentReqId += 1;
+    const reqId = currentReqId;
+    const reqDirection = overrides?.direction ?? direction();
+    const reqTechSafe = overrides?.techSafe ?? techSafe();
+    const reqTone = overrides?.tone ?? tone();
+
+    setActiveReqId(reqId);
+    setIsLoading(true);
+    setErrorMessage(null);
+
+    try {
+      const response = await translateText({
+        reqId,
+        text: trimmed,
+        direction: reqDirection,
+        techSafe: reqTechSafe,
+        tone: reqTone,
+      });
+
+      if (reqId !== currentReqId || response.reqId !== currentReqId) {
+        return;
+      }
+
+      setIsLoading(false);
+      setActiveReqId(null);
+      setTranslatedText(response.translatedText);
+      setLastPhonetic(response.phonetic);
+      setLastPos(response.partOfSpeech);
+
+      if (
+        response.detectedDirection !== undefined &&
+        !directionLockedByUser() &&
+        response.detectedDirection !== direction()
+      ) {
+        setDirection(response.detectedDirection);
+      }
+    } catch (err: unknown) {
+      if (reqId !== currentReqId) {
+        return;
+      }
+      setIsLoading(false);
+      setActiveReqId(null);
+      const normalized = normalizeGlossaError(err);
+      if (normalized.code === "CANCELLED") {
+        return;
+      }
+      if (normalized.code === "ELEVATED_WINDOW_RESTRICTED") {
+        props.onElevatedRestricted?.();
+      }
+      setErrorMessage(normalized.message);
+    }
+  };
+
+  const handleCancelTranslation = (): void => {
+    clearDebounce();
+    const reqToCancel = activeReqId();
+    currentReqId += 1;
+    setIsLoading(false);
+    setActiveReqId(null);
+    if (reqToCancel !== null) {
+      void cancelTranslation(reqToCancel).catch((err: unknown) => {
+        console.warn("Cancel translation IPC returned an error:", err);
+      });
+    }
+    announce("Translation cancelled");
+  };
+
+  const handleSourceInput = (nextValue: string): void => {
+    setSourceText(nextValue);
+    syncTextareaHeight();
+    clearDebounce();
+
+    const trimmed = nextValue.trim();
+    if (trimmed.length === 0) {
+      const pendingId = activeReqId();
+      currentReqId += 1;
+      setIsLoading(false);
+      setActiveReqId(null);
+      setTranslatedText("");
+      setLastPhonetic(undefined);
+      setLastPos(undefined);
+      setErrorMessage(null);
+      if (pendingId !== null) {
+        void cancelTranslation(pendingId).catch((err: unknown) => {
+          console.warn("Cancel translation on clear returned an error:", err);
+        });
+      }
+      return;
+    }
+
+    let nextDir = direction();
+    if (!directionLockedByUser()) {
+      const detected = detectDirectionFromText(nextValue);
+      if (detected !== null && detected !== nextDir) {
+        nextDir = detected;
+        setDirection(detected);
+      }
+    }
+
+    debounceTimer = setTimeout(() => {
+      debounceTimer = undefined;
+      void executeTranslation(nextValue, { direction: nextDir });
+    }, DEBOUNCE_MS);
+  };
+
+  const handleSwapDirection = (): void => {
+    if (swapPhase() === "out") {
+      return;
+    }
+    clearDebounce();
+    const nextDir: Direction = direction() === "en-id" ? "id-en" : "en-id";
+    setDirectionLockedByUser(true);
+    setSwapAngle((angle) => angle + 180);
+
+    const commitSwap = (): void => {
+      setDirection(nextDir);
+      props.onConfigChange?.({ defaultDirection: nextDir });
+      announce(nextDir === "id-en" ? "Indonesian to English" : "English to Indonesian");
+      if (sourceText().trim().length > 0) {
+        void executeTranslation(sourceText(), { direction: nextDir });
+      }
+    };
+
+    if (prefersReducedMotion()) {
+      commitSwap();
+      return;
+    }
+
+    setSwapPhase("out");
+    swapTimer = setTimeout(() => {
+      swapTimer = undefined;
+      commitSwap();
+      setSwapPhase("in");
+      if (typeof requestAnimationFrame === "function") {
+        requestAnimationFrame(() => {
+          setSwapPhase("idle");
+        });
+      } else {
+        setSwapPhase("idle");
+      }
+    }, SWAP_CROSSFADE_MS);
+  };
+
+  const handleTechSafeChange = (next: boolean): void => {
+    setTechSafe(next);
+    props.onConfigChange?.({ techSafe: next });
+    clearDebounce();
+    if (sourceText().trim().length > 0) {
+      void executeTranslation(sourceText(), { techSafe: next });
+    }
+  };
+
+  const handleToneChange = (next: ReplyTone): void => {
+    if (tone() === next) {
+      return;
+    }
+    setTone(next);
+    props.onConfigChange?.({ defaultTone: next });
+    clearDebounce();
+    if (sourceText().trim().length > 0) {
+      void executeTranslation(sourceText(), { tone: next });
+    }
+  };
+
+  const handleCopyTranslation = async (): Promise<void> => {
+    const textToCopy = translatedText().trim();
+    if (textToCopy.length === 0) {
+      return;
+    }
+    try {
+      await copyCleanText(textToCopy);
+      setCopiedFeedback(true);
+      announce("Copied to clipboard");
+      if (copyTimer !== undefined) {
+        clearTimeout(copyTimer);
+      }
+      copyTimer = setTimeout(() => {
+        copyTimer = undefined;
+        setCopiedFeedback(false);
+      }, FEEDBACK_FLASH_MS);
+    } catch (err: unknown) {
+      const normalized = normalizeGlossaError(err);
+      announce(normalized.message);
+    }
+  };
+
+  const handleSaveWord = async (): Promise<void> => {
+    let rawTerm = sourceText().trim();
+    if (
+      textareaRef !== undefined &&
+      textareaRef.selectionStart !== textareaRef.selectionEnd
+    ) {
+      const selected = textareaRef.value
+        .slice(textareaRef.selectionStart, textareaRef.selectionEnd)
+        .trim();
+      if (selected.length > 0) {
+        rawTerm = selected;
+      }
+    }
+
+    const term = truncateCodepoints(rawTerm, MAX_SAVE_TERM_CHARS);
+    const meaning = translatedText().trim();
+    if (term.length === 0 || meaning.length === 0) {
+      announce("Enter text to translate before saving");
+      return;
+    }
+
+    try {
+      await saveWord(term, meaning, lastPhonetic(), lastPos());
+      setLocalSavedDelta((count) => count + 1);
+      setSavedFeedback(true);
+      announce(`Saved "${term}" to Wordbook`);
+      if (saveTimer !== undefined) {
+        clearTimeout(saveTimer);
+      }
+      saveTimer = setTimeout(() => {
+        saveTimer = undefined;
+        setSavedFeedback(false);
+      }, FEEDBACK_FLASH_MS);
+    } catch (err: unknown) {
+      const normalized = normalizeGlossaError(err);
+      announce(normalized.message);
+    }
+  };
+
+  const handleSpeakTarget = (): void => {
+    const text = translatedText().trim();
+    if (text.length === 0) {
+      return;
+    }
+    if (typeof window !== "undefined" && "speechSynthesis" in window) {
+      window.speechSynthesis.cancel();
+      const utterance = new SpeechSynthesisUtterance(text);
+      utterance.lang = isIdToEn() ? "en-US" : "id-ID";
+      window.speechSynthesis.speak(utterance);
+      announce("Playing audio");
+    }
+  };
+
+  const handleMinimizeToDock = (): void => {
+    if (props.onMinimizeToDock) {
+      props.onMinimizeToDock();
+      return;
+    }
+    void minimizeToEdgeDock().catch((err: unknown) => {
+      console.warn("Failed to minimize to Edge Dock:", err);
+    });
+  };
+
+  const wordbookSubtitle = (): string => {
+    if (props.savedWordCount !== undefined) {
+      const total = props.savedWordCount + localSavedDelta();
+      return `${total} saved ${total === 1 ? "word" : "words"}`;
+    }
+    return "Browse saved vocabulary";
+  };
+
+  const fadeStyle = (axis: "left" | "right" | "header"): JSX.CSSProperties => {
+    const phase = swapPhase();
+    if (phase === "idle") {
+      return { opacity: 1, transform: "translate3d(0, 0, 0)" };
+    }
+    if (axis === "header") {
+      return phase === "out"
+        ? { opacity: 0, transform: "translate3d(0, -2px, 0)" }
+        : { opacity: 0, transform: "translate3d(0, 2px, 0)" };
+    }
+    if (axis === "left") {
+      return phase === "out"
+        ? { opacity: 0, transform: "translate3d(6px, 0, 0)" }
+        : { opacity: 0, transform: "translate3d(-5px, 0, 0)" };
+    }
+    return phase === "out"
+      ? { opacity: 0, transform: "translate3d(-6px, 0, 0)" }
+      : { opacity: 0, transform: "translate3d(5px, 0, 0)" };
+  };
+
+  createEffect(() => {
+    const nextInitialDir = props.initialDirection;
+    if (nextInitialDir !== undefined && nextInitialDir !== lastSyncedInitialDirection) {
+      lastSyncedInitialDirection = nextInitialDir;
+      setDirection(nextInitialDir);
+    }
+  });
+
+  createEffect(() => {
+    const nextInitial = props.initialText;
+    if (nextInitial !== undefined && nextInitial !== lastSyncedInitialText) {
+      lastSyncedInitialText = nextInitial;
+      setDirectionLockedByUser(false);
+      setSourceText(nextInitial);
+      syncTextareaHeight();
+      clearDebounce();
+      if (nextInitial.trim().length > 0) {
+        let dir = props.initialDirection ?? direction();
+        if (props.initialDirection === undefined) {
+          const detected = detectDirectionFromText(nextInitial);
+          if (detected !== null) {
+            dir = detected;
+            setDirection(detected);
+          }
+        }
+        void executeTranslation(nextInitial, { direction: dir });
+      } else {
+        setTranslatedText("");
+        setErrorMessage(null);
+      }
+    }
+  });
+
+  onMount(() => {
+    syncTextareaHeight();
+    const initial = sourceText().trim();
+    if (initial.length > 0) {
+      void executeTranslation(initial);
+    }
+
+    const handleGlobalKeyDown = (event: KeyboardEvent): void => {
+      const lowerKey = event.key.toLowerCase();
+
+      if ((event.ctrlKey || event.metaKey) && lowerKey === "s") {
+        event.preventDefault();
+        void handleSaveWord();
+        return;
+      }
+
+      if (event.altKey && !event.ctrlKey && !event.metaKey && lowerKey === "s") {
+        event.preventDefault();
+        handleSwapDirection();
+        return;
+      }
+
+      if (event.altKey && !event.ctrlKey && !event.metaKey && lowerKey === "w") {
+        event.preventDefault();
+        props.onOpenWordbook?.();
+        return;
+      }
+
+      if (event.key === "Escape" && isLoading()) {
+        event.preventDefault();
+        handleCancelTranslation();
+        return;
+      }
+
+      if (
+        event.key === "Enter" &&
+        !event.shiftKey &&
+        !event.ctrlKey &&
+        !event.metaKey &&
+        !event.altKey
+      ) {
+        if (isInteractiveElementFocused(event.target)) {
+          return;
+        }
+        if (translatedText().trim().length > 0) {
+          event.preventDefault();
+          void handleCopyTranslation();
+        }
+      }
+    };
+
+    window.addEventListener("keydown", handleGlobalKeyDown);
+    onCleanup(() => {
+      window.removeEventListener("keydown", handleGlobalKeyDown);
+      clearDebounce();
+      if (swapTimer !== undefined) {
+        clearTimeout(swapTimer);
+      }
+      if (copyTimer !== undefined) {
+        clearTimeout(copyTimer);
+      }
+      if (saveTimer !== undefined) {
+        clearTimeout(saveTimer);
+      }
+      if (statusTimer !== undefined) {
+        clearTimeout(statusTimer);
+      }
+    });
+  });
+
+  return (
+    <div class="raycast-window max-w-[720px] text-left">
+      <HeaderBar
+        direction={direction()}
+        title={isLoading() ? "Translating..." : undefined}
+        titleStyle={fadeStyle("header")}
+        tone={tone()}
+        onToneChange={handleToneChange}
+        showToneDrawer={true}
+        techSafe={techSafe()}
+        onTechSafeChange={handleTechSafeChange}
+        pinned={pinned()}
+        onPinnedChange={setPinned}
+        onBrandClick={props.onMinimizeToDock ? handleMinimizeToDock : undefined}
+      />
+
+      <span class="sr-only" role="status" aria-live="polite" data-testid="translate-live-status">
+        {liveStatus()}
+      </span>
+
+      <div class="p-4">
+        <div class="raycast-split-pane">
+          <div class="grid grid-cols-1 sm:grid-cols-2 relative">
+            <span
+              aria-hidden="true"
+              class="hidden sm:block absolute left-1/2 top-3.5 bottom-[59%] w-[1px] -translate-x-1/2"
+              style={{ "background-color": "var(--divider)" }}
+            />
+            <span
+              aria-hidden="true"
+              class="hidden sm:block absolute left-1/2 top-[59%] bottom-3.5 w-[1px] -translate-x-1/2"
+              style={{ "background-color": "var(--divider)" }}
+            />
+
+            <button
+              type="button"
+              data-testid="center-swap-btn"
+              aria-label="Swap languages"
+              title="Swap languages (Alt+S)"
+              class="hit-44 hit-center absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 z-10"
+              onClick={handleSwapDirection}
+            >
+              <span
+                data-testid="center-swap-disc"
+                class="rc-swap-btn"
+                style={{ transform: `rotate(${swapAngle()}deg)` }}
+              >
+                <svg
+                  aria-hidden="true"
+                  width="13"
+                  height="13"
+                  viewBox="0 0 16 16"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.55"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                >
+                  <path d="M3.5 6h9M9.5 3.5L12.5 6l-3 2.5" />
+                  <path d="M12.5 10.5h-9M6.5 8L3.5 10.5 6.5 13" />
+                </svg>
+              </span>
+            </button>
+
+            <div
+              class="px-5 pt-[18px] pb-[20px] sm:pr-7 flex flex-col justify-between min-h-[164px] border-b sm:border-b-0"
+              style={{ "border-color": "var(--divider)" }}
+            >
+              <label for="glossa-source-input" class="sr-only">
+                Source text
+              </label>
+              <ScrollMaskArea class="max-h-[196px]">
+                <textarea
+                  ref={(el) => {
+                    textareaRef = el;
+                  }}
+                  id="glossa-source-input"
+                  data-testid="source-textarea"
+                  rows={4}
+                  value={sourceText()}
+                  placeholder="Select text anywhere or type here..."
+                  class="rc-source-textarea rc-swap-fade w-full bg-transparent border-0 p-0 text-left text-[15px] leading-[1.62] font-normal tracking-[-0.008em] focus:outline-none"
+                  style={{
+                    color: "var(--text-source)",
+                    ...fadeStyle("left"),
+                  }}
+                  onInput={(event) => handleSourceInput(event.currentTarget.value)}
+                />
+              </ScrollMaskArea>
+
+              <div class="mt-3.5 flex justify-center">
+                <button
+                  type="button"
+                  data-testid="src-lang-pill-btn"
+                  title="Swap languages"
+                  class="hit-44 hit-center hit-compact-y"
+                  onClick={handleSwapDirection}
+                >
+                  <span class="rc-swap-fade raycast-lang-pill" style={fadeStyle("left")}>
+                    {srcLangLabel()}
+                  </span>
+                </button>
+              </div>
+            </div>
+
+            <div class="px-5 pt-[18px] pb-[20px] sm:pl-7 flex flex-col justify-between min-h-[164px] relative">
+              <Show when={!isLoading() && translatedText().trim().length > 0}>
+                <button
+                  type="button"
+                  data-testid="speak-target-btn"
+                  aria-label="Listen to translation"
+                  title="Listen"
+                  class="hit-44 hit-center absolute top-1.5 right-1.5 z-10"
+                  onClick={handleSpeakTarget}
+                >
+                  <span
+                    class="inline-flex items-center justify-center w-7 h-7 rounded-full"
+                    style={{ color: "var(--text-muted)" }}
+                  >
+                    <svg
+                      aria-hidden="true"
+                      width="15"
+                      height="15"
+                      viewBox="0 0 16 16"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-width="1.5"
+                    >
+                      <path d="M2.5 6v4h2.8L9 13V3L5.3 6H2.5z" stroke-linejoin="round" />
+                      <path d="M11.5 5.5a3.5 3.5 0 010 5M13.2 3.8a6 6 0 010 8.4" stroke-linecap="round" />
+                    </svg>
+                  </span>
+                </button>
+              </Show>
+
+              <ScrollMaskArea
+                role="region"
+                tabIndex={0}
+                ariaLabel="Translation output"
+                class="max-h-[196px] pr-6"
+              >
+                <Show
+                  when={isLoading()}
+                  fallback={
+                    <Show
+                      when={errorMessage()}
+                      fallback={
+                        <p
+                          data-testid="translate-target-text"
+                          class="rc-swap-fade whitespace-pre-wrap text-left text-[15px] leading-[1.62] font-normal tracking-[-0.008em]"
+                          style={{
+                            color: translatedText()
+                              ? "var(--text-primary)"
+                              : "var(--text-muted)",
+                            ...fadeStyle("right"),
+                          }}
+                        >
+                          {translatedText() || "Type on the left to translate."}
+                        </p>
+                      }
+                    >
+                      {(message) => (
+                        <div
+                          role="alert"
+                          data-testid="translate-inline-error"
+                          class="text-[13.5px] leading-[1.62] text-left"
+                          style={{ color: "var(--error-text)" }}
+                        >
+                          {message()}
+                        </div>
+                      )}
+                    </Show>
+                  }
+                >
+                  <div
+                    role="status"
+                    aria-live="polite"
+                    data-testid="translate-loading-shimmer"
+                    class="space-y-3 pt-0.5"
+                  >
+                    <div
+                      class="rc-pulse-label text-xs font-medium"
+                      style={{ color: "var(--text-muted)" }}
+                    >
+                      Translating text...
+                    </div>
+                    <div class="rc-skeleton-bar w-full" />
+                    <div class="rc-skeleton-bar rc-skeleton-delay-1 w-11/12" />
+                    <div class="rc-skeleton-bar rc-skeleton-delay-2 w-3/5" />
+                  </div>
+                </Show>
+              </ScrollMaskArea>
+
+              <div class="mt-3.5 flex justify-center">
+                <button
+                  type="button"
+                  data-testid="tgt-lang-pill-btn"
+                  title="Swap languages"
+                  class="hit-44 hit-center hit-compact-y"
+                  onClick={handleSwapDirection}
+                >
+                  <span class="rc-swap-fade raycast-lang-pill" style={fadeStyle("right")}>
+                    {tgtLangLabel()}
+                  </span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <Show when={!compactMode()}>
+        <div data-testid="quick-actions-section" class="px-4 pb-3.5">
+          <div class="px-2 pb-1.5 text-[11.5px] font-medium" style={{ color: "var(--text-muted)" }}>
+            Quick Actions
+          </div>
+          <div class="space-y-0.5">
+            <button
+              type="button"
+              data-testid="row-save-word"
+              data-selected="true"
+              class="rc-command-row rc-anim"
+              onClick={() => {
+                void handleSaveWord();
+              }}
+            >
+              <span class="flex items-center gap-3 min-w-0">
+                <span
+                  aria-hidden="true"
+                  class="inline-flex items-center justify-center w-6 h-6 rounded-[6px] shrink-0"
+                  style={{
+                    "background-color": "var(--lang-pill-bg)",
+                    color: "var(--text-primary)",
+                  }}
+                >
+                  <svg
+                    width="13"
+                    height="13"
+                    viewBox="0 0 16 16"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="1.6"
+                  >
+                    <path
+                      d="M4 2.5h8a1 1 0 011 1v10l-5-3-5 3v-10a1 1 0 011-1z"
+                      stroke-linejoin="round"
+                    />
+                  </svg>
+                </span>
+                <span
+                  class="text-[13.5px] font-medium truncate"
+                  style={{ color: "var(--text-primary)" }}
+                >
+                  Save to Wordbook
+                </span>
+                <span
+                  class="text-[13px] truncate hidden sm:inline"
+                  style={{ color: "var(--text-muted)" }}
+                >
+                  Keep permanently in personal dictionary
+                </span>
+              </span>
+              <span class="inline-flex items-center gap-1 shrink-0">
+                <span class="raycast-keycap" aria-hidden="true">
+                  Ctrl
+                </span>
+                <span class="raycast-keycap" aria-hidden="true">
+                  S
+                </span>
+              </span>
+            </button>
+
+            <button
+              type="button"
+              data-testid="row-open-wordbook"
+              class="rc-command-row rc-anim"
+              onClick={() => props.onOpenWordbook?.()}
+            >
+              <span class="flex items-center gap-3 min-w-0">
+                <span
+                  aria-hidden="true"
+                  class="inline-flex items-center justify-center w-6 h-6 rounded-[6px] shrink-0"
+                  style={{
+                    "background-color": "var(--lang-pill-bg)",
+                    color: "var(--text-primary)",
+                  }}
+                >
+                  <svg
+                    width="13"
+                    height="13"
+                    viewBox="0 0 16 16"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="1.6"
+                  >
+                    <path d="M3 3.5h10M3 8h10M3 12.5h6" stroke-linecap="round" />
+                  </svg>
+                </span>
+                <span
+                  class="text-[13.5px] font-medium truncate"
+                  style={{ color: "var(--text-primary)" }}
+                >
+                  Open Wordbook
+                </span>
+                <span
+                  class="text-[13px] truncate hidden sm:inline"
+                  style={{ color: "var(--text-muted)" }}
+                >
+                  {wordbookSubtitle()}
+                </span>
+              </span>
+              <span class="inline-flex items-center gap-1 shrink-0">
+                <span class="raycast-keycap" aria-hidden="true">
+                  Alt
+                </span>
+                <span class="raycast-keycap" aria-hidden="true">
+                  W
+                </span>
+              </span>
+            </button>
+
+            <button
+              type="button"
+              data-testid="row-swap-lang"
+              class="rc-command-row rc-anim"
+              onClick={handleSwapDirection}
+            >
+              <span class="flex items-center gap-3 min-w-0">
+                <span
+                  aria-hidden="true"
+                  class="inline-flex items-center justify-center w-6 h-6 rounded-[6px] shrink-0"
+                  style={{
+                    "background-color": "var(--lang-pill-bg)",
+                    color: "var(--text-primary)",
+                  }}
+                >
+                  <svg
+                    width="13"
+                    height="13"
+                    viewBox="0 0 16 16"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="1.6"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                  >
+                    <path d="M3.5 6h9M9.5 3.5L12.5 6l-3 2.5M12.5 10.5h-9M6.5 8L3.5 10.5 6.5 13" />
+                  </svg>
+                </span>
+                <span
+                  class="text-[13.5px] font-medium truncate"
+                  style={{ color: "var(--text-primary)" }}
+                >
+                  Swap Languages
+                </span>
+                <span
+                  class="text-[13px] truncate hidden sm:inline"
+                  style={{ color: "var(--text-muted)" }}
+                >
+                  Click the left pane anytime to type
+                </span>
+              </span>
+              <span class="inline-flex items-center gap-1 shrink-0">
+                <span class="raycast-keycap" aria-hidden="true">
+                  Alt
+                </span>
+                <span class="raycast-keycap" aria-hidden="true">
+                  S
+                </span>
+              </span>
+            </button>
+          </div>
+        </div>
+      </Show>
+
+      <BottomCapsuleBar
+        compactMode={compactMode()}
+        onToggleCompactMode={() => setCompactMode((prev) => !prev)}
+        onOpenSettings={props.onOpenSettings}
+        onMinimizeToDock={props.onMinimizeToDock ? handleMinimizeToDock : undefined}
+        loading={isLoading()}
+        onCancel={handleCancelTranslation}
+        onCopy={() => {
+          void handleCopyTranslation();
+        }}
+        copyDisabled={translatedText().trim().length === 0}
+        copied={copiedFeedback()}
+        showSave={true}
+        onSave={() => {
+          void handleSaveWord();
+        }}
+        saveDisabled={sourceText().trim().length === 0 || translatedText().trim().length === 0}
+        saved={savedFeedback()}
+      />
+    </div>
+  );
+};
