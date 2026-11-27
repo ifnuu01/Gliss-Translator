@@ -886,6 +886,12 @@ impl EdgeDockWindowState {
             self.drag
                 .update_move(cursor, self.dpi, self.work_area, self.size_px)
         {
+            // SAFETY: Windows does not always re-send `WM_SETCURSOR` mid-drag while captured.
+            unsafe {
+                if let Ok(cur) = LoadCursorW(None, IDC_SIZEALL) {
+                    let _ = SetCursor(cur);
+                }
+            }
             let changed = self.origin != origin || self.shape != DockVisualShape::DraggingPuck;
             self.origin = origin;
             self.shape = DockVisualShape::DraggingPuck;
@@ -921,9 +927,13 @@ impl EdgeDockWindowState {
         // `WM_CAPTURECHANGED` synchronously and would otherwise clear `pressed`.
         let outcome = self.drag.end_release(now, self.work_area, self.size_px);
 
-        // SAFETY: Releases mouse capture if held by this thread after drag state is finalized.
+        // SAFETY: Releases mouse capture if held by this thread after drag state is finalized,
+        // and actively restores the resting hand cursor.
         unsafe {
             let _ = ReleaseCapture();
+            if let Ok(cur) = LoadCursorW(None, IDC_HAND) {
+                let _ = SetCursor(cur);
+            }
         }
 
         match outcome {

@@ -87,10 +87,10 @@ export const HeaderBar: Component<HeaderBarProps> = (props) => {
       data-testid="header-drag-region"
       data-tauri-drag-region=""
       onMouseDown={startWindowDragFromMouseDown}
-      class="flex items-center justify-between px-5 py-3 border-b shrink-0 select-none"
+      class="rc-drag-region rc-header-pad flex items-center justify-between gap-2 px-5 py-3 border-b shrink-0 select-none"
       style={{ "border-color": "var(--divider)" }}
     >
-      <div class="flex items-center gap-2.5 min-w-0">
+      <div class="flex items-center gap-2 min-w-0 flex-1">
         <Show
           when={props.onBrandClick}
           fallback={
@@ -130,7 +130,7 @@ export const HeaderBar: Component<HeaderBarProps> = (props) => {
         </span>
       </div>
 
-      <div class="flex items-center gap-2 shrink-0">
+      <div class="flex items-center gap-1.5 min-w-0 shrink-0">
         <Show when={shouldRenderToneDrawer()}>
           <div
             data-testid="tone-drawer"
@@ -160,7 +160,7 @@ export const HeaderBar: Component<HeaderBarProps> = (props) => {
         >
           <span class="rc-header-capsule">
             <span
-              class="rc-anim text-[12px] font-medium leading-none"
+              class="rc-anim text-[12px] font-medium leading-none whitespace-nowrap"
               style={{
                 color: props.techSafe ? "var(--text-primary)" : "var(--text-muted)",
               }}

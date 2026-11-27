@@ -871,16 +871,16 @@ export const TranslateView: Component<TranslateViewProps> = (props) => {
       </span>
 
       <div class="p-4 flex-1 min-h-0 flex flex-col">
-        <div class="raycast-split-pane flex-1 min-h-0 flex flex-col overflow-hidden">
-          <div class="grid grid-cols-1 sm:grid-cols-2 relative flex-1 min-h-0">
+        <div class="raycast-split-pane flex-1 min-h-[168px] flex flex-col overflow-hidden">
+          <div class="grid grid-cols-2 relative flex-1 min-h-0">
             <span
               aria-hidden="true"
-              class="hidden sm:block absolute left-1/2 top-3.5 bottom-[59%] w-[1px] -translate-x-1/2"
+              class="block absolute left-1/2 top-3.5 bottom-[59%] w-[1px] -translate-x-1/2"
               style={{ "background-color": "var(--divider)" }}
             />
             <span
               aria-hidden="true"
-              class="hidden sm:block absolute left-1/2 top-[59%] bottom-3.5 w-[1px] -translate-x-1/2"
+              class="block absolute left-1/2 top-[59%] bottom-3.5 w-[1px] -translate-x-1/2"
               style={{ "background-color": "var(--divider)" }}
             />
 
@@ -914,10 +914,7 @@ export const TranslateView: Component<TranslateViewProps> = (props) => {
               </span>
             </button>
 
-            <div
-              class="px-5 pt-[18px] pb-[16px] sm:pr-7 flex flex-col justify-between min-h-0 h-full overflow-hidden border-b sm:border-b-0"
-              style={{ "border-color": "var(--divider)" }}
-            >
+            <div class="rc-pane-pad rc-pane-left px-5 pt-[18px] pb-[16px] pr-7 min-w-0 min-h-0 flex flex-col justify-between h-full overflow-hidden">
               <label for="glossa-source-input" class="sr-only">
                 Source text
               </label>
@@ -956,7 +953,7 @@ export const TranslateView: Component<TranslateViewProps> = (props) => {
               </div>
             </div>
 
-            <div class="px-5 pt-[18px] pb-[16px] sm:pl-7 flex flex-col justify-between min-h-0 h-full overflow-hidden relative">
+            <div class="rc-pane-pad rc-pane-right px-5 pt-[18px] pb-[16px] pl-7 min-w-0 min-h-0 flex flex-col justify-between h-full overflow-hidden relative">
               <Show when={!isLoading() && translatedText().trim().length > 0}>
                 <button
                   type="button"
@@ -1063,7 +1060,7 @@ export const TranslateView: Component<TranslateViewProps> = (props) => {
       </div>
 
       <Show when={!compactMode()}>
-        <div data-testid="quick-actions-section" class="px-4 pb-3.5 shrink-0">
+        <div data-testid="quick-actions-section" class="rc-quick-actions-wrap px-4 pb-3.5 shrink-0">
           <div class="px-2 pb-1.5 text-[11.5px] font-medium" style={{ color: "var(--text-muted)" }}>
             Quick Actions
           </div>
@@ -1107,7 +1104,7 @@ export const TranslateView: Component<TranslateViewProps> = (props) => {
                   Save to Wordbook
                 </span>
                 <span
-                  class="text-[13px] truncate hidden sm:inline"
+                  class="rc-row-subtitle text-[13px] truncate"
                   style={{ color: "var(--text-muted)" }}
                 >
                   Keep permanently in personal dictionary
@@ -1156,7 +1153,7 @@ export const TranslateView: Component<TranslateViewProps> = (props) => {
                   Open Wordbook
                 </span>
                 <span
-                  class="text-[13px] truncate hidden sm:inline"
+                  class="rc-row-subtitle text-[13px] truncate"
                   style={{ color: "var(--text-muted)" }}
                 >
                   {wordbookSubtitle()}
@@ -1207,7 +1204,7 @@ export const TranslateView: Component<TranslateViewProps> = (props) => {
                   Swap Languages
                 </span>
                 <span
-                  class="text-[13px] truncate hidden sm:inline"
+                  class="rc-row-subtitle text-[13px] truncate"
                   style={{ color: "var(--text-muted)" }}
                 >
                   Click the left pane anytime to type

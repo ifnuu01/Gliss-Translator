@@ -168,7 +168,7 @@ export const StatusNoticeView: Component<StatusNoticeViewProps> = (props) => {
               <path d="M8 2.2L14.2 13H1.8L8 2.2Z" />
               <path d="M8 6.3v3.2M8 11.4h.01" />
             </svg>
-            <div>
+            <div class="min-w-0">
               <div class="text-[13.5px] font-semibold">
                 Selection capture is restricted on Administrator windows
               </div>

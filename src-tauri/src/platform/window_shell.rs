@@ -8,10 +8,10 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use windows::core::{GUID, HRESULT};
 use windows::Win32::Foundation::{BOOL, E_NOINTERFACE, HWND, POINT, RECT, S_OK};
 use windows::Win32::Graphics::Dwm::{
-    DwmSetWindowAttribute, DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE,
-    DWMWA_WINDOW_CORNER_PREFERENCE, DWM_SYSTEMBACKDROP_TYPE, DWM_WINDOW_CORNER_PREFERENCE,
-    DWMSBT_MAINWINDOW, DWMSBT_NONE, DWMSBT_TRANSIENTWINDOW, DWMWCP_DEFAULT, DWMWCP_DONOTROUND,
-    DWMWCP_ROUND, DWMWCP_ROUNDSMALL,
+    DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_SYSTEMBACKDROP_TYPE,
+    DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DWM_SYSTEMBACKDROP_TYPE,
+    DWM_WINDOW_CORNER_PREFERENCE, DWMSBT_MAINWINDOW, DWMSBT_NONE, DWMSBT_TRANSIENTWINDOW,
+    DWMWCP_DEFAULT, DWMWCP_DONOTROUND, DWMWCP_ROUND, DWMWCP_ROUNDSMALL,
 };
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTONEAREST,
@@ -31,6 +31,8 @@ pub const SELECTION_GAP_DIP: i32 = 10;
 pub const BLUR_HIDE_COOLDOWN_MS: u64 = 150;
 /// Duration the main Pop-up must remain hidden before calling `ICoreWebView2_3::TrySuspend`.
 pub const IDLE_SUSPEND_DELAY_MS: u64 = 180_000;
+/// Win32 `DWMWA_COLOR_NONE` sentinel value (`0xFFFFFFFE`) that suppresses the Windows 11 DWM border.
+pub const DWM_BORDER_COLOR_NONE: u32 = 0xFFFF_FFFE;
 
 /// Physical pixel point in virtual screen coordinates.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -231,6 +233,7 @@ pub struct DwmShellStyle {
     pub corners: DwmCornerStyle,
     pub backdrop: DwmBackdropStyle,
     pub dark_mode: bool,
+    pub border_color_none: bool,
 }
 
 impl Default for DwmShellStyle {
@@ -239,14 +242,16 @@ impl Default for DwmShellStyle {
             corners: DwmCornerStyle::DoNotRound,
             backdrop: DwmBackdropStyle::None,
             dark_mode: true,
+            border_color_none: true,
         }
     }
 }
 
-/// Applies Windows 11 rounded corners, immersive dark mode, and optional system backdrop via DWM.
+/// Applies Windows 11 rounded corners, border suppression, immersive dark mode, and optional
+/// system backdrop via DWM.
 ///
-/// Backdrop attribute errors on older Windows builds are ignored gracefully so rounded corners and
-/// dark mode still apply cleanly.
+/// Attribute errors on older Windows builds are ignored gracefully so supported DWM attributes
+/// still apply cleanly.
 pub fn apply_dwm_window_shell(hwnd: HWND, style: DwmShellStyle) -> Result<(), GlossaError> {
     if hwnd.0.is_null() {
         return Err(GlossaError::new(
@@ -271,6 +276,20 @@ pub fn apply_dwm_window_shell(hwnd: HWND, style: DwmShellStyle) -> Result<(), Gl
             format!("DwmSetWindowAttribute(corner preference) failed: {err}"),
         )
     })?;
+
+    if style.border_color_none {
+        let border_none: u32 = DWM_BORDER_COLOR_NONE;
+        // SAFETY: Valid pointer and byte size matching `COLORREF` (`u32`) for `DWMWA_BORDER_COLOR`.
+        // Suppresses the Windows 11 1px DWM border around transparent frameless windows.
+        let _ = unsafe {
+            DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_BORDER_COLOR,
+                (&border_none as *const u32).cast::<c_void>(),
+                size_of::<u32>() as u32,
+            )
+        };
+    }
 
     let dark_flag = BOOL::from(style.dark_mode);
     // SAFETY: Valid pointer and byte size matching `BOOL` for `DWMWA_USE_IMMERSIVE_DARK_MODE`.
@@ -298,11 +317,14 @@ pub fn apply_dwm_window_shell(hwnd: HWND, style: DwmShellStyle) -> Result<(), Gl
     Ok(())
 }
 
-/// Applies Windows 11 DWM shell styling to a Tauri `WebviewWindow`.
+/// Applies Windows 11 DWM shell styling and transparent WebView2 surface color to a Tauri
+/// `WebviewWindow`.
 pub fn apply_dwm_to_webview_window(
     window: &tauri::WebviewWindow,
     style: DwmShellStyle,
 ) -> Result<(), GlossaError> {
+    // Ensure the underlying WebView2 surface stays RGBA(0, 0, 0, 0) behind the rounded CSS shell.
+    let _ = window.set_background_color(Some(tauri::window::Color(0, 0, 0, 0)));
     let raw_hwnd = window.hwnd().map_err(|err| {
         GlossaError::new(
             ErrorCode::Platform,
@@ -1118,11 +1140,14 @@ mod tests {
     }
 
     #[test]
-    fn dwm_shell_default_disables_outer_backdrop_and_rounding() {
+    fn dwm_shell_default_disables_outer_backdrop_rounding_and_border() {
         let style = DwmShellStyle::default();
         assert_eq!(style.corners, DwmCornerStyle::DoNotRound);
         assert_eq!(style.backdrop, DwmBackdropStyle::None);
         assert!(style.dark_mode);
+        assert!(style.border_color_none);
+        assert_eq!(DWMWA_BORDER_COLOR.0, 34);
+        assert_eq!(DWM_BORDER_COLOR_NONE, 0xFFFF_FFFE);
     }
 
     #[test]

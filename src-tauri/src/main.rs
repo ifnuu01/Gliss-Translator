@@ -7,7 +7,7 @@ mod platform;
 mod translator;
 mod wordbook;
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
@@ -31,7 +31,7 @@ use crate::config::{Direction, EdgeDockConfig, ReplyTone, ThemeMode};
 use crate::ipc::{AppState, ErrorCode, PlatformBridge, TranslateRequest};
 use crate::platform::edge_dock::{EdgeDock, EdgeDockEvent};
 use crate::platform::extractor::extract_selected_text;
-use crate::platform::mini_capsule::{CapsuleAction, DismissReason, MiniCapsuleHandle, ScreenRect};
+use crate::platform::mini_capsule::{CapsuleAction, DismissReason, MiniCapsuleHandle};
 use crate::platform::selection_hook::{SelectionHookEvent, SelectionHookHandle};
 use crate::platform::window_shell::{
     apply_dwm_to_webview_window, compute_popup_anchor, monitor_metrics_for_point, resume_webview,
@@ -55,6 +55,8 @@ const EVENT_OPEN_SETTINGS: &str = "glossa://open-settings";
 const EVENT_ELEVATED_RESTRICTED: &str = "glossa://elevated-restricted";
 const EVENT_WORD_SAVED: &str = "glossa://word-saved";
 const EVENT_STATUS_WARNING: &str = "glossa://status-warning";
+const EVENT_WINDOW_ANIMATE_IN: &str = "glossa://window-animate-in";
+const EVENT_WINDOW_ANIMATE_OUT: &str = "glossa://window-animate-out";
 
 const HOTKEY_TRANSLATE_SELECTION: i32 = 1;
 const HOTKEY_OPEN_WORDBOOK: i32 = 2;
@@ -65,6 +67,19 @@ const VK_W: u32 = 0x57;
 
 const WM_PLATFORM_COMMAND: u32 = WM_USER + 101;
 const IDLE_SUSPEND_POLL_SECS: u64 = 15;
+const HIDE_ANIMATION_DELAY_MS: u64 = 130;
+
+/// Advances the monotonic window-hide sequence counter and returns the new token.
+///
+/// Any show or newer hide bumps this counter, cancelling previously scheduled delayed hides.
+fn bump_hide_seq(hide_seq: &AtomicU64) -> u64 {
+    hide_seq.fetch_add(1, Ordering::AcqRel).wrapping_add(1)
+}
+
+/// Returns `true` only when `expected_seq` is still the active hide sequence token.
+fn should_commit_delayed_hide(hide_seq: &AtomicU64, expected_seq: u64) -> bool {
+    hide_seq.load(Ordering::Acquire) == expected_seq
+}
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -120,6 +135,7 @@ struct ShellRuntime {
     threads: Mutex<Vec<JoinHandle<()>>>,
     selection_hook: Mutex<Option<SelectionHookHandle>>,
     mini_capsule: Mutex<Option<MiniCapsuleHandle>>,
+    hide_seq: Arc<AtomicU64>,
     shutdown_flag: AtomicBool,
     shutdown_pair: (Mutex<bool>, Condvar),
 }
@@ -136,6 +152,7 @@ impl ShellRuntime {
             threads: Mutex::new(Vec::new()),
             selection_hook: Mutex::new(None),
             mini_capsule: Mutex::new(None),
+            hide_seq: Arc::new(AtomicU64::new(0)),
             shutdown_flag: AtomicBool::new(false),
             shutdown_pair: (Mutex::new(false), Condvar::new()),
         })
@@ -185,6 +202,10 @@ impl ShellRuntime {
     }
 
     fn position_and_show_main(&self, trigger: AnchorTrigger, needs_resume: bool) {
+        // Cancel any in-flight delayed hide before presenting the window.
+        let _ = bump_hide_seq(&self.hide_seq);
+        let _ = self.app.emit(EVENT_WINDOW_ANIMATE_IN, ());
+
         let (pinned, pinned_origin) = {
             let guard = self
                 .coordinator
@@ -211,7 +232,7 @@ impl ShellRuntime {
             let popup_size = window
                 .outer_size()
                 .map(|sz| SizePx::new(sz.width as i32, sz.height as i32))
-                .unwrap_or(SizePx::new(680, 476));
+                .unwrap_or(SizePx::new(680, 488));
 
             if let Ok(metrics) = monitor_metrics_for_point(probe_point) {
                 let origin = compute_popup_anchor(PopupAnchorRequest {
@@ -234,6 +255,30 @@ impl ShellRuntime {
         });
     }
 
+    fn begin_smooth_hide(&self) {
+        let seq = bump_hide_seq(&self.hide_seq);
+        let _ = self.app.emit(EVENT_WINDOW_ANIMATE_OUT, ());
+
+        let app = self.app.clone();
+        let hide_seq = Arc::clone(&self.hide_seq);
+        let _ = thread::Builder::new()
+            .name("glossa-smooth-hide".to_owned())
+            .spawn(move || {
+                thread::sleep(Duration::from_millis(HIDE_ANIMATION_DELAY_MS));
+                if !should_commit_delayed_hide(&hide_seq, seq) {
+                    return;
+                }
+                let app_for_main = app.clone();
+                let _ = app.run_on_main_thread(move || {
+                    if should_commit_delayed_hide(&hide_seq, seq) {
+                        if let Some(window) = app_for_main.get_webview_window(MAIN_WINDOW_LABEL) {
+                            let _ = window.hide();
+                        }
+                    }
+                });
+            });
+    }
+
     fn show_explicit(&self, trigger: AnchorTrigger) {
         let needs_resume = {
             let mut guard = self
@@ -253,9 +298,7 @@ impl ShellRuntime {
                 .unwrap_or_else(PoisonError::into_inner);
             guard.on_explicit_hide(self.now_ms());
         }
-        self.run_on_main_window(|window| {
-            let _ = window.hide();
-        });
+        self.begin_smooth_hide();
     }
 
     fn handle_toggle(&self, trigger: AnchorTrigger) {
@@ -271,9 +314,7 @@ impl ShellRuntime {
                 self.position_and_show_main(trigger, needs_resume);
             }
             ToggleAction::Hide => {
-                self.run_on_main_window(|window| {
-                    let _ = window.hide();
-                });
+                self.begin_smooth_hide();
             }
             ToggleAction::SuppressRecentBlur => {}
         }
@@ -288,9 +329,7 @@ impl ShellRuntime {
             guard.on_blur(self.now_ms())
         };
         if action == BlurAction::Hide {
-            self.run_on_main_window(|window| {
-                let _ = window.hide();
-            });
+            self.begin_smooth_hide();
         }
     }
 
@@ -663,8 +702,7 @@ impl ShellRuntime {
                                 .config_snapshot()
                                 .selection_pill_enabled;
                             if enabled {
-                                capsule_for_sel
-                                    .show(ScreenRect::from_point(anchor.x, anchor.y), preview_text);
+                                capsule_for_sel.show(anchor, preview_text);
                             }
                         }
                         SelectionHookEvent::ScrollDismiss => {
@@ -1065,4 +1103,40 @@ fn main() {
                 }
             }
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hide_seq_commits_delayed_hide_when_uninterrupted() {
+        let hide_seq = AtomicU64::new(0);
+        let hide_token = bump_hide_seq(&hide_seq);
+        assert_eq!(hide_token, 1);
+        assert!(should_commit_delayed_hide(&hide_seq, hide_token));
+        assert_eq!(HIDE_ANIMATION_DELAY_MS, 130);
+    }
+
+    #[test]
+    fn hide_seq_cancels_pending_hide_when_reopened_mid_fade() {
+        let hide_seq = AtomicU64::new(0);
+        let pending_hide = bump_hide_seq(&hide_seq);
+        assert!(should_commit_delayed_hide(&hide_seq, pending_hide));
+
+        // User re-opens popup within 130ms; position_and_show_main bumps hide_seq.
+        let reopen_token = bump_hide_seq(&hide_seq);
+        assert!(reopen_token > pending_hide);
+        assert!(!should_commit_delayed_hide(&hide_seq, pending_hide));
+    }
+
+    #[test]
+    fn hide_seq_supersedes_older_hide_tokens() {
+        let hide_seq = AtomicU64::new(0);
+        let first_hide = bump_hide_seq(&hide_seq);
+        let second_hide = bump_hide_seq(&hide_seq);
+
+        assert!(!should_commit_delayed_hide(&hide_seq, first_hide));
+        assert!(should_commit_delayed_hide(&hide_seq, second_hide));
+    }
 }

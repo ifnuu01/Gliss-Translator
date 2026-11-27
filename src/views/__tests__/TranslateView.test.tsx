@@ -514,4 +514,51 @@ describe("TranslateView & StatusNoticeView", () => {
     expect(ocrSpy).toHaveBeenCalledTimes(1);
     expect(ocrResultSpy).toHaveBeenCalledWith("Captured from elevated window");
   });
+
+  it("keeps symmetrical 2-column split card, container-query hooks, and compact padding classes across all widths", () => {
+    const { container, getByTestId } = render(() => <TranslateView savedWordCount={4} />);
+
+    const splitPane = container.querySelector(".raycast-split-pane");
+    expect(splitPane).toBeTruthy();
+    expect(splitPane?.classList.contains("min-h-[168px]")).toBe(true);
+
+    const grid = splitPane?.querySelector(".grid");
+    expect(grid).toBeTruthy();
+    expect(grid?.classList.contains("grid-cols-2")).toBe(true);
+    expect(grid?.classList.contains("grid-cols-1")).toBe(false);
+
+    const verticalDividers = grid?.querySelectorAll("span[aria-hidden='true']");
+    expect(verticalDividers?.length).toBe(2);
+    verticalDividers?.forEach((divider) => {
+      expect(divider.classList.contains("block")).toBe(true);
+      expect(divider.classList.contains("hidden")).toBe(false);
+    });
+
+    const panes = grid?.querySelectorAll(".rc-pane-pad");
+    expect(panes?.length).toBe(2);
+    expect(panes?.[0]?.classList.contains("pr-7")).toBe(true);
+    expect(panes?.[0]?.classList.contains("min-w-0")).toBe(true);
+    expect(panes?.[1]?.classList.contains("pl-7")).toBe(true);
+    expect(panes?.[1]?.classList.contains("min-w-0")).toBe(true);
+
+    const quickActions = getByTestId("quick-actions-section");
+    expect(quickActions.classList.contains("rc-quick-actions-wrap")).toBe(true);
+    const subtitles = quickActions.querySelectorAll(".rc-row-subtitle");
+    expect(subtitles.length).toBe(3);
+
+    expect(getByTestId("header-drag-region").classList.contains("rc-header-pad")).toBe(true);
+    expect(getByTestId("header-drag-region").classList.contains("rc-drag-region")).toBe(true);
+    expect(container.querySelector(".rc-footer-pad")).toBeTruthy();
+
+    const compactTooltip = getByTestId("compact-mode-btn").querySelector(".rc-tooltip");
+    expect(compactTooltip?.classList.contains("rc-tooltip-start")).toBe(true);
+
+    const settingsRender = render(() => (
+      <TranslateView onOpenSettings={() => {}} />
+    ));
+    const settingsSvg = settingsRender.getByTestId("bottom-settings-btn").querySelector("svg");
+    expect(settingsSvg?.getAttribute("viewBox")).toBe("0 0 24 24");
+    expect(settingsSvg?.querySelectorAll("path").length).toBe(2);
+    settingsRender.unmount();
+  });
 });
