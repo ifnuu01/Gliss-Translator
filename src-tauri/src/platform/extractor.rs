@@ -1,0 +1,887 @@
+//! Zero-history text extractor and UIPI elevated-window detector.
+//!
+//! Extraction order:
+//! 1. Verify foreground window elevation (`is_foreground_elevated`) before any input injection.
+//! 2. Attempt `IUIAutomationTextPattern::GetSelection` via COM so the clipboard is untouched when possible.
+//! 3. Fall back to `SendInput(Ctrl+C)` with explicit `VK_MENU` release, clipboard retry backoff,
+//!    zero-history exclusion formats (`ExcludeClipboardContentFromMonitorProcessing` and
+//!    `CanIncludeInClipboardHistory = DWORD(0)`), `GetClipboardSequenceNumber()` polling,
+//!    and RAII restoration of the user's prior `CF_UNICODETEXT`.
+
+use std::ffi::c_void;
+use std::mem::{size_of, zeroed};
+use std::ptr::copy_nonoverlapping;
+use std::thread;
+use std::time::{Duration, Instant};
+
+use windows::core::{w, Interface, PCWSTR};
+use windows::Win32::Foundation::{
+    CloseHandle, GetLastError, GlobalFree, ERROR_ACCESS_DENIED, HANDLE, HGLOBAL, HWND,
+    RPC_E_CHANGED_MODE, S_FALSE, S_OK,
+};
+use windows::Win32::Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY};
+use windows::Win32::System::Com::{
+    CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER,
+    COINIT_APARTMENTTHREADED,
+};
+use windows::Win32::System::DataExchange::{
+    CloseClipboard, EmptyClipboard, GetClipboardData, GetClipboardSequenceNumber,
+    IsClipboardFormatAvailable, OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
+};
+use windows::Win32::System::Memory::{
+    GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE,
+};
+use windows::Win32::System::Threading::{
+    GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
+};
+use windows::Win32::UI::Accessibility::{
+    CUIAutomation, IUIAutomation, IUIAutomationTextPattern, UIA_TextPatternId,
+};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetAsyncKeyState, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS,
+    KEYEVENTF_KEYUP, VIRTUAL_KEY, VK_CONTROL, VK_LMENU, VK_MENU, VK_RMENU,
+};
+use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
+
+use crate::ipc::{ErrorCode, GlossaError};
+
+/// Standard Win32 clipboard format identifier for UTF-16LE text (`CF_UNICODETEXT`).
+pub const CF_UNICODETEXT: u32 = 13;
+
+/// Number of `OpenClipboard` attempts when another process temporarily locks the clipboard.
+pub const CLIPBOARD_OPEN_RETRIES: usize = 3;
+
+/// Backoff delay between `OpenClipboard` retries in milliseconds.
+pub const CLIPBOARD_RETRY_BACKOFF_MS: u64 = 10;
+
+/// Maximum time to poll `GetClipboardSequenceNumber()` after sending `Ctrl+C`.
+pub const CLIPBOARD_POLL_TIMEOUT_MS: u64 = 180;
+
+/// Interval between `GetClipboardSequenceNumber()` checks in milliseconds.
+pub const CLIPBOARD_POLL_INTERVAL_MS: u64 = 5;
+
+/// Maximum UTF-16 characters pulled from a single UIA text range.
+pub const MAX_UIA_RANGE_CHARS: i32 = 8192;
+
+/// Maximum character count accepted from an extracted selection.
+pub const MAX_EXTRACTED_CHARS: usize = 8192;
+
+/// Virtual-key code for the ASCII `'C'` key.
+const VK_KEY_C: VIRTUAL_KEY = VIRTUAL_KEY(0x43);
+
+/// Result of probing the elevation status of a target foreground process.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TargetElevationProbe {
+    NotElevated,
+    Elevated,
+    AccessDenied,
+    Unavailable,
+}
+
+/// Decision produced by one tick of clipboard sequence polling.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PollDecision {
+    Changed,
+    KeepPolling,
+    TimedOut,
+}
+
+/// Determines whether UIPI blocks `SendInput` from the current process to a foreground window.
+pub fn is_uipi_restricted(current_elevated: bool, target: TargetElevationProbe) -> bool {
+    !current_elevated
+        && matches!(
+            target,
+            TargetElevationProbe::Elevated | TargetElevationProbe::AccessDenied
+        )
+}
+
+/// Enforces the UIPI elevation guard before any input synthesis or clipboard polling begins.
+pub fn guard_elevation(restricted: bool) -> Result<(), GlossaError> {
+    if restricted {
+        return Err(GlossaError::new(
+            ErrorCode::ElevatedWindowRestricted,
+            "Cannot capture text from an elevated window. Use Snap OCR instead.",
+        ));
+    }
+    Ok(())
+}
+
+/// Evaluates whether clipboard sequence polling should stop, continue, or time out.
+pub fn evaluate_sequence_poll(
+    initial_seq: u32,
+    current_seq: u32,
+    elapsed_ms: u64,
+    timeout_ms: u64,
+) -> PollDecision {
+    if current_seq != initial_seq {
+        return PollDecision::Changed;
+    }
+    if elapsed_ms >= timeout_ms {
+        return PollDecision::TimedOut;
+    }
+    PollDecision::KeepPolling
+}
+
+/// Returns `true` when `text` is empty, whitespace-only, or pure code/punctuation noise.
+///
+/// Any string with at least one Unicode letter or digit (including Latin, Indonesian, CJK, etc.)
+/// is considered potentially translatable. Pure symbol runs such as `{}`, `();`, `->`, `::`, or
+/// `===` are skipped.
+pub fn is_noise_or_empty(text: &str) -> bool {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    !trimmed.chars().any(char::is_alphanumeric)
+}
+
+/// Normalizes extracted text by collapsing CRLF to LF, trimming outer whitespace,
+/// rejecting empty/symbol-only noise, and truncating cleanly on a UTF-8 boundary.
+pub fn normalize_extracted_text(raw: &str) -> Option<String> {
+    let normalized = raw.replace("\r\n", "\n").replace('\r', "\n");
+    let trimmed = normalized.trim();
+    if is_noise_or_empty(trimmed) {
+        return None;
+    }
+    let bounded: String = trimmed.chars().take(MAX_EXTRACTED_CHARS).collect();
+    Some(bounded)
+}
+
+/// Encodes a Rust string into a NUL-terminated UTF-16LE buffer suitable for `CF_UNICODETEXT`.
+pub fn encode_utf16_nul(text: &str) -> Vec<u16> {
+    text.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+/// Decodes a NUL-terminated UTF-16LE slice into a Rust `String`.
+pub fn decode_utf16_nul(units: &[u16]) -> String {
+    let end = units.iter().position(|&c| c == 0).unwrap_or(units.len());
+    String::from_utf16_lossy(&units[..end])
+}
+
+/// Pure backup state machine used to verify RAII clipboard restoration logic headlessly.
+#[derive(Debug, Default)]
+pub struct ClipboardSnapshotState<F: FnMut(Option<Vec<u16>>)> {
+    prior_unicode: Option<Vec<u16>>,
+    active: bool,
+    restore_fn: F,
+}
+
+impl<F: FnMut(Option<Vec<u16>>)> ClipboardSnapshotState<F> {
+    pub fn new(prior_unicode: Option<Vec<u16>>, restore_fn: F) -> Self {
+        Self {
+            prior_unicode,
+            active: true,
+            restore_fn,
+        }
+    }
+
+    pub fn prior_unicode(&self) -> Option<&[u16]> {
+        self.prior_unicode.as_deref()
+    }
+
+    pub fn disarm(&mut self) {
+        self.active = false;
+    }
+}
+
+impl<F: FnMut(Option<Vec<u16>>)> Drop for ClipboardSnapshotState<F> {
+    fn drop(&mut self) {
+        if self.active {
+            let saved = self.prior_unicode.take();
+            (self.restore_fn)(saved);
+        }
+    }
+}
+
+/// RAII wrapper for Win32 `HANDLE` values closed with `CloseHandle`.
+struct OwnedHandle(HANDLE);
+
+impl OwnedHandle {
+    fn raw(&self) -> HANDLE {
+        self.0
+    }
+}
+
+impl Drop for OwnedHandle {
+    fn drop(&mut self) {
+        if !self.0.is_invalid() && !self.0 .0.is_null() {
+            // SAFETY: Handle was returned by OpenProcess or OpenProcessToken and owned exclusively.
+            let _ = unsafe { CloseHandle(self.0) };
+        }
+    }
+}
+
+/// RAII wrapper for single-thread COM initialization.
+struct ComGuard {
+    should_uninit: bool,
+}
+
+impl ComGuard {
+    fn init_sta() -> Result<Self, GlossaError> {
+        // SAFETY: Initializing COM for the current thread with STA concurrency.
+        let hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        if hr == S_OK || hr == S_FALSE {
+            Ok(Self {
+                should_uninit: true,
+            })
+        } else if hr == RPC_E_CHANGED_MODE {
+            Ok(Self {
+                should_uninit: false,
+            })
+        } else {
+            Err(GlossaError::new(
+                ErrorCode::Platform,
+                format!("COM initialization failed with HRESULT 0x{:08X}.", hr.0 as u32),
+            ))
+        }
+    }
+}
+
+impl Drop for ComGuard {
+    fn drop(&mut self) {
+        if self.should_uninit {
+            // SAFETY: Matches a successful CoInitializeEx returning S_OK or S_FALSE on this thread.
+            unsafe { CoUninitialize() };
+        }
+    }
+}
+
+/// RAII wrapper for an open Win32 clipboard lock.
+struct ClipboardLock;
+
+impl ClipboardLock {
+    fn open_with_retry() -> Result<Self, GlossaError> {
+        for attempt in 0..CLIPBOARD_OPEN_RETRIES {
+            // SAFETY: Passing None associates the open clipboard with the current task.
+            if unsafe { OpenClipboard(None) }.is_ok() {
+                return Ok(Self);
+            }
+            if attempt + 1 < CLIPBOARD_OPEN_RETRIES {
+                thread::sleep(Duration::from_millis(CLIPBOARD_RETRY_BACKOFF_MS));
+            }
+        }
+        Err(GlossaError::new(
+            ErrorCode::Platform,
+            "Clipboard is busy in another application.",
+        ))
+    }
+}
+
+impl Drop for ClipboardLock {
+    fn drop(&mut self) {
+        // SAFETY: Clipboard was successfully opened by this guard.
+        let _ = unsafe { CloseClipboard() };
+    }
+}
+
+/// RAII wrapper for `GlobalAlloc` memory prior to ownership transfer via `SetClipboardData`.
+struct OwnedGlobalMem {
+    handle: HGLOBAL,
+    armed: bool,
+}
+
+impl OwnedGlobalMem {
+    fn from_bytes(bytes: &[u8]) -> Result<Self, GlossaError> {
+        let alloc_len = bytes.len().max(1);
+        // SAFETY: Allocating moveable global memory for Win32 clipboard APIs.
+        let handle = unsafe { GlobalAlloc(GMEM_MOVEABLE, alloc_len) }.map_err(|err| {
+            GlossaError::new(
+                ErrorCode::Platform,
+                format!("Failed to allocate clipboard memory: {err}"),
+            )
+        })?;
+        let owned = Self {
+            handle,
+            armed: true,
+        };
+        {
+            let lock = GlobalLockGuard::lock(owned.handle)?;
+            if !bytes.is_empty() {
+                // SAFETY: `lock.ptr` points to at least `bytes.len()` writable bytes.
+                unsafe {
+                    copy_nonoverlapping(bytes.as_ptr(), lock.ptr.cast::<u8>(), bytes.len());
+                }
+            }
+        }
+        Ok(owned)
+    }
+
+    fn from_utf16(units: &[u16]) -> Result<Self, GlossaError> {
+        let byte_len = std::mem::size_of_val(units);
+        // SAFETY: `units` is a contiguous slice of `u16` values with exact byte length `byte_len`.
+        let bytes = unsafe { std::slice::from_raw_parts(units.as_ptr().cast::<u8>(), byte_len) };
+        Self::from_bytes(bytes)
+    }
+
+    fn as_handle(&self) -> HANDLE {
+        HANDLE(self.handle.0)
+    }
+
+    /// Disarms `GlobalFree` once Windows takes ownership via `SetClipboardData`.
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for OwnedGlobalMem {
+    fn drop(&mut self) {
+        if self.armed && !self.handle.0.is_null() {
+            // SAFETY: Memory was allocated via GlobalAlloc and never transferred to Windows.
+            let _ = unsafe { GlobalFree(self.handle) };
+        }
+    }
+}
+
+/// RAII wrapper for `GlobalLock` / `GlobalUnlock`.
+struct GlobalLockGuard {
+    handle: HGLOBAL,
+    ptr: *mut c_void,
+}
+
+impl GlobalLockGuard {
+    fn lock(handle: HGLOBAL) -> Result<Self, GlossaError> {
+        // SAFETY: Locking a valid HGLOBAL handle.
+        let ptr = unsafe { GlobalLock(handle) };
+        if ptr.is_null() {
+            return Err(GlossaError::new(
+                ErrorCode::Platform,
+                "Failed to lock clipboard global memory.",
+            ));
+        }
+        Ok(Self { handle, ptr })
+    }
+}
+
+impl Drop for GlobalLockGuard {
+    fn drop(&mut self) {
+        // SAFETY: Matches a successful GlobalLock on the same HGLOBAL.
+        let _ = unsafe { GlobalUnlock(self.handle) };
+    }
+}
+
+/// RAII guard that restores the user's prior `CF_UNICODETEXT` clipboard payload on drop
+/// without recording the restoration in Windows Clipboard History.
+struct ClipboardBackupGuard {
+    prior_unicode: Option<Vec<u16>>,
+}
+
+impl ClipboardBackupGuard {
+    fn capture(prior_unicode: Option<Vec<u16>>) -> Self {
+        Self { prior_unicode }
+    }
+}
+
+impl Drop for ClipboardBackupGuard {
+    fn drop(&mut self) {
+        let Ok(_lock) = ClipboardLock::open_with_retry() else {
+            return;
+        };
+        // SAFETY: Clipboard is currently open on this thread.
+        if unsafe { EmptyClipboard() }.is_err() {
+            return;
+        }
+        let _ = set_clipboard_history_exclusion_markers();
+        if let Some(ref units) = self.prior_unicode {
+            let _ = set_clipboard_utf16(units);
+        }
+    }
+}
+
+/// Checks whether the token of `process_handle` is elevated via `TokenElevation`.
+fn query_token_elevation(process_handle: HANDLE) -> TargetElevationProbe {
+    let mut raw_token = HANDLE::default();
+    // SAFETY: Opening token with TOKEN_QUERY on a valid process handle.
+    if unsafe { OpenProcessToken(process_handle, TOKEN_QUERY, &mut raw_token) }.is_err() {
+        // SAFETY: Reading thread-local Win32 error code immediately after failed API call.
+        let err = unsafe { GetLastError() };
+        return if err == ERROR_ACCESS_DENIED {
+            TargetElevationProbe::AccessDenied
+        } else {
+            TargetElevationProbe::Unavailable
+        };
+    }
+    let token = OwnedHandle(raw_token);
+    let mut elevation = TOKEN_ELEVATION { TokenIsElevated: 0 };
+    let mut returned_len = 0u32;
+    // SAFETY: `elevation` buffer matches `size_of::<TOKEN_ELEVATION>()`.
+    let res = unsafe {
+        GetTokenInformation(
+            token.raw(),
+            TokenElevation,
+            Some((&mut elevation as *mut TOKEN_ELEVATION).cast::<c_void>()),
+            size_of::<TOKEN_ELEVATION>() as u32,
+            &mut returned_len,
+        )
+    };
+    if res.is_err() {
+        return TargetElevationProbe::Unavailable;
+    }
+    if elevation.TokenIsElevated != 0 {
+        TargetElevationProbe::Elevated
+    } else {
+        TargetElevationProbe::NotElevated
+    }
+}
+
+fn is_current_process_elevated() -> bool {
+    // SAFETY: `GetCurrentProcess` returns a pseudo-handle that must not be closed.
+    let current = unsafe { GetCurrentProcess() };
+    matches!(
+        query_token_elevation(current),
+        TargetElevationProbe::Elevated
+    )
+}
+
+fn probe_foreground_elevation() -> TargetElevationProbe {
+    // SAFETY: Read-only Win32 query for the active foreground HWND.
+    let hwnd: HWND = unsafe { GetForegroundWindow() };
+    if hwnd.0.is_null() {
+        return TargetElevationProbe::Unavailable;
+    }
+    let mut pid = 0u32;
+    // SAFETY: Querying process ID owning `hwnd`. No process or executable name is ever queried.
+    unsafe {
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+    }
+    if pid == 0 {
+        return TargetElevationProbe::Unavailable;
+    }
+    // SAFETY: Requesting minimal query rights to inspect TokenElevation only.
+    match unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) } {
+        Ok(raw_proc) => {
+            let proc_handle = OwnedHandle(raw_proc);
+            query_token_elevation(proc_handle.raw())
+        }
+        Err(_) => {
+            // SAFETY: Reading thread-local Win32 error code immediately after OpenProcess failure.
+            let err = unsafe { GetLastError() };
+            if err == ERROR_ACCESS_DENIED {
+                TargetElevationProbe::AccessDenied
+            } else {
+                TargetElevationProbe::Unavailable
+            }
+        }
+    }
+}
+
+/// Returns `true` if the current foreground window is elevated relative to Glossa (UIPI restricted).
+pub fn is_foreground_elevated() -> bool {
+    let current_elevated = is_current_process_elevated();
+    let target = probe_foreground_elevation();
+    is_uipi_restricted(current_elevated, target)
+}
+
+/// Attempts to read the active text selection via COM `IUIAutomationTextPattern::GetSelection`.
+///
+/// Returns `Ok(Some(text))` when UIA exposes non-empty non-noise text, or `Ok(None)` when the
+/// focused control does not implement `TextPattern` or has no UIA selection.
+pub fn try_extract_via_uia() -> Result<Option<String>, GlossaError> {
+    let _com = ComGuard::init_sta()?;
+    // SAFETY: Creating standard in-process UI Automation COM server on an STA thread.
+    let automation: IUIAutomation =
+        unsafe { CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER) }.map_err(|err| {
+            GlossaError::new(
+                ErrorCode::Platform,
+                format!("Failed to initialize UI Automation: {err}"),
+            )
+        })?;
+
+    // SAFETY: Calling COM method on valid `IUIAutomation` instance.
+    let Ok(focused) = (unsafe { automation.GetFocusedElement() }) else {
+        return Ok(None);
+    };
+
+    // SAFETY: Querying `TextPattern` from the focused UIA element.
+    let Ok(pattern_unk) = (unsafe { focused.GetCurrentPattern(UIA_TextPatternId) }) else {
+        return Ok(None);
+    };
+
+    let Ok(text_pattern) = pattern_unk.cast::<IUIAutomationTextPattern>() else {
+        return Ok(None);
+    };
+
+    // SAFETY: Reading active selection ranges from `IUIAutomationTextPattern`.
+    let Ok(ranges) = (unsafe { text_pattern.GetSelection() }) else {
+        return Ok(None);
+    };
+
+    // SAFETY: Querying range count on valid `IUIAutomationTextRangeArray`.
+    let count = unsafe { ranges.Length() }.unwrap_or(0);
+    if count <= 0 {
+        return Ok(None);
+    }
+
+    let mut combined = String::new();
+    for idx in 0..count {
+        // SAFETY: `idx` is bounded by `0..count`.
+        let Ok(range) = (unsafe { ranges.GetElement(idx) }) else {
+            continue;
+        };
+        // SAFETY: Reading up to `MAX_UIA_RANGE_CHARS` characters from the UIA range.
+        let Ok(bstr) = (unsafe { range.GetText(MAX_UIA_RANGE_CHARS) }) else {
+            continue;
+        };
+        let chunk = bstr.to_string();
+        if !chunk.is_empty() {
+            if !combined.is_empty() {
+                combined.push('\n');
+            }
+            combined.push_str(&chunk);
+            if combined.len() >= MAX_EXTRACTED_CHARS {
+                break;
+            }
+        }
+    }
+
+    Ok(normalize_extracted_text(&combined))
+}
+
+fn read_clipboard_utf16_open() -> Option<Vec<u16>> {
+    // SAFETY: Clipboard is open on the current thread.
+    if unsafe { IsClipboardFormatAvailable(CF_UNICODETEXT) }.is_err() {
+        return None;
+    }
+    // SAFETY: Clipboard is open; returned HANDLE belongs to the clipboard and must not be freed.
+    let Ok(handle) = (unsafe { GetClipboardData(CF_UNICODETEXT) }) else {
+        return None;
+    };
+    let hglobal = HGLOBAL(handle.0);
+    // SAFETY: Querying size of valid clipboard global memory handle.
+    let byte_len = unsafe { GlobalSize(hglobal) };
+    if byte_len < size_of::<u16>() {
+        return None;
+    }
+    let Ok(lock) = GlobalLockGuard::lock(hglobal) else {
+        return None;
+    };
+    let unit_len = byte_len / size_of::<u16>();
+    // SAFETY: `lock.ptr` points to `unit_len` UTF-16 code units while `lock` is held.
+    let slice = unsafe { std::slice::from_raw_parts(lock.ptr.cast::<u16>(), unit_len) };
+    let nul_pos = slice.iter().position(|&c| c == 0);
+    let mut copy = match nul_pos {
+        Some(pos) => slice[..=pos].to_vec(),
+        None => {
+            let mut v = slice.to_vec();
+            v.push(0);
+            v
+        }
+    };
+    if copy.is_empty() {
+        copy.push(0);
+    }
+    Some(copy)
+}
+
+fn set_clipboard_utf16(units: &[u16]) -> Result<(), GlossaError> {
+    let mut mem = OwnedGlobalMem::from_utf16(units)?;
+    // SAFETY: Clipboard is open; Windows assumes ownership of `mem` only if `SetClipboardData` succeeds.
+    unsafe { SetClipboardData(CF_UNICODETEXT, mem.as_handle()) }.map_err(|err| {
+        GlossaError::new(
+            ErrorCode::Platform,
+            format!("Failed to write UTF-16 text to clipboard: {err}"),
+        )
+    })?;
+    mem.disarm();
+    Ok(())
+}
+
+fn set_clipboard_dword_format(format_name: PCWSTR, value: u32) -> Result<(), GlossaError> {
+    // SAFETY: Registering standard Windows Clipboard History control format name.
+    let fmt = unsafe { RegisterClipboardFormatW(format_name) };
+    if fmt == 0 {
+        return Err(GlossaError::new(
+            ErrorCode::Platform,
+            "Failed to register Windows clipboard exclusion format.",
+        ));
+    }
+    let mut mem = OwnedGlobalMem::from_bytes(&value.to_ne_bytes())?;
+    // SAFETY: Clipboard is open; ownership transfers to Windows upon success.
+    unsafe { SetClipboardData(fmt, mem.as_handle()) }.map_err(|err| {
+        GlossaError::new(
+            ErrorCode::Platform,
+            format!("Failed to set clipboard exclusion format: {err}"),
+        )
+    })?;
+    mem.disarm();
+    Ok(())
+}
+
+/// Registers and writes Windows 10/11 Clipboard History exclusion markers on an open clipboard.
+fn set_clipboard_history_exclusion_markers() -> Result<(), GlossaError> {
+    set_clipboard_dword_format(w!("ExcludeClipboardContentFromMonitorProcessing"), 0)?;
+    set_clipboard_dword_format(w!("CanIncludeInClipboardHistory"), 0)?;
+    Ok(())
+}
+
+fn keyboard_input(vk: VIRTUAL_KEY, flags: KEYBD_EVENT_FLAGS) -> INPUT {
+    INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: vk,
+                wScan: 0,
+                dwFlags: flags,
+                time: 0,
+                dwExtraInfo: 0,
+            },
+        },
+    }
+}
+
+fn is_key_currently_down(vk: VIRTUAL_KEY) -> bool {
+    // SAFETY: Read-only query of current asynchronous key state.
+    (unsafe { GetAsyncKeyState(i32::from(vk.0)) } as u16 & 0x8000) != 0
+}
+
+fn send_keyboard_inputs(inputs: &[INPUT]) -> Result<(), GlossaError> {
+    if inputs.is_empty() {
+        return Ok(());
+    }
+    // SAFETY: `inputs` is a valid contiguous slice of `INPUT` structs.
+    let sent = unsafe { SendInput(inputs, size_of::<INPUT>() as i32) };
+    if sent as usize != inputs.len() {
+        return Err(GlossaError::new(
+            ErrorCode::Platform,
+            "SendInput was blocked or partially delivered.",
+        ));
+    }
+    Ok(())
+}
+
+/// Explicitly releases Alt (`VK_MENU` / `VK_LMENU` / `VK_RMENU`) if held so `Ctrl+C` never turns
+/// into `Ctrl+Alt+C` when invoked from the `Alt+Q` hotkey.
+fn release_alt_if_pressed(from_hotkey: bool) -> Result<(), GlossaError> {
+    let mut releases = Vec::with_capacity(3);
+    if from_hotkey || is_key_currently_down(VK_MENU) {
+        releases.push(keyboard_input(VK_MENU, KEYEVENTF_KEYUP));
+    }
+    if is_key_currently_down(VK_LMENU) {
+        releases.push(keyboard_input(VK_LMENU, KEYEVENTF_KEYUP));
+    }
+    if is_key_currently_down(VK_RMENU) {
+        releases.push(keyboard_input(VK_RMENU, KEYEVENTF_KEYUP));
+    }
+    send_keyboard_inputs(&releases)
+}
+
+fn send_ctrl_c() -> Result<(), GlossaError> {
+    // SAFETY: Zeroed flags represent key-down events.
+    let key_down: KEYBD_EVENT_FLAGS = unsafe { zeroed() };
+    let seq = [
+        keyboard_input(VK_CONTROL, key_down),
+        keyboard_input(VK_KEY_C, key_down),
+        keyboard_input(VK_KEY_C, KEYEVENTF_KEYUP),
+        keyboard_input(VK_CONTROL, KEYEVENTF_KEYUP),
+    ];
+    send_keyboard_inputs(&seq)
+}
+
+fn extract_via_clipboard_fallback(from_hotkey: bool) -> Result<String, GlossaError> {
+    // 1. Open clipboard with retry, back up prior CF_UNICODETEXT, mark exclusion formats,
+    //    then release the clipboard lock so the foreground window can write into it.
+    let prior_unicode = {
+        let _lock = ClipboardLock::open_with_retry()?;
+        let backup = read_clipboard_utf16_open();
+        // SAFETY: Clipboard is open on this thread.
+        let _ = unsafe { EmptyClipboard() };
+        let _ = set_clipboard_history_exclusion_markers();
+        backup
+    };
+
+    // 2. Arm RAII backup guard so the user's prior clipboard is restored on every exit path.
+    let _restore_guard = ClipboardBackupGuard::capture(prior_unicode);
+
+    // SAFETY: Read-only Win32 sequence counter query.
+    let seq_before = unsafe { GetClipboardSequenceNumber() };
+
+    // 3. Release VK_MENU if pressed and synthesize Ctrl+C.
+    release_alt_if_pressed(from_hotkey)?;
+    send_ctrl_c()?;
+
+    // 4. Poll GetClipboardSequenceNumber() up to 180ms.
+    let started = Instant::now();
+    loop {
+        // SAFETY: Read-only Win32 sequence counter query.
+        let current_seq = unsafe { GetClipboardSequenceNumber() };
+        let elapsed_ms = started.elapsed().as_millis() as u64;
+        match evaluate_sequence_poll(seq_before, current_seq, elapsed_ms, CLIPBOARD_POLL_TIMEOUT_MS)
+        {
+            PollDecision::Changed => break,
+            PollDecision::TimedOut => {
+                return Err(GlossaError::new(
+                    ErrorCode::EmptyInput,
+                    "No selected text was detected.",
+                ));
+            }
+            PollDecision::KeepPolling => {
+                thread::sleep(Duration::from_millis(CLIPBOARD_POLL_INTERVAL_MS));
+            }
+        }
+    }
+
+    // 5. Read captured Unicode text and re-apply exclusion markers before backup restoration.
+    let captured_units = {
+        let _lock = ClipboardLock::open_with_retry()?;
+        let units = read_clipboard_utf16_open();
+        let _ = set_clipboard_history_exclusion_markers();
+        units
+    };
+
+    let Some(units) = captured_units else {
+        return Err(GlossaError::new(
+            ErrorCode::EmptyInput,
+            "No selected text was detected.",
+        ));
+    };
+
+    let decoded = decode_utf16_nul(&units);
+    normalize_extracted_text(&decoded).ok_or_else(|| {
+        GlossaError::new(
+            ErrorCode::EmptyInput,
+            "Selected text is empty or contains only symbols.",
+        )
+    })
+}
+
+/// Extracts currently selected text from the foreground window.
+///
+/// 1. Rejects elevated foreground windows immediately with `ErrorCode::ElevatedWindowRestricted`.
+/// 2. Tries `IUIAutomationTextPattern::GetSelection` without touching the clipboard.
+/// 3. Falls back to zero-history `Ctrl+C` clipboard extraction with full RAII restoration.
+pub fn extract_selected_text(from_hotkey: bool) -> Result<String, GlossaError> {
+    guard_elevation(is_foreground_elevated())?;
+
+    if let Ok(Some(text)) = try_extract_via_uia() {
+        return Ok(text);
+    }
+
+    extract_via_clipboard_fallback(from_hotkey)
+}
+
+/// Copies clean plain UTF-16 text to the Windows clipboard for the primary `Copy Translation`
+/// action (copy-only model, zero rich-text bloat, zero `Ctrl+V` paste injection).
+pub fn copy_clean_text(text: &str) -> Result<(), GlossaError> {
+    if text.trim().is_empty() {
+        return Err(GlossaError::new(
+            ErrorCode::EmptyInput,
+            "Text to copy cannot be empty.",
+        ));
+    }
+    let units = encode_utf16_nul(text);
+    let _lock = ClipboardLock::open_with_retry()?;
+    // SAFETY: Clipboard is open on this thread.
+    unsafe { EmptyClipboard() }.map_err(|err| {
+        GlossaError::new(
+            ErrorCode::Platform,
+            format!("Failed to clear clipboard before copying: {err}"),
+        )
+    })?;
+    set_clipboard_utf16(&units)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    #[test]
+    fn uipi_restricts_only_standard_user_targeting_elevated_or_denied() {
+        assert!(!is_uipi_restricted(false, TargetElevationProbe::NotElevated));
+        assert!(is_uipi_restricted(false, TargetElevationProbe::Elevated));
+        assert!(is_uipi_restricted(false, TargetElevationProbe::AccessDenied));
+        assert!(!is_uipi_restricted(false, TargetElevationProbe::Unavailable));
+        // If Glossa itself runs elevated, UIPI does not block elevated windows.
+        assert!(!is_uipi_restricted(true, TargetElevationProbe::Elevated));
+        assert!(!is_uipi_restricted(true, TargetElevationProbe::AccessDenied));
+    }
+
+    #[test]
+    fn guard_elevation_returns_elevated_window_restricted_error() {
+        assert!(guard_elevation(false).is_ok());
+        let err = guard_elevation(true).expect_err("elevated foreground must fail immediately");
+        assert_eq!(err.code, ErrorCode::ElevatedWindowRestricted);
+    }
+
+    #[test]
+    fn noise_filter_rejects_empty_whitespace_and_pure_code_symbols() {
+        let noisy = [
+            "",
+            "   \t\r\n  ",
+            "{}",
+            "();",
+            "-> => ::",
+            "/// *** ---",
+            "[]<>!@#$%^&*",
+        ];
+        for sample in noisy {
+            assert!(is_noise_or_empty(sample), "expected noise for {sample:?}");
+            assert_eq!(normalize_extracted_text(sample), None);
+        }
+    }
+
+    #[test]
+    fn noise_filter_accepts_english_indonesian_and_unicode_words() {
+        assert!(!is_noise_or_empty("caveat"));
+        assert!(!is_noise_or_empty("  selamat pagi  "));
+        assert!(!is_noise_or_empty("retry_handler()"));
+        assert!(!is_noise_or_empty("404"));
+        assert!(!is_noise_or_empty("caf\u{00E9}"));
+        assert_eq!(
+            normalize_extracted_text("  line one\r\nline two  "),
+            Some("line one\nline two".to_owned())
+        );
+    }
+
+    #[test]
+    fn utf16_roundtrip_preserves_unicode_and_strips_nul() {
+        let text = "Hello \u{201C}Glossa\u{201D} \u{65E5}\u{672C}\u{8A9E}";
+        let encoded = encode_utf16_nul(text);
+        assert_eq!(encoded.last().copied(), Some(0));
+        assert_eq!(decode_utf16_nul(&encoded), text);
+    }
+
+    #[test]
+    fn sequence_poll_decision_handles_change_continue_and_timeout() {
+        assert_eq!(
+            evaluate_sequence_poll(10, 11, 5, CLIPBOARD_POLL_TIMEOUT_MS),
+            PollDecision::Changed
+        );
+        assert_eq!(
+            evaluate_sequence_poll(10, 10, 179, CLIPBOARD_POLL_TIMEOUT_MS),
+            PollDecision::KeepPolling
+        );
+        assert_eq!(
+            evaluate_sequence_poll(10, 10, 180, CLIPBOARD_POLL_TIMEOUT_MS),
+            PollDecision::TimedOut
+        );
+        // Sequence wrap-around (u32::MAX -> 0) still counts as changed.
+        assert_eq!(
+            evaluate_sequence_poll(u32::MAX, 0, 10, CLIPBOARD_POLL_TIMEOUT_MS),
+            PollDecision::Changed
+        );
+    }
+
+    #[test]
+    fn clipboard_snapshot_raii_restores_on_drop_and_early_return() {
+        let restored = Rc::new(RefCell::new(None::<Option<Vec<u16>>>));
+        let restored_clone = Rc::clone(&restored);
+        let original = encode_utf16_nul("prior user clipboard");
+
+        let outcome: Result<(), &'static str> = (|| {
+            let _guard = ClipboardSnapshotState::new(Some(original.clone()), move |saved| {
+                *restored_clone.borrow_mut() = Some(saved);
+            });
+            Err("simulated timeout")
+        })();
+
+        assert!(outcome.is_err());
+        assert_eq!(*restored.borrow(), Some(Some(original)));
+    }
+
+    #[test]
+    fn copy_clean_text_rejects_empty_input_without_touching_clipboard() {
+        let err = copy_clean_text("   ").expect_err("blank copy must be rejected");
+        assert_eq!(err.code, ErrorCode::EmptyInput);
+    }
+}
