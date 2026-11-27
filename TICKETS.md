@@ -15,3 +15,4 @@ Progres proyek lengkap dan pemetaan alur kerja berada di [tickets/MAIN_PROGRESS.
 | TICKET-09 | `UX Window Dock and Search Polish` | `tickets/TKT-742-09-ux-window-dock-polish/ticket.md` | Wave 5 | Done |
 | TICKET-10 | `Responsive Transparency Motion and QA` | `tickets/TKT-742-10-responsive-transparency-motion-qa/ticket.md` | Wave 6 | Done |
 | TICKET-11 | `End-User UX Auto-Detect Tone Wordbook & Capsule Polish` | `tickets/TKT-742-11-qa-polish-auto-detect-tone-wordbook-capsule/ticket.md` | Wave 7 | Done |
+| TICKET-12 | `Pin Topmost Z-Order Hide Icon & GTX Cache Fallback` | `tickets/TKT-742-12-pin-topmost-hide-icon-gtx-cache/ticket.md` | Wave 8 | Todo |
