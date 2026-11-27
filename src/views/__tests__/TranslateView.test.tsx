@@ -566,7 +566,8 @@ describe("TranslateView & StatusNoticeView", () => {
     const dockSvg = dockBtn.querySelector("svg");
     expect(dockSvg?.getAttribute("viewBox")).toBe("0 0 16 16");
     expect(dockSvg?.querySelectorAll("rect").length).toBe(0);
-    expect(dockSvg?.querySelectorAll("path").length).toBe(3);
+    expect(dockSvg?.querySelectorAll("path").length).toBe(1);
+    expect(dockSvg?.querySelector("path")?.getAttribute("d")).toBe("M3.25 8h9.5");
     settingsRender.unmount();
   });
 

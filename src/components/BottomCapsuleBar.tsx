@@ -149,11 +149,8 @@ export const BottomCapsuleBar: Component<BottomCapsuleBarProps> = (props) => {
                 stroke="currentColor"
                 stroke-width="1.55"
                 stroke-linecap="round"
-                stroke-linejoin="round"
               >
-                <path d="M8 2.75v6.5" />
-                <path d="M5.25 6.75L8 9.5l2.75-2.75" />
-                <path d="M3.25 12.25h9.5" />
+                <path d="M3.25 8h9.5" />
               </svg>
             </span>
             <span class="rc-tooltip z-20" aria-hidden="true">
