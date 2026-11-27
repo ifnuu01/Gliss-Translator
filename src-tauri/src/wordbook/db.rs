@@ -1,0 +1,1002 @@
+//! SQLite wordbook storage, upsert logic, search filtering, and local date bucketing.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard, PoisonError};
+
+use rusqlite::{params, Connection, Row};
+
+use crate::config::CONFIG_DIR_NAME;
+use crate::ipc::{DateBucket, ErrorCode, GlossaError, WordEntry, WordbookFilter, WordbookPayload};
+
+pub const WORDBOOK_FILE_NAME: &str = "wordbook.db";
+pub const MAX_TERM_CHARS: usize = 240;
+pub const WORDBOOK_QUERY_LIMIT: usize = 300;
+
+const SCHEMA_SQL: &str = r#"
+CREATE TABLE IF NOT EXISTS saved_words (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    term            TEXT NOT NULL,
+    term_lower      TEXT NOT NULL UNIQUE,
+    phonetic        TEXT NOT NULL DEFAULT '',
+    part_of_speech  TEXT NOT NULL DEFAULT '',
+    meaning         TEXT NOT NULL,
+    saved_date      TEXT NOT NULL,
+    saved_at_epoch  INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_saved_words_date  ON saved_words(saved_date, saved_at_epoch DESC);
+CREATE INDEX IF NOT EXISTS idx_saved_words_epoch ON saved_words(saved_at_epoch DESC);
+"#;
+
+const FILE_PRAGMAS_SQL: &str = r#"
+PRAGMA journal_mode = WAL;
+PRAGMA synchronous = NORMAL;
+PRAGMA foreign_keys = ON;
+PRAGMA busy_timeout = 5000;
+"#;
+
+const MEMORY_PRAGMAS_SQL: &str = r#"
+PRAGMA foreign_keys = ON;
+"#;
+
+const MONTH_ABBRS: [&str; 12] = [
+    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+];
+
+/// Resolves `%APPDATA%\Glossa\wordbook.db`.
+pub fn default_db_path() -> Result<PathBuf, GlossaError> {
+    let app_data = std::env::var_os("APPDATA").ok_or_else(|| {
+        GlossaError::new(
+            ErrorCode::Database,
+            "APPDATA is not set, so the Glossa wordbook folder cannot be located.",
+        )
+    })?;
+    Ok(PathBuf::from(app_data)
+        .join(CONFIG_DIR_NAME)
+        .join(WORDBOOK_FILE_NAME))
+}
+
+/// Trims surrounding whitespace and truncates `term` safely along UTF-8 character boundaries to at
+/// most `max_chars` scalar values.
+pub fn truncate_term(term: &str, max_chars: usize) -> &str {
+    let trimmed = term.trim();
+    match trimmed.char_indices().nth(max_chars) {
+        Some((byte_idx, _)) => trimmed[..byte_idx].trim_end(),
+        None => trimmed,
+    }
+}
+
+/// Builds a SQL `LIKE` substring pattern (`%...%`) with literal `\`, `%`, and `_` escaped for
+/// `ESCAPE '\'`.
+pub fn escape_like_pattern(raw: &str) -> String {
+    let mut escaped = String::with_capacity(raw.len() + 2);
+    escaped.push('%');
+    for ch in raw.chars() {
+        match ch {
+            '\\' | '%' | '_' => {
+                escaped.push('\\');
+                escaped.push(ch);
+            }
+            other => escaped.push(other),
+        }
+    }
+    escaped.push('%');
+    escaped
+}
+
+/// Maps a local ISO date (`YYYY-MM-DD`) into its UI bucket and English label.
+pub fn format_date_bucket(saved_date: &str, today: &str, yesterday: &str) -> (DateBucket, String) {
+    if saved_date == today {
+        return (DateBucket::Today, "Today".to_owned());
+    }
+    if saved_date == yesterday {
+        return (DateBucket::Yesterday, "Yesterday".to_owned());
+    }
+    (DateBucket::Earlier, format_earlier_date_label(saved_date))
+}
+
+fn format_earlier_date_label(saved_date: &str) -> String {
+    let mut parts = saved_date.split('-');
+    let (Some(_year), Some(month_str), Some(day_str), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return fallback_date_label(saved_date);
+    };
+
+    let Ok(month) = month_str.parse::<usize>() else {
+        return fallback_date_label(saved_date);
+    };
+    let Ok(day) = day_str.parse::<u32>() else {
+        return fallback_date_label(saved_date);
+    };
+
+    if !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        return fallback_date_label(saved_date);
+    }
+
+    format!("{} {day}", MONTH_ABBRS[month - 1])
+}
+
+fn fallback_date_label(saved_date: &str) -> String {
+    if saved_date.is_empty() {
+        "Earlier".to_owned()
+    } else {
+        saved_date.to_owned()
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct LocalClock<'a> {
+    today: &'a str,
+    yesterday: &'a str,
+    epoch: i64,
+}
+
+fn db_error(err: rusqlite::Error) -> GlossaError {
+    GlossaError::new(ErrorCode::Database, format!("Wordbook database error: {err}"))
+}
+
+fn query_local_clock(conn: &Connection) -> Result<(String, String, i64), GlossaError> {
+    conn.query_row(
+        "SELECT date('now', 'localtime'), date('now', 'localtime', '-1 day'), CAST(strftime('%s', 'now') AS INTEGER)",
+        [],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+    )
+    .map_err(db_error)
+}
+
+fn map_word_row(row: &Row<'_>, today: &str, yesterday: &str) -> rusqlite::Result<WordEntry> {
+    let saved_date: String = row.get(5)?;
+    let (group, date_label) = format_date_bucket(&saved_date, today, yesterday);
+    Ok(WordEntry {
+        id: row.get(0)?,
+        term: row.get(1)?,
+        phonetic: row.get(2)?,
+        pos: row.get(3)?,
+        meaning: row.get(4)?,
+        group,
+        date_label,
+    })
+}
+
+/// Thread-safe handle to the local Glossa SQLite wordbook.
+pub struct WordbookDb {
+    conn: Mutex<Connection>,
+    path: Option<PathBuf>,
+}
+
+impl WordbookDb {
+    /// Opens `%APPDATA%\Glossa\wordbook.db`, creating the folder and schema if missing.
+    pub fn from_env() -> Result<Self, GlossaError> {
+        let path = default_db_path()?;
+        Self::open(path)
+    }
+
+    /// Opens a file-backed SQLite wordbook at `path` with WAL mode enabled.
+    pub fn open(path: impl AsRef<Path>) -> Result<Self, GlossaError> {
+        let path = path.as_ref().to_path_buf();
+        if let Some(dir) = path.parent() {
+            if !dir.as_os_str().is_empty() {
+                fs::create_dir_all(dir).map_err(|err| {
+                    GlossaError::new(
+                        ErrorCode::Database,
+                        format!(
+                            "Failed to create wordbook directory {}: {err}",
+                            dir.display()
+                        ),
+                    )
+                })?;
+            }
+        }
+
+        let conn = Connection::open(&path).map_err(db_error)?;
+        conn.execute_batch(FILE_PRAGMAS_SQL).map_err(db_error)?;
+        conn.execute_batch(SCHEMA_SQL).map_err(db_error)?;
+
+        Ok(Self {
+            conn: Mutex::new(conn),
+            path: Some(path),
+        })
+    }
+
+    /// Opens an isolated in-memory SQLite wordbook for unit tests.
+    pub fn open_in_memory() -> Result<Self, GlossaError> {
+        let conn = Connection::open_in_memory().map_err(db_error)?;
+        conn.execute_batch(MEMORY_PRAGMAS_SQL).map_err(db_error)?;
+        conn.execute_batch(SCHEMA_SQL).map_err(db_error)?;
+
+        Ok(Self {
+            conn: Mutex::new(conn),
+            path: None,
+        })
+    }
+
+    pub fn path(&self) -> Option<&Path> {
+        self.path.as_deref()
+    }
+
+    fn lock_conn(&self) -> MutexGuard<'_, Connection> {
+        self.conn.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Saves a word or updates an existing case-insensitive match in-place, lifting its date and
+    /// timestamp into `Today`.
+    pub fn save_word(
+        &self,
+        term: &str,
+        meaning: &str,
+        phonetic: Option<&str>,
+        pos: Option<&str>,
+    ) -> Result<WordEntry, GlossaError> {
+        let conn = self.lock_conn();
+        let (today, yesterday, epoch) = query_local_clock(&conn)?;
+        let clock = LocalClock {
+            today: &today,
+            yesterday: &yesterday,
+            epoch,
+        };
+        Self::save_word_on_conn(&conn, term, meaning, phonetic, pos, &today, clock)
+    }
+
+    fn save_word_on_conn(
+        conn: &Connection,
+        term: &str,
+        meaning: &str,
+        phonetic: Option<&str>,
+        pos: Option<&str>,
+        saved_date: &str,
+        clock: LocalClock<'_>,
+    ) -> Result<WordEntry, GlossaError> {
+        let clean_term = truncate_term(term, MAX_TERM_CHARS);
+        if clean_term.is_empty() {
+            return Err(GlossaError::new(
+                ErrorCode::EmptyInput,
+                "Word cannot be empty.",
+            ));
+        }
+
+        let clean_meaning = meaning.trim();
+        if clean_meaning.is_empty() {
+            return Err(GlossaError::new(
+                ErrorCode::EmptyInput,
+                "Meaning cannot be empty.",
+            ));
+        }
+
+        let term_lower = clean_term.to_lowercase();
+        let clean_phonetic = phonetic.map(str::trim).unwrap_or("");
+        let clean_pos = pos.map(str::trim).unwrap_or("");
+
+        conn.query_row(
+            r#"
+            INSERT INTO saved_words (
+                term,
+                term_lower,
+                phonetic,
+                part_of_speech,
+                meaning,
+                saved_date,
+                saved_at_epoch
+            )
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+            ON CONFLICT(term_lower) DO UPDATE SET
+                term = excluded.term,
+                meaning = excluded.meaning,
+                phonetic = CASE
+                    WHEN excluded.phonetic <> '' THEN excluded.phonetic
+                    ELSE saved_words.phonetic
+                END,
+                part_of_speech = CASE
+                    WHEN excluded.part_of_speech <> '' THEN excluded.part_of_speech
+                    ELSE saved_words.part_of_speech
+                END,
+                saved_date = excluded.saved_date,
+                saved_at_epoch = excluded.saved_at_epoch
+            RETURNING id, term, phonetic, part_of_speech, meaning, saved_date
+            "#,
+            params![
+                clean_term,
+                term_lower,
+                clean_phonetic,
+                clean_pos,
+                clean_meaning,
+                saved_date,
+                clock.epoch,
+            ],
+            |row| map_word_row(row, clock.today, clock.yesterday),
+        )
+        .map_err(db_error)
+    }
+
+    /// Queries saved words ordered newest-first (capped at [`WORDBOOK_QUERY_LIMIT`]), filtered by
+    /// `All` or `Today` and optional case-insensitive substring matching across `term` and
+    /// `meaning`.
+    pub fn query_wordbook(
+        &self,
+        query: &str,
+        filter: WordbookFilter,
+    ) -> Result<WordbookPayload, GlossaError> {
+        let conn = self.lock_conn();
+        let (today, yesterday, _) = query_local_clock(&conn)?;
+        Self::query_wordbook_on_conn(&conn, query, filter, &today, &yesterday)
+    }
+
+    fn query_wordbook_on_conn(
+        conn: &Connection,
+        query: &str,
+        filter: WordbookFilter,
+        today: &str,
+        yesterday: &str,
+    ) -> Result<WordbookPayload, GlossaError> {
+        let trimmed_query = query.trim();
+        let limit = WORDBOOK_QUERY_LIMIT as i64;
+
+        let (total_count, items) = match (filter, trimmed_query.is_empty()) {
+            (WordbookFilter::All, true) => {
+                let count: i64 = conn
+                    .query_row("SELECT COUNT(*) FROM saved_words", [], |row| row.get(0))
+                    .map_err(db_error)?;
+                let mut stmt = conn
+                    .prepare(
+                        r#"
+                        SELECT id, term, phonetic, part_of_speech, meaning, saved_date
+                        FROM saved_words
+                        ORDER BY saved_at_epoch DESC, id DESC
+                        LIMIT ?1
+                        "#,
+                    )
+                    .map_err(db_error)?;
+                let rows = stmt
+                    .query_map(params![limit], |row| map_word_row(row, today, yesterday))
+                    .map_err(db_error)?;
+                let items = collect_rows(rows)?;
+                (count, items)
+            }
+            (WordbookFilter::Today, true) => {
+                let count: i64 = conn
+                    .query_row(
+                        "SELECT COUNT(*) FROM saved_words WHERE saved_date = ?1",
+                        params![today],
+                        |row| row.get(0),
+                    )
+                    .map_err(db_error)?;
+                let mut stmt = conn
+                    .prepare(
+                        r#"
+                        SELECT id, term, phonetic, part_of_speech, meaning, saved_date
+                        FROM saved_words
+                        WHERE saved_date = ?1
+                        ORDER BY saved_at_epoch DESC, id DESC
+                        LIMIT ?2
+                        "#,
+                    )
+                    .map_err(db_error)?;
+                let rows = stmt
+                    .query_map(params![today, limit], |row| {
+                        map_word_row(row, today, yesterday)
+                    })
+                    .map_err(db_error)?;
+                let items = collect_rows(rows)?;
+                (count, items)
+            }
+            (WordbookFilter::All, false) => {
+                let pattern = escape_like_pattern(&trimmed_query.to_lowercase());
+                let count: i64 = conn
+                    .query_row(
+                        r#"
+                        SELECT COUNT(*)
+                        FROM saved_words
+                        WHERE term_lower LIKE ?1 ESCAPE '\' OR LOWER(meaning) LIKE ?1 ESCAPE '\'
+                        "#,
+                        params![&pattern],
+                        |row| row.get(0),
+                    )
+                    .map_err(db_error)?;
+                let mut stmt = conn
+                    .prepare(
+                        r#"
+                        SELECT id, term, phonetic, part_of_speech, meaning, saved_date
+                        FROM saved_words
+                        WHERE term_lower LIKE ?1 ESCAPE '\' OR LOWER(meaning) LIKE ?1 ESCAPE '\'
+                        ORDER BY saved_at_epoch DESC, id DESC
+                        LIMIT ?2
+                        "#,
+                    )
+                    .map_err(db_error)?;
+                let rows = stmt
+                    .query_map(params![&pattern, limit], |row| {
+                        map_word_row(row, today, yesterday)
+                    })
+                    .map_err(db_error)?;
+                let items = collect_rows(rows)?;
+                (count, items)
+            }
+            (WordbookFilter::Today, false) => {
+                let pattern = escape_like_pattern(&trimmed_query.to_lowercase());
+                let count: i64 = conn
+                    .query_row(
+                        r#"
+                        SELECT COUNT(*)
+                        FROM saved_words
+                        WHERE saved_date = ?1
+                          AND (term_lower LIKE ?2 ESCAPE '\' OR LOWER(meaning) LIKE ?2 ESCAPE '\')
+                        "#,
+                        params![today, &pattern],
+                        |row| row.get(0),
+                    )
+                    .map_err(db_error)?;
+                let mut stmt = conn
+                    .prepare(
+                        r#"
+                        SELECT id, term, phonetic, part_of_speech, meaning, saved_date
+                        FROM saved_words
+                        WHERE saved_date = ?1
+                          AND (term_lower LIKE ?2 ESCAPE '\' OR LOWER(meaning) LIKE ?2 ESCAPE '\')
+                        ORDER BY saved_at_epoch DESC, id DESC
+                        LIMIT ?3
+                        "#,
+                    )
+                    .map_err(db_error)?;
+                let rows = stmt
+                    .query_map(params![today, &pattern, limit], |row| {
+                        map_word_row(row, today, yesterday)
+                    })
+                    .map_err(db_error)?;
+                let items = collect_rows(rows)?;
+                (count, items)
+            }
+        };
+
+        Ok(WordbookPayload {
+            items,
+            total_count: u64::try_from(total_count).unwrap_or(0),
+        })
+    }
+
+    /// Deletes a saved word by primary key, returning [`ErrorCode::InvalidInput`] for non-positive
+    /// ids and [`ErrorCode::NotFound`] when no row matches.
+    pub fn delete_word(&self, id: i64) -> Result<(), GlossaError> {
+        if id <= 0 {
+            return Err(GlossaError::new(
+                ErrorCode::InvalidInput,
+                format!("Word id {id} is not valid."),
+            ));
+        }
+
+        let conn = self.lock_conn();
+        let affected = conn
+            .execute("DELETE FROM saved_words WHERE id = ?1", params![id])
+            .map_err(db_error)?;
+        if affected == 0 {
+            return Err(GlossaError::new(
+                ErrorCode::NotFound,
+                format!("Word id {id} was not found."),
+            ));
+        }
+        Ok(())
+    }
+}
+
+fn collect_rows(
+    rows: impl Iterator<Item = rusqlite::Result<WordEntry>>,
+) -> Result<Vec<WordEntry>, GlossaError> {
+    let mut items = Vec::new();
+    for row in rows {
+        items.push(row.map_err(db_error)?);
+    }
+    Ok(items)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::thread;
+
+    use super::*;
+
+    struct SeedRow<'a> {
+        term: &'a str,
+        meaning: &'a str,
+        phonetic: Option<&'a str>,
+        pos: Option<&'a str>,
+        saved_date: &'a str,
+        saved_at_epoch: i64,
+    }
+
+    fn seed_entry(
+        db: &WordbookDb,
+        row: SeedRow<'_>,
+        today: &str,
+        yesterday: &str,
+    ) -> WordEntry {
+        let conn = db.lock_conn();
+        WordbookDb::save_word_on_conn(
+            &conn,
+            row.term,
+            row.meaning,
+            row.phonetic,
+            row.pos,
+            row.saved_date,
+            LocalClock {
+                today,
+                yesterday,
+                epoch: row.saved_at_epoch,
+            },
+        )
+        .expect("seed entry")
+    }
+
+    #[test]
+    fn schema_matches_architecture_exactly() {
+        let db = WordbookDb::open_in_memory().expect("open in-memory");
+        let conn = db.lock_conn();
+
+        let mut col_stmt = conn
+            .prepare("PRAGMA table_info(saved_words)")
+            .expect("table_info");
+        let cols: Vec<String> = col_stmt
+            .query_map([], |row| row.get::<_, String>(1))
+            .expect("query columns")
+            .map(|r| r.expect("col"))
+            .collect();
+
+        assert_eq!(
+            cols,
+            vec![
+                "id",
+                "term",
+                "term_lower",
+                "phonetic",
+                "part_of_speech",
+                "meaning",
+                "saved_date",
+                "saved_at_epoch",
+            ]
+        );
+        assert!(!cols.iter().any(|c| c == "source_app" || c == "mastered"));
+
+        let mut idx_stmt = conn
+            .prepare(
+                "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'saved_words'",
+            )
+            .expect("indexes");
+        let indexes: Vec<String> = idx_stmt
+            .query_map([], |row| row.get::<_, String>(0))
+            .expect("query indexes")
+            .map(|r| r.expect("idx"))
+            .collect();
+
+        assert!(indexes.iter().any(|n| n == "idx_saved_words_date"));
+        assert!(indexes.iter().any(|n| n == "idx_saved_words_epoch"));
+    }
+
+    #[test]
+    fn file_backed_db_configures_wal_and_persists_across_reopen() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db_path = dir.path().join(CONFIG_DIR_NAME).join(WORDBOOK_FILE_NAME);
+
+        {
+            let db = WordbookDb::open(&db_path).expect("open file db");
+            assert_eq!(db.path(), Some(db_path.as_path()));
+
+            {
+                let conn = db.lock_conn();
+                let journal_mode: String = conn
+                    .query_row("PRAGMA journal_mode", [], |r| r.get(0))
+                    .expect("journal_mode");
+                let synchronous: i64 = conn
+                    .query_row("PRAGMA synchronous", [], |r| r.get(0))
+                    .expect("synchronous");
+                let foreign_keys: i64 = conn
+                    .query_row("PRAGMA foreign_keys", [], |r| r.get(0))
+                    .expect("foreign_keys");
+
+                assert_eq!(journal_mode.to_lowercase(), "wal");
+                assert_eq!(synchronous, 1); // NORMAL
+                assert_eq!(foreign_keys, 1); // ON
+            }
+
+            let saved = db
+                .save_word("caveat", "Catatan peringatan", Some("/ˈkæv.i.æt/"), Some("noun"))
+                .expect("save");
+            assert_eq!(saved.group, DateBucket::Today);
+            assert_eq!(saved.date_label, "Today");
+        }
+
+        let reopened = WordbookDb::open(&db_path).expect("reopen file db");
+        let payload = reopened
+            .query_wordbook("", WordbookFilter::All)
+            .expect("query");
+        assert_eq!(payload.total_count, 1);
+        assert_eq!(payload.items[0].term, "caveat");
+        assert_eq!(payload.items[0].phonetic, "/ˈkæv.i.æt/");
+        assert_eq!(payload.items[0].pos, "noun");
+    }
+
+    #[test]
+    fn default_db_path_points_to_appdata_glossa_wordbook() {
+        let Ok(path) = default_db_path() else {
+            return;
+        };
+        assert!(path.ends_with(Path::new(CONFIG_DIR_NAME).join(WORDBOOK_FILE_NAME)));
+    }
+
+    #[test]
+    fn save_word_rejects_empty_and_whitespace_inputs() {
+        let db = WordbookDb::open_in_memory().expect("open");
+
+        for (term, meaning) in [("", "arti"), ("   \t\n ", "arti"), ("term", ""), ("term", "   ")] {
+            let err = db
+                .save_word(term, meaning, None, None)
+                .expect_err("empty input must fail");
+            assert_eq!(err.code, ErrorCode::EmptyInput);
+        }
+    }
+
+    #[test]
+    fn save_word_truncates_multibyte_utf8_safely_at_240_chars() {
+        let db = WordbookDb::open_in_memory().expect("open");
+
+        // Mix 2-byte, 3-byte, and 4-byte UTF-8 characters beyond 240 scalar values.
+        let long_term = format!("  {}  ", "é日\u{10400}".repeat(90));
+        let saved = db
+            .save_word(&long_term, "  Arti panjang  ", Some(" /test/ "), Some(" noun "))
+            .expect("save");
+
+        assert_eq!(saved.term.chars().count(), MAX_TERM_CHARS);
+        assert_eq!(saved.meaning, "Arti panjang");
+        assert_eq!(saved.phonetic, "/test/");
+        assert_eq!(saved.pos, "noun");
+
+        // Exactly 240 chars must stay intact.
+        let exact = "a".repeat(MAX_TERM_CHARS);
+        let saved_exact = db.save_word(&exact, "exact meaning", None, None).expect("save");
+        assert_eq!(saved_exact.term, exact);
+    }
+
+    #[test]
+    fn save_word_upserts_case_insensitively_and_lifts_to_today() {
+        let db = WordbookDb::open_in_memory().expect("open");
+
+        let original = seed_entry(
+            &db,
+            SeedRow {
+                term: "idempotent",
+                meaning: "Makna lama",
+                phonetic: Some("/ˌaɪ.dɛmˈpoʊ.tənt/"),
+                pos: Some("adjective"),
+                saved_date: "2026-11-10",
+                saved_at_epoch: 1_700_000_000,
+            },
+            "2026-11-27",
+            "2026-11-26",
+        );
+        assert_eq!(original.group, DateBucket::Earlier);
+        assert_eq!(original.date_label, "Nov 10");
+
+        // Re-save with different casing and empty optional fields: must preserve existing metadata
+        // while updating term casing, meaning, and lifting date into Today.
+        let updated = db
+            .save_word("Idempotent", "Operasi berulang yang aman", None, Some("  "))
+            .expect("upsert");
+
+        assert_eq!(updated.id, original.id);
+        assert_eq!(updated.term, "Idempotent");
+        assert_eq!(updated.meaning, "Operasi berulang yang aman");
+        assert_eq!(updated.phonetic, "/ˌaɪ.dɛmˈpoʊ.tənt/");
+        assert_eq!(updated.pos, "adjective");
+        assert_eq!(updated.group, DateBucket::Today);
+        assert_eq!(updated.date_label, "Today");
+
+        let all = db.query_wordbook("", WordbookFilter::All).expect("query all");
+        assert_eq!(all.total_count, 1);
+        assert_eq!(all.items.len(), 1);
+
+        let today_only = db
+            .query_wordbook("", WordbookFilter::Today)
+            .expect("query today");
+        assert_eq!(today_only.total_count, 1);
+        assert_eq!(today_only.items[0].id, original.id);
+
+        // Non-empty phonetic and pos overwrite existing values.
+        let refreshed = db
+            .save_word("IDEMPOTENT", "Arti baru", Some("/new/"), Some("adj."))
+            .expect("second upsert");
+        assert_eq!(refreshed.id, original.id);
+        assert_eq!(refreshed.phonetic, "/new/");
+        assert_eq!(refreshed.pos, "adj.");
+    }
+
+    #[test]
+    fn query_wordbook_orders_chronologically_and_applies_date_buckets_and_today_filter() {
+        let db = WordbookDb::open_in_memory().expect("open");
+        let today = "2026-11-27";
+        let yesterday = "2026-11-26";
+
+        for (term, meaning, saved_date, epoch) in [
+            ("alpha", "pertama", "2026-01-05", 100),
+            ("beta", "kedua", "2026-11-19", 200),
+            ("gamma", "ketiga", yesterday, 300),
+            ("delta", "keempat", today, 400),
+            ("epsilon", "kelima", today, 500),
+        ] {
+            seed_entry(
+                &db,
+                SeedRow {
+                    term,
+                    meaning,
+                    phonetic: None,
+                    pos: None,
+                    saved_date,
+                    saved_at_epoch: epoch,
+                },
+                today,
+                yesterday,
+            );
+        }
+
+        let conn = db.lock_conn();
+        let all = WordbookDb::query_wordbook_on_conn(
+            &conn,
+            "",
+            WordbookFilter::All,
+            today,
+            yesterday,
+        )
+        .expect("query all");
+
+        assert_eq!(all.total_count, 5);
+        let summary: Vec<(&str, DateBucket, &str)> = all
+            .items
+            .iter()
+            .map(|e| (e.term.as_str(), e.group, e.date_label.as_str()))
+            .collect();
+        assert_eq!(
+            summary,
+            vec![
+                ("epsilon", DateBucket::Today, "Today"),
+                ("delta", DateBucket::Today, "Today"),
+                ("gamma", DateBucket::Yesterday, "Yesterday"),
+                ("beta", DateBucket::Earlier, "Nov 19"),
+                ("alpha", DateBucket::Earlier, "Jan 5"),
+            ]
+        );
+
+        let today_payload = WordbookDb::query_wordbook_on_conn(
+            &conn,
+            "",
+            WordbookFilter::Today,
+            today,
+            yesterday,
+        )
+        .expect("query today");
+        assert_eq!(today_payload.total_count, 2);
+        let today_terms: Vec<&str> = today_payload
+            .items
+            .iter()
+            .map(|e| e.term.as_str())
+            .collect();
+        assert_eq!(today_terms, vec!["epsilon", "delta"]);
+
+        let today_filtered = WordbookDb::query_wordbook_on_conn(
+            &conn,
+            "del",
+            WordbookFilter::Today,
+            today,
+            yesterday,
+        )
+        .expect("query today filtered");
+        assert_eq!(today_filtered.total_count, 1);
+        assert_eq!(today_filtered.items[0].term, "delta");
+    }
+
+    #[test]
+    fn query_wordbook_escapes_like_wildcards_and_searches_term_and_meaning() {
+        let db = WordbookDb::open_in_memory().expect("open");
+
+        db.save_word("100% uptime", "Waktu aktif penuh", None, None)
+            .expect("save percent");
+        db.save_word("retry_handler", "Penangan coba ulang", None, None)
+            .expect("save underscore");
+        db.save_word(r"path\segment", "Bagian jalur berkas", None, None)
+            .expect("save backslash");
+        db.save_word("caveat", "Catatan peringatan penting", None, None)
+            .expect("save caveat");
+
+        let pct = db
+            .query_wordbook("100%", WordbookFilter::All)
+            .expect("search 100%");
+        assert_eq!(pct.total_count, 1);
+        assert_eq!(pct.items[0].term, "100% uptime");
+
+        let bare_pct = db
+            .query_wordbook("%", WordbookFilter::All)
+            .expect("search %");
+        assert_eq!(bare_pct.total_count, 1);
+        assert_eq!(bare_pct.items[0].term, "100% uptime");
+
+        let underscore = db
+            .query_wordbook("_handler", WordbookFilter::All)
+            .expect("search _handler");
+        assert_eq!(underscore.total_count, 1);
+        assert_eq!(underscore.items[0].term, "retry_handler");
+
+        let bare_underscore = db
+            .query_wordbook("_", WordbookFilter::All)
+            .expect("search _");
+        assert_eq!(bare_underscore.total_count, 1);
+        assert_eq!(bare_underscore.items[0].term, "retry_handler");
+
+        let backslash = db
+            .query_wordbook(r"\", WordbookFilter::All)
+            .expect("search backslash");
+        assert_eq!(backslash.total_count, 1);
+        assert_eq!(backslash.items[0].term, r"path\segment");
+
+        let by_meaning = db
+            .query_wordbook("PERINGATAN", WordbookFilter::All)
+            .expect("search meaning");
+        assert_eq!(by_meaning.total_count, 1);
+        assert_eq!(by_meaning.items[0].term, "caveat");
+
+        let by_term_upper = db
+            .query_wordbook("CAVEAT", WordbookFilter::All)
+            .expect("search term upper");
+        assert_eq!(by_term_upper.total_count, 1);
+        assert_eq!(by_term_upper.items[0].term, "caveat");
+    }
+
+    #[test]
+    fn query_wordbook_enforces_300_item_cap_with_accurate_total_count() {
+        let db = WordbookDb::open_in_memory().expect("open");
+        let today = "2026-11-27";
+        let yesterday = "2026-11-26";
+
+        for i in 1..=305 {
+            let term = format!("word-{i:03}");
+            let meaning = format!("meaning-{i:03}");
+            seed_entry(
+                &db,
+                SeedRow {
+                    term: &term,
+                    meaning: &meaning,
+                    phonetic: None,
+                    pos: None,
+                    saved_date: today,
+                    saved_at_epoch: 1_700_000_000 + i,
+                },
+                today,
+                yesterday,
+            );
+        }
+
+        let conn = db.lock_conn();
+        let payload = WordbookDb::query_wordbook_on_conn(
+            &conn,
+            "",
+            WordbookFilter::All,
+            today,
+            yesterday,
+        )
+        .expect("query");
+        assert_eq!(payload.items.len(), WORDBOOK_QUERY_LIMIT);
+        assert_eq!(payload.total_count, 305);
+        assert_eq!(payload.items[0].term, "word-305");
+        assert_eq!(payload.items[WORDBOOK_QUERY_LIMIT - 1].term, "word-006");
+    }
+
+    #[test]
+    fn delete_word_validates_id_and_updates_total_count() {
+        let db = WordbookDb::open_in_memory().expect("open");
+
+        assert_eq!(
+            db.delete_word(0).expect_err("id 0 invalid").code,
+            ErrorCode::InvalidInput
+        );
+        assert_eq!(
+            db.delete_word(-42).expect_err("negative id invalid").code,
+            ErrorCode::InvalidInput
+        );
+        assert_eq!(
+            db.delete_word(999).expect_err("missing id").code,
+            ErrorCode::NotFound
+        );
+
+        let first = db.save_word("first", "pertama", None, None).expect("first");
+        let second = db.save_word("second", "kedua", None, None).expect("second");
+
+        db.delete_word(first.id).expect("delete first");
+        assert_eq!(
+            db.delete_word(first.id).expect_err("already deleted").code,
+            ErrorCode::NotFound
+        );
+
+        let payload = db.query_wordbook("", WordbookFilter::All).expect("query");
+        assert_eq!(payload.total_count, 1);
+        assert_eq!(payload.items[0].id, second.id);
+    }
+
+    #[test]
+    fn empty_wordbook_returns_empty_payload() {
+        let db = WordbookDb::open_in_memory().expect("open");
+
+        let all = db.query_wordbook("", WordbookFilter::All).expect("all");
+        assert!(all.items.is_empty());
+        assert_eq!(all.total_count, 0);
+
+        let today = db.query_wordbook("anything", WordbookFilter::Today).expect("today");
+        assert!(today.items.is_empty());
+        assert_eq!(today.total_count, 0);
+    }
+
+    #[test]
+    fn concurrent_saves_and_queries_are_thread_safe() {
+        let db = Arc::new(WordbookDb::open_in_memory().expect("open"));
+        let mut handles = Vec::new();
+
+        for worker in 0..4 {
+            let shared = Arc::clone(&db);
+            handles.push(thread::spawn(move || {
+                for idx in 0..15 {
+                    let term = format!("term-{worker}-{idx}");
+                    shared
+                        .save_word(&term, "arti bersama", None, None)
+                        .expect("concurrent save");
+                    let _ = shared
+                        .query_wordbook("term-", WordbookFilter::All)
+                        .expect("concurrent query");
+                }
+            }));
+        }
+
+        for handle in handles {
+            handle.join().expect("thread join");
+        }
+
+        let payload = db.query_wordbook("", WordbookFilter::All).expect("final query");
+        assert_eq!(payload.total_count, 60);
+    }
+
+    #[test]
+    fn format_date_bucket_formats_all_months_and_handles_invalid_strings() {
+        let expected_months = [
+            ("2026-01-01", "Jan 1"),
+            ("2026-02-09", "Feb 9"),
+            ("2026-03-10", "Mar 10"),
+            ("2026-04-15", "Apr 15"),
+            ("2026-05-20", "May 20"),
+            ("2026-06-30", "Jun 30"),
+            ("2026-07-04", "Jul 4"),
+            ("2026-08-17", "Aug 17"),
+            ("2026-09-25", "Sep 25"),
+            ("2026-10-31", "Oct 31"),
+            ("2026-11-19", "Nov 19"),
+            ("2026-12-25", "Dec 25"),
+        ];
+
+        for (iso, label) in expected_months {
+            assert_eq!(
+                format_date_bucket(iso, "2026-11-27", "2026-11-26"),
+                (DateBucket::Earlier, label.to_owned())
+            );
+        }
+
+        assert_eq!(
+            format_date_bucket("2026-11-27", "2026-11-27", "2026-11-26"),
+            (DateBucket::Today, "Today".to_owned())
+        );
+        assert_eq!(
+            format_date_bucket("2026-11-26", "2026-11-27", "2026-11-26"),
+            (DateBucket::Yesterday, "Yesterday".to_owned())
+        );
+        assert_eq!(
+            format_date_bucket("invalid-date", "2026-11-27", "2026-11-26"),
+            (DateBucket::Earlier, "invalid-date".to_owned())
+        );
+        assert_eq!(
+            format_date_bucket("", "2026-11-27", "2026-11-26"),
+            (DateBucket::Earlier, "Earlier".to_owned())
+        );
+    }
+}
