@@ -12,6 +12,7 @@ pub mod sanitizer;
 pub mod tech_shield;
 pub mod tone_style;
 
+use std::collections::{HashMap, VecDeque};
 use std::future::Future;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -22,6 +23,9 @@ use crate::config::{AiProviderConfig, Direction, ReplyTone, TranslationProvider}
 use crate::ipc::{ErrorCode, GlossaError, TranslateRequest, TranslateResponse};
 use crate::translator::gtx_client::{GtxClient, GtxOutput};
 use crate::translator::llm_client::LlmClient;
+
+/// Maximum number of raw provider translations retained in RAM before FIFO eviction.
+pub const MAX_TRANSLATION_CACHE_ENTRIES: usize = 256;
 
 #[derive(Debug, Clone)]
 struct ActiveRequest {
@@ -133,13 +137,138 @@ impl From<GtxOutput> for ProviderTranslation {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum CacheDirection {
+    EnId,
+    IdEn,
+}
+
+impl From<Direction> for CacheDirection {
+    fn from(value: Direction) -> Self {
+        match value {
+            Direction::EnId => Self::EnId,
+            Direction::IdEn => Self::IdEn,
+        }
+    }
+}
+
+/// Deterministic lookup key for [`TranslationCache`].
+///
+/// For Google GTX, tone is intentionally omitted because raw neutral GTX output is cached prior
+/// to deterministic English tone styling (`tone_style::apply_english_tone`). Non-GTX LLM
+/// providers include endpoint, model, and tone in `provider_tag`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct TranslationCacheKey {
+    provider_tag: String,
+    direction: CacheDirection,
+    tech_safe: bool,
+    masked_text: String,
+}
+
+impl TranslationCacheKey {
+    fn new(
+        ai_config: &AiProviderConfig,
+        direction: Direction,
+        tech_safe: bool,
+        masked_text: &str,
+        tone: ReplyTone,
+    ) -> Self {
+        Self {
+            provider_tag: provider_cache_tag(ai_config, tone),
+            direction: direction.into(),
+            tech_safe,
+            masked_text: masked_text.to_owned(),
+        }
+    }
+}
+
+fn provider_cache_tag(cfg: &AiProviderConfig, tone: ReplyTone) -> String {
+    let tone_tag = match tone {
+        ReplyTone::Casual => "casual",
+        ReplyTone::Formal => "formal",
+    };
+    match cfg.provider {
+        TranslationProvider::Gtx => "gtx".to_owned(),
+        TranslationProvider::Gemini => format!("gemini:{}:{tone_tag}", cfg.model.trim()),
+        TranslationProvider::OpenaiCompatible => format!(
+            "openai-compatible:{}:{}:{tone_tag}",
+            cfg.endpoint.trim(),
+            cfg.model.trim()
+        ),
+        TranslationProvider::Ollama => format!(
+            "ollama:{}:{}:{tone_tag}",
+            cfg.endpoint.trim(),
+            cfg.model.trim()
+        ),
+    }
+}
+
+/// Bounded in-memory FIFO cache preventing redundant network requests for repeated phrases
+/// and GTX Casual/Formal tone switches.
+#[derive(Debug)]
+pub struct TranslationCache {
+    capacity: usize,
+    entries: HashMap<TranslationCacheKey, ProviderTranslation>,
+    order: VecDeque<TranslationCacheKey>,
+}
+
+impl Default for TranslationCache {
+    fn default() -> Self {
+        Self::with_capacity(MAX_TRANSLATION_CACHE_ENTRIES)
+    }
+}
+
+impl TranslationCache {
+    pub fn with_capacity(capacity: usize) -> Self {
+        let prealloc = capacity.min(MAX_TRANSLATION_CACHE_ENTRIES);
+        Self {
+            capacity,
+            entries: HashMap::with_capacity(prealloc),
+            order: VecDeque::with_capacity(prealloc),
+        }
+    }
+
+    pub fn get(&self, key: &TranslationCacheKey) -> Option<ProviderTranslation> {
+        self.entries.get(key).cloned()
+    }
+
+    pub fn insert(&mut self, key: TranslationCacheKey, value: ProviderTranslation) {
+        if self.capacity == 0 {
+            return;
+        }
+        if let Some(existing) = self.entries.get_mut(&key) {
+            *existing = value;
+            return;
+        }
+        while self.entries.len() >= self.capacity {
+            let Some(oldest) = self.order.pop_front() else {
+                break;
+            };
+            self.entries.remove(&oldest);
+        }
+        self.order.push_back(key.clone());
+        self.entries.insert(key, value);
+    }
+
+    #[allow(dead_code)]
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    #[allow(dead_code)]
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+}
+
 /// High-level async translation service coordinating sanitization, Tech-Safe masking,
-/// language detection, cancellation, and GTX/LLM execution.
+/// language detection, cancellation, bounded RAM caching, and GTX/LLM execution.
 #[derive(Debug, Clone)]
 pub struct TranslatorService {
     gtx: GtxClient,
     llm: LlmClient,
     registry: CancellationRegistry,
+    cache: Arc<Mutex<TranslationCache>>,
 }
 
 impl TranslatorService {
@@ -148,6 +277,7 @@ impl TranslatorService {
             gtx: GtxClient::new()?,
             llm: LlmClient::new()?,
             registry: CancellationRegistry::new(),
+            cache: Arc::new(Mutex::new(TranslationCache::default())),
         })
     }
 
@@ -158,6 +288,20 @@ impl TranslatorService {
 
     pub fn cancel(&self, req_id: u64) -> bool {
         self.registry.cancel(req_id)
+    }
+
+    fn cache_get(&self, key: &TranslationCacheKey) -> Option<ProviderTranslation> {
+        self.cache
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(key)
+    }
+
+    fn cache_insert(&self, key: TranslationCacheKey, value: ProviderTranslation) {
+        self.cache
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(key, value);
     }
 
     /// Runs the full translation pipeline for `req` against the configured provider.
@@ -172,8 +316,9 @@ impl TranslatorService {
         let cfg = ai_config.clone();
         let preserve_placeholders = req.tech_safe;
 
-        self.translate_with_runner(
+        self.translate_with_config_runner(
             req,
+            ai_config,
             direction_locked_by_user,
             move |payload, direction, tone| {
                 let gtx = gtx.clone();
@@ -182,13 +327,7 @@ impl TranslatorService {
                 async move {
                     match cfg.provider {
                         TranslationProvider::Gtx => {
-                            let mut output: ProviderTranslation =
-                                gtx.translate(&payload, direction).await?.into();
-                            if direction == Direction::IdEn {
-                                output.translated_text =
-                                    tone_style::apply_english_tone(&output.translated_text, tone);
-                            }
-                            Ok(output)
+                            Ok(gtx.translate(&payload, direction).await?.into())
                         }
                         TranslationProvider::OpenaiCompatible
                         | TranslationProvider::Gemini
@@ -215,10 +354,34 @@ impl TranslatorService {
         .await
     }
 
-    /// Executes the deterministic pipeline with an injected async provider runner.
+    /// Executes the deterministic pipeline with an injected async provider runner using default
+    /// GTX provider cache semantics.
+    #[allow(dead_code)]
     pub async fn translate_with_runner<F, Fut>(
         &self,
         req: TranslateRequest,
+        direction_locked_by_user: bool,
+        runner: F,
+    ) -> Result<TranslateResponse, GlossaError>
+    where
+        F: Fn(String, Direction, ReplyTone) -> Fut,
+        Fut: Future<Output = Result<ProviderTranslation, GlossaError>>,
+    {
+        self.translate_with_config_runner(
+            req,
+            &AiProviderConfig::default(),
+            direction_locked_by_user,
+            runner,
+        )
+        .await
+    }
+
+    /// Executes the deterministic pipeline with an injected async provider runner and explicit
+    /// provider config for cache key isolation and GTX post-cache tone styling.
+    pub async fn translate_with_config_runner<F, Fut>(
+        &self,
+        req: TranslateRequest,
+        ai_config: &AiProviderConfig,
         direction_locked_by_user: bool,
         runner: F,
     ) -> Result<TranslateResponse, GlossaError>
@@ -256,36 +419,74 @@ impl TranslatorService {
             .unwrap_or_else(|| cleaned.clone());
 
         let (token, _guard) = self.registry.register(req.req_id);
-        let mut raw_output = run_cancellable(
-            &token,
-            req.req_id,
-            runner(outbound_text.clone(), effective_direction, req.tone),
-        )
-        .await?;
+        let first_key = TranslationCacheKey::new(
+            ai_config,
+            effective_direction,
+            req.tech_safe,
+            &outbound_text,
+            req.tone,
+        );
+        let mut raw_output = match self.cache_get(&first_key) {
+            Some(cached) => cached,
+            None => {
+                let fetched = run_cancellable(
+                    &token,
+                    req.req_id,
+                    runner(outbound_text.clone(), effective_direction, req.tone),
+                )
+                .await?;
+                self.cache_insert(first_key, fetched.clone());
+                fetched
+            }
+        };
 
-        let mut translated_text = restore_if_needed(&raw_output.translated_text, protected.as_ref());
+        let raw_restored = restore_if_needed(&raw_output.translated_text, protected.as_ref());
 
         // Identical-Output Safety Net: if unlocked, cleaned has natural alphabetic words, and
         // the provider echoed the source unchanged, retry once in the opposite direction.
         if !direction_locked_by_user
             && has_alphabetic_natural_words(&cleaned)
-            && translated_text.trim().eq_ignore_ascii_case(cleaned.trim())
+            && raw_restored.trim().eq_ignore_ascii_case(cleaned.trim())
         {
             let flipped_direction = flip_direction(effective_direction);
-            let retry_raw = run_cancellable(
-                &token,
-                req.req_id,
-                runner(outbound_text, flipped_direction, req.tone),
-            )
-            .await?;
+            let retry_key = TranslationCacheKey::new(
+                ai_config,
+                flipped_direction,
+                req.tech_safe,
+                &outbound_text,
+                req.tone,
+            );
+            let retry_raw = match self.cache_get(&retry_key) {
+                Some(cached) => cached,
+                None => {
+                    let fetched = run_cancellable(
+                        &token,
+                        req.req_id,
+                        runner(outbound_text, flipped_direction, req.tone),
+                    )
+                    .await?;
+                    self.cache_insert(retry_key, fetched.clone());
+                    fetched
+                }
+            };
             let retry_restored = restore_if_needed(&retry_raw.translated_text, protected.as_ref());
             if !retry_restored.trim().eq_ignore_ascii_case(cleaned.trim()) {
                 effective_direction = flipped_direction;
                 detected_direction = Some(effective_direction);
                 raw_output = retry_raw;
-                translated_text = retry_restored;
             }
         }
+
+        // Apply deterministic English tone styling AFTER caching raw neutral GTX output so
+        // Casual <-> Formal toggles serve in 0ms with zero duplicate GTX network calls.
+        let final_masked = if ai_config.provider == TranslationProvider::Gtx
+            && effective_direction == Direction::IdEn
+        {
+            tone_style::apply_english_tone(&raw_output.translated_text, req.tone)
+        } else {
+            raw_output.translated_text
+        };
+        let translated_text = restore_if_needed(&final_masked, protected.as_ref());
 
         Ok(TranslateResponse {
             req_id: req.req_id,
@@ -623,5 +824,190 @@ mod tests {
         assert_eq!(seen_dirs.lock().expect("lock").as_slice(), &[Direction::IdEn]);
         assert_eq!(resp.detected_direction, None);
         assert_eq!(resp.translated_text, "Existing contracts remain fully compatible.");
+    }
+
+    #[tokio::test]
+    async fn repeated_translation_hits_ram_cache_without_calling_runner_twice() {
+        let service = TranslatorService::new().expect("service");
+        let calls = Arc::new(AtomicUsize::new(0));
+
+        for req_id in [301, 302] {
+            let calls_clone = Arc::clone(&calls);
+            let resp = service
+                .translate_with_runner(
+                    sample_req(req_id, "Check the connection settings."),
+                    true,
+                    move |_, _, _| {
+                        let calls_inner = Arc::clone(&calls_clone);
+                        async move {
+                            calls_inner.fetch_add(1, AtomicOrdering::SeqCst);
+                            Ok(ProviderTranslation {
+                                translated_text: "Periksa pengaturan koneksi.".to_owned(),
+                                phonetic: None,
+                                part_of_speech: None,
+                            })
+                        }
+                    },
+                )
+                .await
+                .expect("cached translation ok");
+            assert_eq!(resp.req_id, req_id);
+            assert_eq!(resp.translated_text, "Periksa pengaturan koneksi.");
+        }
+
+        assert_eq!(calls.load(AtomicOrdering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn gtx_cache_reuses_raw_output_across_casual_and_formal_tone_switches() {
+        let service = TranslatorService::new().expect("service");
+        let calls = Arc::new(AtomicUsize::new(0));
+
+        let mut casual_req = sample_req(401, "Halo, saya tidak bisa memeriksa masalah ini.");
+        casual_req.direction = Direction::IdEn;
+        casual_req.tone = ReplyTone::Casual;
+        casual_req.direction_locked = true;
+
+        let calls_casual = Arc::clone(&calls);
+        let casual_resp = service
+            .translate_with_runner(casual_req, true, move |_, _, _| {
+                let calls_inner = Arc::clone(&calls_casual);
+                async move {
+                    calls_inner.fetch_add(1, AtomicOrdering::SeqCst);
+                    Ok(ProviderTranslation {
+                        translated_text: "Hello, I cannot review this issue.".to_owned(),
+                        phonetic: None,
+                        part_of_speech: None,
+                    })
+                }
+            })
+            .await
+            .expect("casual ok");
+
+        let mut formal_req = sample_req(402, "Halo, saya tidak bisa memeriksa masalah ini.");
+        formal_req.direction = Direction::IdEn;
+        formal_req.tone = ReplyTone::Formal;
+        formal_req.direction_locked = true;
+
+        let calls_formal = Arc::clone(&calls);
+        let formal_resp = service
+            .translate_with_runner(formal_req, true, move |_, _, _| {
+                let calls_inner = Arc::clone(&calls_formal);
+                async move {
+                    calls_inner.fetch_add(1, AtomicOrdering::SeqCst);
+                    Ok(ProviderTranslation {
+                        translated_text: "SHOULD_NOT_BE_CALLED".to_owned(),
+                        phonetic: None,
+                        part_of_speech: None,
+                    })
+                }
+            })
+            .await
+            .expect("formal ok");
+
+        assert_eq!(calls.load(AtomicOrdering::SeqCst), 1);
+        assert_eq!(casual_resp.translated_text, "Hey, I can't check this issue.");
+        assert_eq!(formal_resp.translated_text, "Hello, I cannot review this issue.");
+        assert_ne!(casual_resp.translated_text, formal_resp.translated_text);
+    }
+
+    #[test]
+    fn translation_cache_evicts_oldest_entry_beyond_max_capacity() {
+        let mut cache = TranslationCache::default();
+        let cfg = AiProviderConfig::default();
+
+        for idx in 0..=MAX_TRANSLATION_CACHE_ENTRIES {
+            let key = TranslationCacheKey::new(
+                &cfg,
+                Direction::EnId,
+                true,
+                &format!("phrase-{idx}"),
+                ReplyTone::Casual,
+            );
+            cache.insert(
+                key,
+                ProviderTranslation {
+                    translated_text: format!("translated-{idx}"),
+                    phonetic: None,
+                    part_of_speech: None,
+                },
+            );
+        }
+
+        assert_eq!(cache.len(), MAX_TRANSLATION_CACHE_ENTRIES);
+
+        let oldest_key = TranslationCacheKey::new(
+            &cfg,
+            Direction::EnId,
+            true,
+            "phrase-0",
+            ReplyTone::Casual,
+        );
+        let second_key = TranslationCacheKey::new(
+            &cfg,
+            Direction::EnId,
+            true,
+            "phrase-1",
+            ReplyTone::Casual,
+        );
+        let newest_key = TranslationCacheKey::new(
+            &cfg,
+            Direction::EnId,
+            true,
+            &format!("phrase-{MAX_TRANSLATION_CACHE_ENTRIES}"),
+            ReplyTone::Casual,
+        );
+
+        assert_eq!(cache.get(&oldest_key), None);
+        assert_eq!(
+            cache.get(&second_key).map(|v| v.translated_text),
+            Some("translated-1".to_owned())
+        );
+        assert_eq!(
+            cache.get(&newest_key).map(|v| v.translated_text),
+            Some(format!("translated-{MAX_TRANSLATION_CACHE_ENTRIES}"))
+        );
+    }
+
+    #[test]
+    fn cache_key_separates_llm_tone_model_and_endpoint_while_sharing_gtx_tone() {
+        let gtx_cfg = AiProviderConfig::default();
+        let gtx_casual = TranslationCacheKey::new(
+            &gtx_cfg,
+            Direction::IdEn,
+            true,
+            "halo",
+            ReplyTone::Casual,
+        );
+        let gtx_formal = TranslationCacheKey::new(
+            &gtx_cfg,
+            Direction::IdEn,
+            true,
+            "halo",
+            ReplyTone::Formal,
+        );
+        assert_eq!(gtx_casual, gtx_formal);
+
+        let gemini_cfg = AiProviderConfig {
+            provider: TranslationProvider::Gemini,
+            model: "gemini-2.5-flash".to_owned(),
+            ..Default::default()
+        };
+        let llm_casual = TranslationCacheKey::new(
+            &gemini_cfg,
+            Direction::IdEn,
+            true,
+            "halo",
+            ReplyTone::Casual,
+        );
+        let llm_formal = TranslationCacheKey::new(
+            &gemini_cfg,
+            Direction::IdEn,
+            true,
+            "halo",
+            ReplyTone::Formal,
+        );
+        assert_ne!(llm_casual, llm_formal);
+        assert_ne!(gtx_casual, llm_casual);
     }
 }
