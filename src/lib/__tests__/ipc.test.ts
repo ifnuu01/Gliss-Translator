@@ -1,0 +1,205 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { invoke } from "@tauri-apps/api/core";
+import {
+  cancelTranslation,
+  copyCleanText,
+  deleteWord,
+  getConfig,
+  getEdgeDockState,
+  getMockRuntimeSnapshot,
+  isTauriRuntime,
+  minimizeToEdgeDock,
+  normalizeGlossaError,
+  queryWordbook,
+  resetMockBridgeState,
+  saveConfig,
+  saveWord,
+  setEdgeDockState,
+  setWindowPinned,
+  translateText,
+  triggerSnapOcr,
+} from "../ipc";
+import { createDefaultConfig } from "../types";
+
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke: vi.fn(),
+}));
+
+const mockedInvoke = vi.mocked(invoke);
+
+function clearTauriInternals(): void {
+  const winRecord = window as unknown as Record<string, unknown>;
+  delete winRecord.__TAURI_INTERNALS__;
+}
+
+function setTauriInternals(): void {
+  const winRecord = window as unknown as Record<string, unknown>;
+  winRecord.__TAURI_INTERNALS__ = {};
+}
+
+describe("ipc dual-mode bridge", () => {
+  beforeEach(() => {
+    clearTauriInternals();
+    resetMockBridgeState();
+    mockedInvoke.mockReset();
+  });
+
+  afterEach(() => {
+    clearTauriInternals();
+  });
+
+  it("uses MockBridge automatically when __TAURI_INTERNALS__ is absent", async () => {
+    expect(isTauriRuntime()).toBe(false);
+
+    const res = await translateText({
+      reqId: 1,
+      text: "Ensure every retry handler remains idempotent so duplicate webhook payloads never corrupt the account balance.",
+      direction: "en-id",
+      techSafe: true,
+      tone: "casual",
+    });
+
+    expect(res.reqId).toBe(1);
+    expect(res.translatedText).toContain("retry handler");
+    expect(res.translatedText).toContain("idempotent");
+    expect(mockedInvoke).not.toHaveBeenCalled();
+  });
+
+  it("supports id-en tone variations, cancellation, and empty validation in MockBridge", async () => {
+    const formalRes = await translateText({
+      reqId: 2,
+      text: "mas ini isu race condition di handler webhook sudah saya perbaiki ya",
+      direction: "id-en",
+      techSafe: true,
+      tone: "formal",
+    });
+    expect(formalRes.translatedText).toBe(
+      "Hello, I have resolved the race condition issue in the webhook handler.",
+    );
+
+    await cancelTranslation(3);
+    await expect(
+      translateText({
+        reqId: 3,
+        text: "hello world",
+        direction: "en-id",
+        techSafe: true,
+        tone: "casual",
+      }),
+    ).rejects.toMatchObject({ code: "CANCELLED" });
+
+    await expect(
+      translateText({
+        reqId: 4,
+        text: "   ",
+        direction: "en-id",
+        techSafe: true,
+        tone: "casual",
+      }),
+    ).rejects.toMatchObject({ code: "EMPTY_INPUT" });
+  });
+
+  it("handles wordbook upsert, filtering, 240-char cap, and deletion in MockBridge", async () => {
+    const initial = await queryWordbook("", "all");
+    expect(initial.totalCount).toBe(6);
+
+    const todayOnly = await queryWordbook("", "today");
+    expect(todayOnly.items.every((w) => w.group === "Today")).toBe(true);
+
+    const upserted = await saveWord("Deprecated", "Updated meaning", undefined, "adj");
+    expect(upserted.group).toBe("Today");
+    expect(upserted.meaning).toBe("Updated meaning");
+
+    const afterUpsert = await queryWordbook("", "all");
+    expect(afterUpsert.totalCount).toBe(6);
+
+    const longTerm = "a".repeat(260);
+    const savedLong = await saveWord(longTerm, "Long term meaning");
+    expect(Array.from(savedLong.term).length).toBe(240);
+
+    await deleteWord(savedLong.id);
+    const afterDelete = await queryWordbook("", "all");
+    expect(afterDelete.totalCount).toBe(6);
+  });
+
+  it("persists config, edge dock clamping, pin, copy, and ocr in MockBridge", async () => {
+    const cfg = await getConfig();
+    expect(cfg.openAtLogin).toBe(false);
+    expect(cfg.edgeDock.side).toBe("right");
+
+    await setEdgeDockState({
+      enabled: true,
+      side: "left",
+      yRatio: 1.5,
+      idleEdgePeek: true,
+    });
+    const dock = await getEdgeDockState();
+    expect(dock).toEqual({
+      enabled: true,
+      side: "left",
+      yRatio: 0.92,
+      idleEdgePeek: true,
+    });
+
+    const nextCfg = createDefaultConfig();
+    nextCfg.theme = "light";
+    nextCfg.openAtLogin = true;
+    const savedCfg = await saveConfig(nextCfg);
+    expect(savedCfg.theme).toBe("light");
+    expect(savedCfg.openAtLogin).toBe(true);
+
+    await setWindowPinned(true);
+    await minimizeToEdgeDock();
+    await copyCleanText("Translated text");
+    expect(getMockRuntimeSnapshot()).toEqual({
+      pinned: true,
+      minimized: true,
+      lastCopiedText: "Translated text",
+    });
+
+    const ocrText = await triggerSnapOcr();
+    expect(ocrText.length).toBeGreaterThan(0);
+  });
+
+  it("routes all commands through Tauri invoke when __TAURI_INTERNALS__ is present", async () => {
+    setTauriInternals();
+    expect(isTauriRuntime()).toBe(true);
+
+    mockedInvoke.mockResolvedValueOnce({
+      reqId: 9,
+      translatedText: "Halo dunia",
+      detectedDirection: "en-id",
+    });
+
+    const req = {
+      reqId: 9,
+      text: "Hello world",
+      direction: "en-id" as const,
+      techSafe: true,
+      tone: "casual" as const,
+    };
+    const res = await translateText(req);
+    expect(res.translatedText).toBe("Halo dunia");
+    expect(mockedInvoke).toHaveBeenCalledWith("translate_text", { req });
+
+    mockedInvoke.mockRejectedValueOnce({
+      code: "ELEVATED_WINDOW_RESTRICTED",
+      message: "Elevated window blocked clipboard access.",
+    });
+    await expect(triggerSnapOcr()).rejects.toEqual({
+      code: "ELEVATED_WINDOW_RESTRICTED",
+      message: "Elevated window blocked clipboard access.",
+    });
+  });
+
+  it("normalizes unknown errors cleanly without suppressing context", () => {
+    expect(normalizeGlossaError(new Error("Network down"))).toEqual({
+      code: "INTERNAL",
+      message: "Network down",
+    });
+    expect(normalizeGlossaError("Custom failure")).toEqual({
+      code: "INTERNAL",
+      message: "Custom failure",
+    });
+  });
+});

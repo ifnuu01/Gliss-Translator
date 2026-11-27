@@ -1,0 +1,124 @@
+export type Direction = "en-id" | "id-en";
+
+export type ReplyTone = "casual" | "formal";
+
+export type DockSide = "left" | "right";
+
+export type WordbookFilter = "all" | "today";
+
+export type DateBucket = "Today" | "Yesterday" | "Earlier";
+
+export type ThemeMode = "dark" | "light";
+
+export type TranslationProvider = "gtx" | "openai-compatible" | "gemini" | "ollama";
+
+export interface TranslateRequest {
+  reqId: number;
+  text: string;
+  direction: Direction;
+  techSafe: boolean;
+  tone: ReplyTone;
+}
+
+export interface TranslateResponse {
+  reqId: number;
+  translatedText: string;
+  detectedDirection?: Direction;
+  phonetic?: string;
+  partOfSpeech?: string;
+}
+
+export interface WordEntry {
+  id: number;
+  term: string;
+  phonetic: string;
+  pos: string;
+  meaning: string;
+  group: DateBucket;
+  dateLabel: string;
+}
+
+export interface WordbookPayload {
+  items: WordEntry[];
+  totalCount: number;
+}
+
+export interface EdgeDockConfig {
+  enabled: boolean;
+  side: DockSide;
+  yRatio: number;
+  idleEdgePeek: boolean;
+}
+
+export interface ShortcutConfig {
+  translateSelection: string;
+  openWordbook: string;
+  snapOcr: string;
+}
+
+export interface AiProviderConfig {
+  provider: TranslationProvider;
+  endpoint: string;
+  model: string;
+  apiKey: string;
+}
+
+export interface AppConfig {
+  openAtLogin: boolean;
+  theme: ThemeMode;
+  techSafe: boolean;
+  defaultDirection: Direction;
+  defaultTone: ReplyTone;
+  selectionPillEnabled: boolean;
+  edgeDock: EdgeDockConfig;
+  shortcuts: ShortcutConfig;
+  aiProvider: AiProviderConfig;
+}
+
+export type GlossaErrorCode =
+  | "EMPTY_INPUT"
+  | "INVALID_INPUT"
+  | "CANCELLED"
+  | "ELEVATED_WINDOW_RESTRICTED"
+  | "NOT_FOUND"
+  | "NETWORK"
+  | "DATABASE"
+  | "CONFIG"
+  | "PLATFORM"
+  | "OCR_CANCELLED"
+  | "INTERNAL";
+
+export interface GlossaError {
+  code: GlossaErrorCode;
+  message: string;
+}
+
+export function createDefaultConfig(): AppConfig {
+  return {
+    openAtLogin: false,
+    theme: "dark",
+    techSafe: true,
+    defaultDirection: "en-id",
+    defaultTone: "casual",
+    selectionPillEnabled: true,
+    edgeDock: {
+      enabled: true,
+      side: "right",
+      yRatio: 0.56,
+      idleEdgePeek: false,
+    },
+    shortcuts: {
+      translateSelection: "Alt+Q",
+      openWordbook: "Alt+W",
+      snapOcr: "Alt+Shift+Q",
+    },
+    aiProvider: {
+      provider: "gtx",
+      endpoint: "http://localhost:11434",
+      model: "llama3.2",
+      apiKey: "",
+    },
+  };
+}
+
+export const DEFAULT_APP_CONFIG: AppConfig = createDefaultConfig();
