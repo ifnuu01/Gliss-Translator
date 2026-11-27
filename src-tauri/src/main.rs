@@ -7,9 +7,1023 @@ mod platform;
 mod translator;
 mod wordbook;
 
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Sender};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+use serde::Serialize;
+use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, Position, WindowEvent};
+use windows::Win32::Foundation::{LPARAM, POINT, WPARAM};
+use windows::Win32::System::Threading::GetCurrentThreadId;
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    RegisterHotKey, UnregisterHotKey, HOT_KEY_MODIFIERS, MOD_ALT, MOD_NOREPEAT, MOD_SHIFT,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    DispatchMessageW, GetCursorPos, GetMessageW, PeekMessageW, PostThreadMessageW,
+    TranslateMessage, MSG, PM_REMOVE, WM_HOTKEY, WM_QUIT, WM_USER,
+};
+
+use crate::config::{Direction, EdgeDockConfig, ReplyTone, ThemeMode};
+use crate::ipc::{AppState, ErrorCode, PlatformBridge, TranslateRequest};
+use crate::platform::edge_dock::{EdgeDock, EdgeDockEvent};
+use crate::platform::extractor::extract_selected_text;
+use crate::platform::mini_capsule::{CapsuleAction, DismissReason, MiniCapsuleHandle, ScreenRect};
+use crate::platform::selection_hook::{SelectionHookEvent, SelectionHookHandle};
+use crate::platform::window_shell::{
+    apply_dwm_to_webview_window, compute_popup_anchor, monitor_metrics_for_point, resume_webview,
+    try_suspend_webview, AnchorTrigger, BlurAction, DwmShellStyle, PointPx, PopupAnchorRequest,
+    RectPx, SizePx, ToggleAction, WindowCoordinator,
+};
+use crate::platform::z_order_keeper::ZOrderKeeper;
+
+const MAIN_WINDOW_LABEL: &str = "main";
+const TRAY_ICON_ID: &str = "glossa-tray";
+
+const MENU_OPEN_TRANSLATE: &str = "open-translate";
+const MENU_OPEN_WORDBOOK: &str = "open-wordbook";
+const MENU_TOGGLE_EDGE_DOC: &str = "toggle-edge-dock";
+const MENU_SETTINGS: &str = "open-settings";
+const MENU_QUIT: &str = "quit";
+
+const EVENT_OPEN_TRANSLATE: &str = "glossa://open-translate";
+const EVENT_OPEN_WORDBOOK: &str = "glossa://open-wordbook";
+const EVENT_OPEN_SETTINGS: &str = "glossa://open-settings";
+const EVENT_ELEVATED_RESTRICTED: &str = "glossa://elevated-restricted";
+const EVENT_WORD_SAVED: &str = "glossa://word-saved";
+const EVENT_STATUS_WARNING: &str = "glossa://status-warning";
+
+const HOTKEY_TRANSLATE_SELECTION: i32 = 1;
+const HOTKEY_OPEN_WORDBOOK: i32 = 2;
+const HOTKEY_SNAP_OCR: i32 = 3;
+
+const VK_Q: u32 = 0x51;
+const VK_W: u32 = 0x57;
+
+const WM_PLATFORM_COMMAND: u32 = WM_USER + 101;
+const IDLE_SUSPEND_POLL_SECS: u64 = 15;
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct OpenTranslatePayload {
+    text: Option<String>,
+    direction: Option<Direction>,
+    open_empty_notice: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct StatusWarningPayload {
+    message: String,
+}
+
+enum PlatformCommand {
+    UpdateEdgeDock(EdgeDockConfig),
+    Shutdown,
+}
+
+/// RAII registration guard that unregisters a Win32 global hotkey on drop.
+struct OwnedHotKey {
+    id: i32,
+}
+
+impl OwnedHotKey {
+    fn register(id: i32, modifiers: HOT_KEY_MODIFIERS, vk: u32) -> Result<Self, String> {
+        // SAFETY: Registers a thread-level hotkey without hooks (`hwnd = None` posts `WM_HOTKEY`).
+        unsafe { RegisterHotKey(None, id, modifiers, vk) }
+            .map(|()| Self { id })
+            .map_err(|err| format!("Hotkey registration failed: {err}"))
+    }
+}
+
+impl Drop for OwnedHotKey {
+    fn drop(&mut self) {
+        // SAFETY: Unregisters hotkey owned by this thread.
+        unsafe {
+            let _ = UnregisterHotKey(None, self.id);
+        }
+    }
+}
+
+/// Shared runtime controller coordinating the main WebView2 popup, Edge Dock, Selection Hook,
+/// Mini-Capsule, Z-Order Keeper, global hotkeys, and 180s idle WebView2 suspend timer.
+struct ShellRuntime {
+    app: AppHandle,
+    clock_start: Instant,
+    coordinator: Mutex<WindowCoordinator>,
+    last_dock_rect: Mutex<Option<RectPx>>,
+    platform_tid: Mutex<u32>,
+    platform_tx: Mutex<Option<Sender<PlatformCommand>>>,
+    threads: Mutex<Vec<JoinHandle<()>>>,
+    selection_hook: Mutex<Option<SelectionHookHandle>>,
+    mini_capsule: Mutex<Option<MiniCapsuleHandle>>,
+    shutdown_flag: AtomicBool,
+    shutdown_pair: (Mutex<bool>, Condvar),
+}
+
+impl ShellRuntime {
+    fn new(app: AppHandle) -> Arc<Self> {
+        Arc::new(Self {
+            app,
+            clock_start: Instant::now(),
+            coordinator: Mutex::new(WindowCoordinator::new(0)),
+            last_dock_rect: Mutex::new(None),
+            platform_tid: Mutex::new(0),
+            platform_tx: Mutex::new(None),
+            threads: Mutex::new(Vec::new()),
+            selection_hook: Mutex::new(None),
+            mini_capsule: Mutex::new(None),
+            shutdown_flag: AtomicBool::new(false),
+            shutdown_pair: (Mutex::new(false), Condvar::new()),
+        })
+    }
+
+    fn now_ms(&self) -> u64 {
+        self.clock_start.elapsed().as_millis() as u64
+    }
+
+    fn current_cursor() -> PointPx {
+        let mut pt = POINT::default();
+        // SAFETY: Standard read-only Win32 cursor query.
+        if unsafe { GetCursorPos(&mut pt) }.is_ok() {
+            PointPx::new(pt.x, pt.y)
+        } else {
+            PointPx::new(0, 0)
+        }
+    }
+
+    fn preferred_dock_trigger(&self) -> AnchorTrigger {
+        let dock_cfg = self.app.state::<AppState>().config_snapshot().edge_dock;
+        if let Some(dock_rect) = *self
+            .last_dock_rect
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+        {
+            return AnchorTrigger::EdgeDock {
+                side: dock_cfg.side,
+                dock_rect,
+            };
+        }
+        AnchorTrigger::Cursor {
+            cursor: Self::current_cursor(),
+        }
+    }
+
+    fn position_and_show_main(&self, trigger: AnchorTrigger, needs_resume: bool) {
+        let Some(window) = self.app.get_webview_window(MAIN_WINDOW_LABEL) else {
+            return;
+        };
+
+        if needs_resume {
+            let _ = resume_webview(&window);
+        }
+
+        let probe_point = match trigger {
+            AnchorTrigger::EdgeDock { dock_rect, .. } => {
+                PointPx::new(dock_rect.center_x(), dock_rect.center_y())
+            }
+            AnchorTrigger::Selection { selection_rect } => {
+                PointPx::new(selection_rect.center_x(), selection_rect.center_y())
+            }
+            AnchorTrigger::Cursor { cursor } => cursor,
+        };
+
+        let popup_size = window
+            .outer_size()
+            .map(|sz| SizePx::new(sz.width as i32, sz.height as i32))
+            .unwrap_or(SizePx::new(720, 560));
+
+        if let Ok(metrics) = monitor_metrics_for_point(probe_point) {
+            let (pinned, pinned_origin) = {
+                let guard = self
+                    .coordinator
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                (guard.is_pinned(), guard.pinned_origin())
+            };
+
+            let origin = compute_popup_anchor(PopupAnchorRequest {
+                pinned,
+                pinned_origin,
+                trigger,
+                popup_size,
+                work_area: metrics.work_area,
+                dpi: metrics.dpi,
+            });
+
+            let _ = window.set_position(Position::Physical(PhysicalPosition::new(
+                origin.x, origin.y,
+            )));
+        }
+
+        let _ = window.show();
+        let _ = window.set_focus();
+    }
+
+    fn show_explicit(&self, trigger: AnchorTrigger) {
+        let needs_resume = {
+            let mut guard = self
+                .coordinator
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            guard.on_explicit_show()
+        };
+        self.position_and_show_main(trigger, needs_resume);
+    }
+
+    fn hide_explicit(&self) {
+        {
+            let mut guard = self
+                .coordinator
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            guard.on_explicit_hide(self.now_ms());
+        }
+        if let Some(window) = self.app.get_webview_window(MAIN_WINDOW_LABEL) {
+            let _ = window.hide();
+        }
+    }
+
+    fn handle_toggle(&self, trigger: AnchorTrigger) {
+        let action = {
+            let mut guard = self
+                .coordinator
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            guard.on_toggle(self.now_ms())
+        };
+        match action {
+            ToggleAction::Show { needs_resume } => {
+                self.position_and_show_main(trigger, needs_resume);
+            }
+            ToggleAction::Hide => {
+                if let Some(window) = self.app.get_webview_window(MAIN_WINDOW_LABEL) {
+                    let _ = window.hide();
+                }
+            }
+            ToggleAction::SuppressRecentBlur => {}
+        }
+    }
+
+    fn handle_blur(&self) {
+        let action = {
+            let mut guard = self
+                .coordinator
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            guard.on_blur(self.now_ms())
+        };
+        if action == BlurAction::Hide {
+            if let Some(window) = self.app.get_webview_window(MAIN_WINDOW_LABEL) {
+                let _ = window.hide();
+            }
+        }
+    }
+
+    fn handle_window_moved(&self, pos: PhysicalPosition<i32>) {
+        let mut guard = self
+            .coordinator
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if guard.is_pinned() {
+            guard.record_user_origin(PointPx::new(pos.x, pos.y));
+        }
+    }
+
+    fn open_translate_view(
+        &self,
+        trigger: AnchorTrigger,
+        text: Option<String>,
+        open_empty_notice: bool,
+    ) {
+        self.show_explicit(trigger);
+        let _ = self.app.emit(
+            EVENT_OPEN_TRANSLATE,
+            OpenTranslatePayload {
+                text,
+                direction: None,
+                open_empty_notice,
+            },
+        );
+    }
+
+    fn open_wordbook_view(&self, trigger: AnchorTrigger) {
+        self.show_explicit(trigger);
+        let _ = self.app.emit(EVENT_OPEN_WORDBOOK, ());
+    }
+
+    fn open_settings_view(&self, trigger: AnchorTrigger) {
+        self.show_explicit(trigger);
+        let _ = self.app.emit(EVENT_OPEN_SETTINGS, ());
+    }
+
+    fn open_elevated_notice(&self, trigger: AnchorTrigger) {
+        self.show_explicit(trigger);
+        let _ = self.app.emit(EVENT_ELEVATED_RESTRICTED, ());
+    }
+
+    fn emit_status_warning(&self, message: String) {
+        eprintln!("Glossa warning: {message}");
+        let _ = self
+            .app
+            .emit(EVENT_STATUS_WARNING, StatusWarningPayload { message });
+    }
+
+    fn send_platform_command(&self, cmd: PlatformCommand) {
+        let tx = self
+            .platform_tx
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        let tid = *self
+            .platform_tid
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(sender) = tx {
+            if sender.send(cmd).is_ok() && tid != 0 {
+                // SAFETY: Posts a wake-up message to our dedicated Win32 platform thread.
+                let _ = unsafe { PostThreadMessageW(tid, WM_PLATFORM_COMMAND, WPARAM(0), LPARAM(0)) };
+            }
+        }
+    }
+
+    fn toggle_edge_dock_enabled(&self) {
+        let state = self.app.state::<AppState>();
+        let mut dock = state.config_snapshot().edge_dock;
+        dock.enabled = !dock.enabled;
+        match state.update_edge_dock(&dock) {
+            Ok(saved) => self.send_platform_command(PlatformCommand::UpdateEdgeDock(saved)),
+            Err(err) => self.emit_status_warning(format!("Could not toggle Edge Dock: {err}")),
+        }
+    }
+
+    fn trigger_translate_selection_hotkey(self: &Arc<Self>) {
+        let runtime = Arc::clone(self);
+        thread::spawn(move || {
+            let cursor = Self::current_cursor();
+            let trigger = AnchorTrigger::Cursor { cursor };
+            match extract_selected_text(true) {
+                Ok(text) => runtime.open_translate_view(trigger, Some(text), false),
+                Err(err) if err.code == ErrorCode::ElevatedWindowRestricted => {
+                    runtime.open_elevated_notice(trigger);
+                }
+                Err(_) => {
+                    runtime.open_translate_view(trigger, None, true);
+                }
+            }
+        });
+    }
+
+    fn trigger_snap_ocr_hotkey(self: &Arc<Self>) {
+        let runtime = Arc::clone(self);
+        thread::spawn(move || {
+            let cursor = Self::current_cursor();
+            let trigger = AnchorTrigger::Cursor { cursor };
+            match crate::platform::ocr_win::trigger_snap_ocr() {
+                Ok(text) => runtime.open_translate_view(trigger, Some(text), false),
+                Err(err) if err.code == ErrorCode::OcrCancelled => {}
+                Err(err) => runtime.emit_status_warning(err.message),
+            }
+        });
+    }
+
+    fn save_selection_silently(self: &Arc<Self>, preview_text: Option<String>) {
+        let runtime = Arc::clone(self);
+        thread::spawn(move || {
+            let extracted = match preview_text.filter(|t| !t.trim().is_empty()) {
+                Some(text) => Ok(text),
+                None => extract_selected_text(false),
+            };
+            let Ok(term) = extracted else {
+                return;
+            };
+
+            let app_handle = runtime.app.clone();
+            tauri::async_runtime::spawn(async move {
+                let state = app_handle.state::<AppState>();
+                let cfg = state.config_snapshot();
+                let req = TranslateRequest {
+                    req_id: 0,
+                    text: term.clone(),
+                    direction: cfg.default_direction,
+                    tech_safe: cfg.tech_safe,
+                    tone: ReplyTone::Casual,
+                };
+
+                let translated = state
+                    .translator()
+                    .translate(req, &cfg.ai_provider, false)
+                    .await;
+
+                if let Ok(resp) = translated {
+                    if let Ok(entry) = state.wordbook().save_word(
+                        &term,
+                        &resp.translated_text,
+                        resp.phonetic.as_deref(),
+                        resp.part_of_speech.as_deref(),
+                    ) {
+                        // Notify frontend if loaded without waking or showing the main WebView2 popup.
+                        let _ = app_handle.emit(EVENT_WORD_SAVED, entry);
+                    }
+                }
+            });
+        });
+    }
+
+    fn start_background_services(self: &Arc<Self>) {
+        self.start_platform_shell_thread();
+        self.start_selection_and_capsule_pipeline();
+        self.start_idle_suspend_watcher();
+    }
+
+    fn start_platform_shell_thread(self: &Arc<Self>) {
+        let runtime = Arc::clone(self);
+        let initial_dock = self.app.state::<AppState>().config_snapshot().edge_dock;
+        let (cmd_tx, cmd_rx) = mpsc::channel::<PlatformCommand>();
+        *self
+            .platform_tx
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(cmd_tx);
+
+        if let Ok(handle) = thread::Builder::new()
+            .name("glossa-platform-shell".to_owned())
+            .spawn(move || {
+                // SAFETY: Queries current thread ID so shutdown/config updates can post messages.
+                let tid = unsafe { GetCurrentThreadId() };
+                *runtime
+                    .platform_tid
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner) = tid;
+
+                let mut init_msg = MSG::default();
+                // SAFETY: Ensures the Win32 thread message queue exists before registering hooks/hotkeys.
+                let _ = unsafe { PeekMessageW(&mut init_msg, None, 0, 0, PM_REMOVE) };
+
+                // 1. Register global hotkeys gracefully (never panic if another app owns a shortcut).
+                let mut owned_hotkeys = Vec::new();
+                let hotkey_specs = [
+                    (
+                        HOTKEY_TRANSLATE_SELECTION,
+                        MOD_ALT | MOD_NOREPEAT,
+                        VK_Q,
+                        "Alt+Q",
+                    ),
+                    (HOTKEY_OPEN_WORDBOOK, MOD_ALT | MOD_NOREPEAT, VK_W, "Alt+W"),
+                    (
+                        HOTKEY_SNAP_OCR,
+                        MOD_ALT | MOD_SHIFT | MOD_NOREPEAT,
+                        VK_Q,
+                        "Alt+Shift+Q",
+                    ),
+                ];
+
+                for (id, mods, vk, label) in hotkey_specs {
+                    match OwnedHotKey::register(id, mods, vk) {
+                        Ok(guard) => owned_hotkeys.push(guard),
+                        Err(reason) => runtime.emit_status_warning(format!(
+                            "Global shortcut {label} is already in use by another application ({reason})."
+                        )),
+                    }
+                }
+
+                // 2. Create native Win32 Magnetic Edge Dock + Foreground Z-Order Keeper.
+                let dock_runtime = Arc::clone(&runtime);
+                let dock = match EdgeDock::create(initial_dock, move |event| match event {
+                    EdgeDockEvent::TogglePopup { side, dock_rect } => {
+                        *dock_runtime
+                            .last_dock_rect
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner) = Some(dock_rect);
+                        dock_runtime.handle_toggle(AnchorTrigger::EdgeDock { side, dock_rect });
+                    }
+                    EdgeDockEvent::PositionChanged { side, y_ratio } => {
+                        let state = dock_runtime.app.state::<AppState>();
+                        let mut next = state.config_snapshot().edge_dock;
+                        next.side = side;
+                        next.y_ratio = y_ratio;
+                        let _ = state.update_edge_dock(&next);
+                    }
+                }) {
+                    Ok(dock) => {
+                        if let Some(rect) = dock.current_rect() {
+                            *runtime
+                                .last_dock_rect
+                                .lock()
+                                .unwrap_or_else(PoisonError::into_inner) = Some(rect);
+                        }
+                        Some(dock)
+                    }
+                    Err(err) => {
+                        runtime.emit_status_warning(format!(
+                            "Could not initialize Edge Dock: {err}"
+                        ));
+                        None
+                    }
+                };
+
+                let _z_keeper = dock
+                    .as_ref()
+                    .and_then(|d| match ZOrderKeeper::start(d.hwnd()) {
+                        Ok(keeper) => Some(keeper),
+                        Err(err) => {
+                            runtime.emit_status_warning(format!(
+                                "Edge Dock Z-Order Keeper could not start: {err}"
+                            ));
+                            None
+                        }
+                    });
+
+                // 3. Pump Win32 messages for Edge Dock, ZOrderKeeper, Global Hotkeys, and commands.
+                let mut msg = MSG::default();
+                // SAFETY: Standard Win32 thread message loop.
+                while unsafe { GetMessageW(&mut msg, None, 0, 0) }.0 > 0 {
+                    match msg.message {
+                        WM_HOTKEY => {
+                            let id = msg.wParam.0 as i32;
+                            match id {
+                                HOTKEY_TRANSLATE_SELECTION => {
+                                    runtime.trigger_translate_selection_hotkey();
+                                }
+                                HOTKEY_OPEN_WORDBOOK => {
+                                    let trigger = runtime.preferred_dock_trigger();
+                                    runtime.open_wordbook_view(trigger);
+                                }
+                                HOTKEY_SNAP_OCR => {
+                                    runtime.trigger_snap_ocr_hotkey();
+                                }
+                                _ => {}
+                            }
+                        }
+                        WM_PLATFORM_COMMAND => {
+                            let mut should_exit = false;
+                            while let Ok(cmd) = cmd_rx.try_recv() {
+                                match cmd {
+                                    PlatformCommand::UpdateEdgeDock(cfg) => {
+                                        if let Some(ref d) = dock {
+                                            d.update_config(&cfg);
+                                            if let Some(rect) = d.current_rect() {
+                                                *runtime
+                                                    .last_dock_rect
+                                                    .lock()
+                                                    .unwrap_or_else(PoisonError::into_inner) =
+                                                    Some(rect);
+                                            }
+                                        }
+                                    }
+                                    PlatformCommand::Shutdown => {
+                                        should_exit = true;
+                                    }
+                                }
+                            }
+                            if should_exit {
+                                break;
+                            }
+                        }
+                        _ => {
+                            // SAFETY: Dispatches messages to EdgeDock window procedure.
+                            unsafe {
+                                let _ = TranslateMessage(&msg);
+                                DispatchMessageW(&msg);
+                            }
+                        }
+                    }
+                }
+
+                // Explicit RAII teardown order: unhook ZOrderKeeper, destroy EdgeDock, unregister hotkeys.
+                drop(_z_keeper);
+                drop(dock);
+                drop(owned_hotkeys);
+            })
+        {
+            self.threads
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(handle);
+        }
+    }
+
+    fn start_selection_and_capsule_pipeline(self: &Arc<Self>) {
+        let (sel_tx, sel_rx) = mpsc::channel::<SelectionHookEvent>();
+        let (cap_tx, cap_rx) = mpsc::channel::<CapsuleAction>();
+
+        let capsule = match MiniCapsuleHandle::spawn(cap_tx) {
+            Ok(handle) => Arc::new(handle),
+            Err(err) => {
+                self.emit_status_warning(format!(
+                    "Selection Mini-Capsule could not start: {err}"
+                ));
+                return;
+            }
+        };
+
+        let hook = match SelectionHookHandle::start(sel_tx) {
+            Ok(handle) => handle,
+            Err(err) => {
+                self.emit_status_warning(format!("Selection hook could not start: {err}"));
+                return;
+            }
+        };
+
+        *self
+            .selection_hook
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(hook);
+
+        let capsule_for_sel = Arc::clone(&capsule);
+        let runtime_for_sel = Arc::clone(self);
+        if let Ok(sel_thread) = thread::Builder::new()
+            .name("glossa-selection-router".to_owned())
+            .spawn(move || {
+                while let Ok(event) = sel_rx.recv() {
+                    if runtime_for_sel.shutdown_flag.load(Ordering::Acquire) {
+                        break;
+                    }
+                    match event {
+                        SelectionHookEvent::SelectionReady {
+                            anchor,
+                            preview_text,
+                        } => {
+                            let enabled = runtime_for_sel
+                                .app
+                                .state::<AppState>()
+                                .config_snapshot()
+                                .selection_pill_enabled;
+                            if enabled {
+                                capsule_for_sel
+                                    .show(ScreenRect::from_point(anchor.x, anchor.y), preview_text);
+                            }
+                        }
+                        SelectionHookEvent::ScrollDismiss => {
+                            capsule_for_sel.dismiss(DismissReason::Scroll);
+                        }
+                    }
+                }
+            })
+        {
+            self.threads
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(sel_thread);
+        }
+
+        let runtime_for_cap = Arc::clone(self);
+        if let Ok(cap_thread) = thread::Builder::new()
+            .name("glossa-capsule-router".to_owned())
+            .spawn(move || {
+                while let Ok(action) = cap_rx.recv() {
+                    if runtime_for_cap.shutdown_flag.load(Ordering::Acquire) {
+                        break;
+                    }
+                    match action {
+                        CapsuleAction::Translate {
+                            anchor,
+                            preview_text,
+                        } => {
+                            let selection_rect = RectPx::new(
+                                anchor.left,
+                                anchor.top,
+                                anchor.right,
+                                anchor.bottom,
+                            );
+                            let trigger = AnchorTrigger::Selection { selection_rect };
+                            let rt = Arc::clone(&runtime_for_cap);
+                            thread::spawn(move || {
+                                let extracted = match preview_text.filter(|t| !t.trim().is_empty())
+                                {
+                                    Some(text) => Ok(text),
+                                    None => extract_selected_text(false),
+                                };
+                                match extracted {
+                                    Ok(text) => rt.open_translate_view(trigger, Some(text), false),
+                                    Err(err)
+                                        if err.code == ErrorCode::ElevatedWindowRestricted =>
+                                    {
+                                        rt.open_elevated_notice(trigger);
+                                    }
+                                    Err(_) => rt.open_translate_view(trigger, None, true),
+                                }
+                            });
+                        }
+                        CapsuleAction::SaveWord { preview_text, .. } => {
+                            runtime_for_cap.save_selection_silently(preview_text);
+                        }
+                        CapsuleAction::Dismissed(_) => {}
+                    }
+                }
+            })
+        {
+            self.threads
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(cap_thread);
+        }
+
+        // Retain owned handle via Arc-unwrap only if no other reference exists; keep capsule alive
+        // by storing an owned wrapper in `mini_capsule` when possible or moving into router.
+        if let Ok(owned) = Arc::try_unwrap(capsule) {
+            *self
+                .mini_capsule
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = Some(owned);
+        }
+    }
+
+    fn start_idle_suspend_watcher(self: &Arc<Self>) {
+        let runtime = Arc::clone(self);
+        if let Ok(handle) = thread::Builder::new()
+            .name("glossa-idle-suspend".to_owned())
+            .spawn(move || {
+                let (lock, cvar) = &runtime.shutdown_pair;
+                let mut stopped = lock.lock().unwrap_or_else(PoisonError::into_inner);
+                while !*stopped {
+                    let (next, _) = cvar
+                        .wait_timeout(stopped, Duration::from_secs(IDLE_SUSPEND_POLL_SECS))
+                        .unwrap_or_else(PoisonError::into_inner);
+                    stopped = next;
+                    if *stopped {
+                        break;
+                    }
+
+                    let should_suspend = {
+                        let mut coord = runtime
+                            .coordinator
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner);
+                        let now = runtime.now_ms();
+                        if coord.should_try_suspend(now) {
+                            coord.mark_suspend_requested()
+                        } else {
+                            false
+                        }
+                    };
+
+                    if should_suspend {
+                        if let Some(window) = runtime.app.get_webview_window(MAIN_WINDOW_LABEL) {
+                            let rt_cb = Arc::clone(&runtime);
+                            if try_suspend_webview(&window, move |succeeded| {
+                                let mut coord = rt_cb
+                                    .coordinator
+                                    .lock()
+                                    .unwrap_or_else(PoisonError::into_inner);
+                                coord.on_suspend_completed(succeeded);
+                            })
+                            .is_err()
+                            {
+                                let mut coord = runtime
+                                    .coordinator
+                                    .lock()
+                                    .unwrap_or_else(PoisonError::into_inner);
+                                coord.on_suspend_completed(false);
+                            }
+                        }
+                    }
+                }
+            })
+        {
+            self.threads
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(handle);
+        }
+    }
+
+    fn shutdown(&self) {
+        if self.shutdown_flag.swap(true, Ordering::AcqRel) {
+            return;
+        }
+
+        // Wake the idle-suspend watcher thread.
+        {
+            let (lock, cvar) = &self.shutdown_pair;
+            let mut stopped = lock.lock().unwrap_or_else(PoisonError::into_inner);
+            *stopped = true;
+            cvar.notify_all();
+        }
+
+        // Stop selection hook and mini-capsule threads via RAII Drop.
+        let _ = self
+            .selection_hook
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        let _ = self
+            .mini_capsule
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+
+        // Stop Edge Dock + ZOrderKeeper + Hotkeys Win32 thread cleanly.
+        self.send_platform_command(PlatformCommand::Shutdown);
+        let tid = *self
+            .platform_tid
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if tid != 0 {
+            // SAFETY: Posts `WM_QUIT` to break `GetMessageW` on our platform shell thread.
+            let _ = unsafe { PostThreadMessageW(tid, WM_QUIT, WPARAM(0), LPARAM(0)) };
+        }
+
+        let handles: Vec<JoinHandle<()>> = {
+            let mut guard = self.threads.lock().unwrap_or_else(PoisonError::into_inner);
+            std::mem::take(&mut *guard)
+        };
+        for handle in handles {
+            let _ = handle.join();
+        }
+    }
+}
+
+impl PlatformBridge for ShellRuntime {
+    fn on_edge_dock_updated(&self, cfg: &EdgeDockConfig) {
+        self.send_platform_command(PlatformCommand::UpdateEdgeDock(cfg.clone()));
+    }
+
+    fn on_pinned_changed(&self, pinned: bool) {
+        let current_origin = self
+            .app
+            .get_webview_window(MAIN_WINDOW_LABEL)
+            .and_then(|win| win.outer_position().ok())
+            .map(|pos| PointPx::new(pos.x, pos.y));
+        let mut guard = self
+            .coordinator
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        guard.set_pinned(pinned, current_origin);
+    }
+
+    fn on_minimize_to_edge_dock(&self) {
+        self.hide_explicit();
+    }
+
+    fn on_theme_changed(&self, theme: ThemeMode) {
+        if let Some(window) = self.app.get_webview_window(MAIN_WINDOW_LABEL) {
+            let style = DwmShellStyle {
+                dark_mode: theme == ThemeMode::Dark,
+                ..Default::default()
+            };
+            let _ = apply_dwm_to_webview_window(&window, style);
+        }
+    }
+}
+
+fn build_tray_menu(app: &tauri::App) -> tauri::Result<Menu<tauri::Wry>> {
+    let open_translate = MenuItem::with_id(app, MENU_OPEN_TRANSLATE, "Open Translate", true, None::<&str>)?;
+    let open_wordbook = MenuItem::with_id(app, MENU_OPEN_WORDBOOK, "Open Wordbook", true, None::<&str>)?;
+    let toggle_dock = MenuItem::with_id(app, MENU_TOGGLE_EDGE_DOC, "Toggle Edge Dock", true, None::<&str>)?;
+    let open_settings = MenuItem::with_id(app, MENU_SETTINGS, "Settings", true, None::<&str>)?;
+    let separator = PredefinedMenuItem::separator(app)?;
+    let quit = MenuItem::with_id(app, MENU_QUIT, "Quit", true, None::<&str>)?;
+
+    Menu::with_items(
+        app,
+        &[
+            &open_translate,
+            &open_wordbook,
+            &toggle_dock,
+            &open_settings,
+            &separator,
+            &quit,
+        ],
+    )
+}
+
+fn handle_tray_menu_action(runtime: &Arc<ShellRuntime>, menu_id: &str) {
+    match menu_id {
+        MENU_OPEN_TRANSLATE => {
+            let trigger = runtime.preferred_dock_trigger();
+            runtime.open_translate_view(trigger, None, false);
+        }
+        MENU_OPEN_WORDBOOK => {
+            let trigger = runtime.preferred_dock_trigger();
+            runtime.open_wordbook_view(trigger);
+        }
+        MENU_TOGGLE_EDGE_DOC => {
+            runtime.toggle_edge_dock_enabled();
+        }
+        MENU_SETTINGS => {
+            let trigger = runtime.preferred_dock_trigger();
+            runtime.open_settings_view(trigger);
+        }
+        MENU_QUIT => {
+            runtime.shutdown();
+            runtime.app.exit(0);
+        }
+        _ => {}
+    }
+}
+
+fn setup_system_tray(app: &tauri::App, runtime: &Arc<ShellRuntime>) -> tauri::Result<()> {
+    let menu = build_tray_menu(app)?;
+    let rt_menu = Arc::clone(runtime);
+    let rt_click = Arc::clone(runtime);
+
+    if let Some(tray) = app.tray_by_id(TRAY_ICON_ID) {
+        tray.set_menu(Some(menu))?;
+        tray.set_show_menu_on_left_click(false)?;
+        tray.on_menu_event(move |_app, event| {
+            handle_tray_menu_action(&rt_menu, event.id().as_ref());
+        });
+        tray.on_tray_icon_event(move |_tray, event| {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
+            {
+                let trigger = rt_click.preferred_dock_trigger();
+                rt_click.handle_toggle(trigger);
+            }
+        });
+    } else {
+        let mut builder = TrayIconBuilder::with_id(TRAY_ICON_ID)
+            .menu(&menu)
+            .show_menu_on_left_click(false)
+            .tooltip("Glossa");
+        if let Some(icon) = app.default_window_icon().cloned() {
+            builder = builder.icon(icon);
+        }
+        builder
+            .on_menu_event(move |_app, event| {
+                handle_tray_menu_action(&rt_menu, event.id().as_ref());
+            })
+            .on_tray_icon_event(move |_tray, event| {
+                if let TrayIconEvent::Click {
+                    button: MouseButton::Left,
+                    button_state: MouseButtonState::Up,
+                    ..
+                } = event
+                {
+                    let trigger = rt_click.preferred_dock_trigger();
+                    rt_click.handle_toggle(trigger);
+                }
+            })
+            .build(app)?;
+    }
+
+    Ok(())
+}
+
 fn main() {
+    let runtime_holder: Arc<Mutex<Option<Arc<ShellRuntime>>>> = Arc::new(Mutex::new(None));
+    let runtime_for_setup = Arc::clone(&runtime_holder);
+    let runtime_for_events = Arc::clone(&runtime_holder);
+
     tauri::Builder::default()
-        .manage(ipc::AppState::from_env())
+        .manage(AppState::from_env())
+        .setup(move |app| {
+            let runtime = ShellRuntime::new(app.handle().clone());
+            *runtime_for_setup
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = Some(Arc::clone(&runtime));
+
+            let app_state = app.state::<AppState>();
+            app_state.attach_bridge(Arc::clone(&runtime) as Arc<dyn PlatformBridge>);
+
+            // Apply Windows 11 DWM rounded corners + Acrylic while keeping the window hidden.
+            if let Some(main_win) = app.get_webview_window(MAIN_WINDOW_LABEL) {
+                let theme = app_state.config_snapshot().theme;
+                let style = DwmShellStyle {
+                    dark_mode: theme == ThemeMode::Dark,
+                    ..Default::default()
+                };
+                let _ = apply_dwm_to_webview_window(&main_win, style);
+                let _ = main_win.hide();
+            }
+
+            setup_system_tray(app, &runtime)?;
+            runtime.start_background_services();
+            Ok(())
+        })
+        .on_window_event(move |window, event| {
+            if window.label() != MAIN_WINDOW_LABEL {
+                return;
+            }
+            let rt_opt = runtime_for_events
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone();
+            let Some(runtime) = rt_opt else {
+                return;
+            };
+
+            match event {
+                WindowEvent::Focused(false) => {
+                    runtime.handle_blur();
+                }
+                WindowEvent::Moved(pos) => {
+                    runtime.handle_window_moved(*pos);
+                }
+                WindowEvent::CloseRequested { api, .. } => {
+                    // Keep Glossa resident in System Tray + Edge Dock until explicit Quit.
+                    api.prevent_close();
+                    runtime.hide_explicit();
+                }
+                _ => {}
+            }
+        })
         .invoke_handler(tauri::generate_handler![
             ipc::translate_text,
             ipc::cancel_translation,
@@ -25,6 +1039,19 @@ fn main() {
             ipc::get_config,
             ipc::save_config,
         ])
-        .run(tauri::generate_context!())
-        .expect("Glossa failed to start the Tauri runtime");
+        .build(tauri::generate_context!())
+        .expect("Glossa failed to build the Tauri application")
+        .run(move |_app, event| {
+            if matches!(event, tauri::RunEvent::Exit | tauri::RunEvent::ExitRequested { .. }) {
+                if let Some(runtime) = runtime_holder
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .clone()
+                {
+                    if matches!(event, tauri::RunEvent::Exit) {
+                        runtime.shutdown();
+                    }
+                }
+            }
+        });
 }

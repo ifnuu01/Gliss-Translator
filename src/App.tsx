@@ -1,125 +1,349 @@
-import { createSignal, onMount, type Component } from "solid-js";
-import { BrandMark } from "./components/BrandMark";
-import { GlidingSegmented } from "./components/GlidingSegmented";
-import { ScrollMaskArea } from "./components/ScrollMaskArea";
-import { getConfig, saveConfig } from "./lib/ipc";
-import { createDefaultConfig, type AppConfig, type ThemeMode } from "./lib/types";
+import {
+  Match,
+  Show,
+  Switch,
+  createSignal,
+  onCleanup,
+  onMount,
+  type Component,
+} from "solid-js";
+import {
+  getConfig,
+  isTauriRuntime,
+  minimizeToEdgeDock,
+  normalizeGlossaError,
+  queryWordbook,
+  saveConfig,
+  setWindowPinned,
+  triggerSnapOcr,
+} from "./lib/ipc";
+import {
+  createDefaultConfig,
+  type AppConfig,
+  type Direction,
+  type ThemeMode,
+} from "./lib/types";
+import { SettingsView } from "./views/SettingsView";
+import { StatusNoticeView } from "./views/StatusNoticeView";
+import { TranslateView } from "./views/TranslateView";
+import { WordbookView } from "./views/WordbookView";
 
-export const App: Component = () => {
+export type ActiveView = "translate" | "wordbook" | "settings" | "ready" | "elevated";
+
+export interface AppProps {
+  initialView?: ActiveView;
+  initialText?: string;
+  initialDirection?: Direction;
+}
+
+interface OpenTranslateEventPayload {
+  text?: string | null;
+  direction?: Direction | null;
+  openEmptyNotice?: boolean;
+}
+
+interface StatusWarningEventPayload {
+  message?: string;
+}
+
+function applyDocumentTheme(theme: ThemeMode): void {
+  if (typeof document === "undefined") {
+    return;
+  }
+  document.documentElement.setAttribute("data-theme", theme);
+}
+
+export const App: Component<AppProps> = (props) => {
+  const [view, setView] = createSignal<ActiveView>(props.initialView ?? "translate");
   const [config, setConfig] = createSignal<AppConfig>(createDefaultConfig());
-  const [statusMessage, setStatusMessage] = createSignal<string>("Ready");
+  const [activeText, setActiveText] = createSignal<string>(props.initialText ?? "");
+  const [activeDirection, setActiveDirection] = createSignal<Direction | undefined>(
+    props.initialDirection,
+  );
+  const [savedWordCount, setSavedWordCount] = createSignal<number>(0);
+  const [pinned, setPinned] = createSignal<boolean>(false);
+  const [warningNotice, setWarningNotice] = createSignal<string | null>(null);
+  const [wordbookRefreshTick, setWordbookRefreshTick] = createSignal<number>(0);
 
-  const applyDocumentTheme = (theme: ThemeMode): void => {
-    document.documentElement.setAttribute("data-theme", theme);
+  const refreshWordCount = async (): Promise<void> => {
+    try {
+      const payload = await queryWordbook("", "all");
+      setSavedWordCount(payload.totalCount);
+    } catch {
+      // Non-fatal: Wordbook view surfaces explicit database errors when opened.
+    }
+  };
+
+  const routeToTranslate = (text?: string, direction?: Direction): void => {
+    if (text !== undefined) {
+      setActiveText(text);
+    }
+    setActiveDirection(direction);
+    setView("translate");
+  };
+
+  const handleConfigUpdate = (nextConfig: AppConfig): void => {
+    setConfig(nextConfig);
+    applyDocumentTheme(nextConfig.theme);
+  };
+
+  const handlePartialConfigChange = (
+    partial: Partial<Pick<AppConfig, "techSafe" | "defaultDirection" | "defaultTone">>,
+  ): void => {
+    const merged: AppConfig = {
+      ...config(),
+      ...partial,
+    };
+    setConfig(merged);
+    void saveConfig(merged).catch((err: unknown) => {
+      const normalized = normalizeGlossaError(err);
+      setWarningNotice(normalized.message);
+    });
+  };
+
+  const handleTechSafeToggle = (nextTechSafe: boolean): void => {
+    handlePartialConfigChange({ techSafe: nextTechSafe });
+  };
+
+  const handlePinnedToggle = (nextPinned: boolean): void => {
+    setPinned(nextPinned);
+    void setWindowPinned(nextPinned).catch((err: unknown) => {
+      const normalized = normalizeGlossaError(err);
+      setWarningNotice(normalized.message);
+    });
+  };
+
+  const handleMinimizeToDock = (): void => {
+    void minimizeToEdgeDock().catch((err: unknown) => {
+      const normalized = normalizeGlossaError(err);
+      setWarningNotice(normalized.message);
+    });
+  };
+
+  const handleSnapOcrResult = (ocrText: string): void => {
+    const cleaned = ocrText.trim();
+    if (cleaned.length === 0) {
+      setWarningNotice("No text was detected in the selected screen region.");
+      return;
+    }
+    setWarningNotice(null);
+    routeToTranslate(cleaned, undefined);
+  };
+
+  const handleGlobalSnapOcr = async (): Promise<void> => {
+    try {
+      const ocrText = await triggerSnapOcr();
+      handleSnapOcrResult(ocrText);
+    } catch (err: unknown) {
+      const normalized = normalizeGlossaError(err);
+      if (normalized.code !== "OCR_CANCELLED") {
+        setWarningNotice(normalized.message);
+      }
+    }
   };
 
   onMount(() => {
+    let disposed = false;
+    const unlisteners: Array<() => void> = [];
+
     applyDocumentTheme(config().theme);
+
     void getConfig()
       .then((loaded) => {
+        if (disposed) {
+          return;
+        }
         setConfig(loaded);
         applyDocumentTheme(loaded.theme);
       })
       .catch((err: unknown) => {
-        console.error("Failed to load Glossa config:", err);
-        setStatusMessage("Using default preferences");
+        if (!disposed) {
+          const normalized = normalizeGlossaError(err);
+          setWarningNotice(normalized.message);
+        }
       });
-  });
 
-  const handleThemeChange = (nextTheme: ThemeMode): void => {
-    const nextConfig: AppConfig = {
-      ...config(),
-      theme: nextTheme,
+    void refreshWordCount();
+
+    const handleKeyDown = (event: KeyboardEvent): void => {
+      const lowerKey = event.key.toLowerCase();
+
+      if (event.altKey && event.shiftKey && lowerKey === "q" && view() !== "elevated") {
+        event.preventDefault();
+        void handleGlobalSnapOcr();
+        return;
+      }
+
+      if (event.altKey && !event.shiftKey && !event.ctrlKey && !event.metaKey) {
+        if (lowerKey === "q") {
+          event.preventDefault();
+          setView("translate");
+          return;
+        }
+        if (lowerKey === "w") {
+          event.preventDefault();
+          setView("wordbook");
+        }
+      }
     };
-    setConfig(nextConfig);
-    applyDocumentTheme(nextTheme);
-    setStatusMessage(nextTheme === "dark" ? "Smoked Glass active" : "Daylight Glass active");
-    void saveConfig(nextConfig).catch((err: unknown) => {
-      console.error("Failed to save theme preference:", err);
-      setStatusMessage("Could not persist theme");
+
+    window.addEventListener("keydown", handleKeyDown);
+
+    if (isTauriRuntime()) {
+      void import("@tauri-apps/api/event")
+        .then(async ({ listen }) => {
+          if (disposed) {
+            return;
+          }
+
+          const registrations = await Promise.all([
+            listen<OpenTranslateEventPayload>("glossa://open-translate", (event) => {
+              const payload = event.payload ?? {};
+              const incomingText = typeof payload.text === "string" ? payload.text : "";
+              if (incomingText.trim().length > 0) {
+                routeToTranslate(incomingText, payload.direction ?? undefined);
+                return;
+              }
+              if (payload.openEmptyNotice) {
+                setView("ready");
+                return;
+              }
+              setView("translate");
+            }),
+            listen("glossa://open-wordbook", () => {
+              setView("wordbook");
+            }),
+            listen("glossa://open-settings", () => {
+              setView("settings");
+            }),
+            listen("glossa://elevated-restricted", () => {
+              setView("elevated");
+            }),
+            listen("glossa://word-saved", () => {
+              setWordbookRefreshTick((tick) => tick + 1);
+              void refreshWordCount();
+            }),
+            listen<StatusWarningEventPayload>("glossa://status-warning", (event) => {
+              const message = event.payload?.message?.trim();
+              if (message && message.length > 0) {
+                setWarningNotice(message);
+              }
+            }),
+          ]);
+
+          if (disposed) {
+            for (const unlisten of registrations) {
+              unlisten();
+            }
+          } else {
+            unlisteners.push(...registrations);
+          }
+        })
+        .catch((err: unknown) => {
+          if (!disposed) {
+            console.warn("Failed to subscribe to Tauri events:", err);
+          }
+        });
+    }
+
+    onCleanup(() => {
+      disposed = true;
+      window.removeEventListener("keydown", handleKeyDown);
+      for (const unlisten of unlisteners) {
+        unlisten();
+      }
     });
-  };
+  });
 
   return (
     <div
+      data-testid="glossa-app-shell"
       data-theme={config().theme}
-      class="raycast-shell min-h-screen flex items-center justify-center p-2"
+      data-active-view={view()}
+      class="raycast-shell min-h-screen flex flex-col items-center justify-center p-2"
     >
-      <div class="raycast-window max-w-[720px] flex flex-col">
-        <header
-          class="flex items-center justify-between px-5 py-3 border-b"
-          style={{ "border-color": "var(--divider)" }}
-        >
-          <div class="flex items-center gap-2.5 min-w-0">
-            <BrandMark size={22} withTile title="Glossa" />
-            <h1
-              class="text-[13.5px] font-semibold tracking-[-0.005em] truncate"
-              style={{ color: "var(--text-primary)" }}
+      <Show when={warningNotice()}>
+        {(message) => (
+          <div
+            role="status"
+            aria-live="polite"
+            data-testid="app-warning-banner"
+            class="w-full max-w-[720px] mb-2 px-3.5 py-2 rounded-[10px] border flex items-center justify-between gap-3 text-[12.5px]"
+            style={{
+              "background-color": "var(--error-bg)",
+              "border-color": "rgba(248, 113, 113, 0.28)",
+              color: "var(--error-text)",
+            }}
+          >
+            <span class="truncate">{message()}</span>
+            <button
+              type="button"
+              class="text-[11.5px] font-medium underline shrink-0"
+              onClick={() => setWarningNotice(null)}
             >
-              Glossa
-            </h1>
-            <span class="text-xs truncate" style={{ color: "var(--text-muted)" }}>
-              Foundation Shell
-            </span>
+              Dismiss
+            </button>
           </div>
+        )}
+      </Show>
 
-          <GlidingSegmented<ThemeMode>
-            id="shell-theme-toggle"
-            ariaLabel="Appearance theme"
-            value={config().theme}
-            onChange={handleThemeChange}
-            options={[
-              { value: "dark", label: "Dark" },
-              { value: "light", label: "Light" },
-            ]}
+      <Switch>
+        <Match when={view() === "translate"}>
+          <TranslateView
+            config={config()}
+            initialText={activeText()}
+            initialDirection={activeDirection()}
+            savedWordCount={savedWordCount()}
+            onOpenWordbook={() => setView("wordbook")}
+            onOpenSettings={() => setView("settings")}
+            onMinimizeToDock={handleMinimizeToDock}
+            onElevatedRestricted={() => setView("elevated")}
+            onConfigChange={handlePartialConfigChange}
           />
-        </header>
+        </Match>
 
-        <main class="p-4">
-          <div class="raycast-split-pane p-4">
-            <ScrollMaskArea
-              role="region"
-              tabIndex={0}
-              ariaLabel="Registered workspace shortcuts"
-              class="max-h-[196px] space-y-2"
-            >
-              <div class="flex items-center justify-between py-1.5">
-                <span class="text-[13.5px] font-medium" style={{ color: "var(--text-primary)" }}>
-                  Translate Selection
-                </span>
-                <span class="raycast-keycap">{config().shortcuts.translateSelection}</span>
-              </div>
-              <div class="flex items-center justify-between py-1.5">
-                <span class="text-[13.5px] font-medium" style={{ color: "var(--text-primary)" }}>
-                  Open Wordbook
-                </span>
-                <span class="raycast-keycap">{config().shortcuts.openWordbook}</span>
-              </div>
-              <div class="flex items-center justify-between py-1.5">
-                <span class="text-[13.5px] font-medium" style={{ color: "var(--text-primary)" }}>
-                  Snap OCR
-                </span>
-                <span class="raycast-keycap">{config().shortcuts.snapOcr}</span>
-              </div>
-            </ScrollMaskArea>
-          </div>
-        </main>
+        <Match when={view() === "wordbook"}>
+          <Show when={wordbookRefreshTick() >= 0} keyed>
+            <WordbookView
+              onBack={() => setView("translate")}
+              onTotalCountChange={(count) => setSavedWordCount(count)}
+            />
+          </Show>
+        </Match>
 
-        <footer
-          class="flex items-center justify-between px-5 py-3 border-t text-xs"
-          style={{
-            "border-color": "var(--divider)",
-            color: "var(--text-muted)",
-          }}
-        >
-          <span role="status" aria-live="polite">
-            {statusMessage()}
-          </span>
-          <span>
-            Edge Dock: {config().edgeDock.side === "right" ? "Right" : "Left"}
-          </span>
-        </footer>
-      </div>
+        <Match when={view() === "settings"}>
+          <SettingsView
+            config={config()}
+            onConfigChange={handleConfigUpdate}
+            onBack={() => setView("translate")}
+          />
+        </Match>
+
+        <Match when={view() === "ready"}>
+          <StatusNoticeView
+            mode="ready"
+            techSafe={config().techSafe}
+            onTechSafeChange={handleTechSafeToggle}
+            pinned={pinned()}
+            onPinnedChange={handlePinnedToggle}
+            onStartTyping={(direction) => routeToTranslate("", direction)}
+            onBackToTranslate={() => setView("translate")}
+          />
+        </Match>
+
+        <Match when={view() === "elevated"}>
+          <StatusNoticeView
+            mode="elevated"
+            techSafe={config().techSafe}
+            onTechSafeChange={handleTechSafeToggle}
+            pinned={pinned()}
+            onPinnedChange={handlePinnedToggle}
+            onBackToTranslate={() => setView("translate")}
+            onSnapOcrResult={handleSnapOcrResult}
+            onSnapOcrError={(err) => setWarningNotice(err.message)}
+          />
+        </Match>
+      </Switch>
     </div>
   );
 };
