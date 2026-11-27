@@ -69,11 +69,12 @@ flowchart TD
 | `TKT-742-07` | [TKT-742-07-ui-wordbook-and-settings](./TKT-742-07-ui-wordbook-and-settings/ticket.md) | SolidJS UI: Lifelong Wordbook & Raycast Settings View | Wave 3 (P1) | `TKT-742-01` | `agy` | `DONE` | [penjelasan.md](./TKT-742-07-ui-wordbook-and-settings/penjelasan.md) |
 | `TKT-742-08` | [TKT-742-08-snap-ocr-wiring-and-release](./TKT-742-08-snap-ocr-wiring-and-release/ticket.md) | Windows.Media.Ocr Snap, System Tray, E2E Wiring & Release | Wave 4 (P1) | `TKT-742-02`..`07` | `agy` | `DONE` | [penjelasan.md](./TKT-742-08-snap-ocr-wiring-and-release/penjelasan.md) |
 | `TKT-742-09` | [TKT-742-09-ux-window-dock-polish](./TKT-742-09-ux-window-dock-polish/ticket.md) | Floating Window Transparency, Resizable Bounds, Dragging, Edge Dock & Search Polish | Wave 5 (P0) | `TKT-742-08` | `agy` | `DONE` | [penjelasan.md](./TKT-742-09-ux-window-dock-polish/penjelasan.md) |
-| `TKT-742-10` | [TKT-742-10-responsive-transparency-motion-qa](./TKT-742-10-responsive-transparency-motion-qa/ticket.md) | Eliminate Black Corners, Fix Responsive Layout, Smooth Open/Hide Motion & Live QA | Wave 6 (P0) | `TKT-742-09` | `agy` | `TODO` | Pending (`penjelasan.md`) |
+| `TKT-742-10` | [TKT-742-10-responsive-transparency-motion-qa](./TKT-742-10-responsive-transparency-motion-qa/ticket.md) | Eliminate Black Corners, Fix Responsive Layout, Smooth Open/Hide Motion, Drag Cursors & Selection Capsule QA | Wave 6 (P0) | `TKT-742-09` | `agy` | `DONE` | [penjelasan.md](./TKT-742-10-responsive-transparency-motion-qa/penjelasan.md) |
 
 ---
 
-## 5. Wave Execution Status (9 / 10 Done, TKT-742-10 Polish & QA Active)
+## 5. Wave Execution Status (10 / 10 Done = 100%)
+- **Wave 6 (`TKT-742-10`)**: `DONE` & merged (`npm run test`: 41 passed across 5 files; `cargo test`: 134 passed; `cargo clippy -- -D warnings`: 0 warnings; live Orca Browser QA verified across `500x340`, `540x400`, `680x488`, `1080x820` + Wordbook/Settings/Translate/Swap/Tooltip flows with `0` console errors; `glossa.exe` `7,616,000` bytes / `7.26 MiB` and `Glossa_0.1.0_x64-setup.exe` `2,734,534` bytes / `2.61 MiB`).
 - **Wave 5 (`TKT-742-09`)**: `DONE` & merged (`npm run test`: 39 passed across 5 files; `cargo test`: 125 passed; `cargo clippy -- -D warnings`: 0 warnings; `glossa.exe` `7,609,856` bytes / `7.26 MiB` and `Glossa_0.1.0_x64-setup.exe` `2,735,091` bytes / `2.61 MiB`).
 
 - **Wave 1 (`TKT-742-01`)**: `DONE` & merged (`7aad36e`).

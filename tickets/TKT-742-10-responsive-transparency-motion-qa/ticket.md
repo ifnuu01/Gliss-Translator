@@ -1,7 +1,7 @@
 ---
 id: TKT-742-10-responsive-transparency-motion-qa
 title: Eliminate Black Window Corners, Fix Responsive Breakage, Smooth Open/Close Motion & Live Browser QA
-status: TODO
+status: DONE
 priority: P0
 assignee: AI Worker (agy)
 created_at: 2026-11-27
@@ -12,8 +12,8 @@ tags: [bugfix, transparency, responsive, container-query, animation, webview2, d
 
 * **Type**: Bugfix / Transparency, Responsive Layout & Motion Polish
 * **Assigned Agent**: `agy`
-* **File Targets**: `src-tauri/tauri.conf.json`, `src-tauri/src/platform/window_shell.rs`, `src-tauri/src/main.rs`, `src/styles/app.css`, `src/App.tsx`, `src/components/HeaderBar.tsx`, `src/components/BottomCapsuleBar.tsx`, `src/views/TranslateView.tsx`, `src/views/StatusNoticeView.tsx`, `src/views/WordbookView.tsx`, `src/views/SettingsView.tsx`, plus Vitest & Rust unit tests
-* **Status**: Todo
+* **File Targets**: `src-tauri/tauri.conf.json`, `src-tauri/src/platform/window_shell.rs`, `src-tauri/src/main.rs`, `src-tauri/src/platform/edge_dock.rs`, `src-tauri/src/platform/extractor.rs`, `src-tauri/src/platform/selection_hook.rs`, `src-tauri/src/platform/mini_capsule.rs`, `src/styles/app.css`, `src/App.tsx`, `src/components/HeaderBar.tsx`, `src/components/BottomCapsuleBar.tsx`, `src/views/TranslateView.tsx`, `src/views/StatusNoticeView.tsx`, `src/views/WordbookView.tsx`, `src/views/SettingsView.tsx`, plus Vitest & Rust unit tests
+* **Status**: Done
 
 # TKT-742-10: Eliminate Black Window Corners, Fix Responsive Breakage, Smooth Open/Close Motion & Live Browser QA
 
@@ -27,11 +27,11 @@ tags: [bugfix, transparency, responsive, container-query, animation, webview2, d
    - `main.rs` calls `window.show()` / `window.hide()` instantaneously without a synchronized enter/exit scale+fade stage or delayed-hide cancellation token (`hide_seq`).
 
 ## 2. Acceptance Criteria
-- [ ] 1. `html`, `body`, and `#root` render strictly `rgba(0, 0, 0, 0)` transparent (`color-scheme` scoped to `.raycast-window` only, zero outer `.raycast-window` dark drop-shadow, `DWMWA_BORDER_COLOR = DWMWA_COLOR_NONE`), eliminating all black corner artifacts.
-- [ ] 2. `TranslateView` keeps a symmetrical `grid-cols-2` Split Card from `500px` (`minWidth`) up to `1080px` (`maxWidth`) with `@container glossa-win` progressive decluttering (`max-height: 455px` hides `Quick Actions`; `max-width: 580px` compacts header/pane padding & hides secondary row subtitles) so zero elements overlap, clip, or crush across `[500x340 .. 1080x820]`.
-- [ ] 3. `HeaderBar`, `BottomCapsuleBar`, `WordbookView`, `SettingsView`, and `StatusNoticeView` fit cleanly inside `[500x340 .. 1080x820]` without wrapping or horizontal overflow.
-- [ ] 4. Smooth open/close transitions (`170ms` enter scale+opacity, `120ms` exit scale+opacity via `.rc-window-stage`, `glossa://window-animate-in`, `glossa://window-animate-out`, and atomic `hide_seq` cancellation in `main.rs` so rapid re-opening mid-fade never gets hidden), honoring `prefers-reduced-motion`.
-- [ ] 5. All Vitest + Cargo + Clippy tests pass, release `glossa.exe` + `Glossa_0.1.0_x64-setup.exe` rebuilt cleanly, and live browser QA across viewports confirms zero layout defects.
+- [x] 1. `html`, `body`, and `#root` render strictly `rgba(0, 0, 0, 0)` transparent (`color-scheme` scoped to `.raycast-window` only, zero outer `.raycast-window` dark drop-shadow, `DWMWA_BORDER_COLOR = DWMWA_COLOR_NONE`), eliminating all black corner artifacts.
+- [x] 2. `TranslateView` keeps a symmetrical `grid-cols-2` Split Card from `500px` (`minWidth`) up to `1080px` (`maxWidth`) with `@container glossa-win` progressive decluttering (`max-height: 455px` hides `Quick Actions`; `max-width: 580px` compacts header/pane padding & hides secondary row subtitles) so zero elements overlap, clip, or crush across `[500x340 .. 1080x820]`.
+- [x] 3. `HeaderBar`, `BottomCapsuleBar`, `WordbookView`, `SettingsView`, and `StatusNoticeView` fit cleanly inside `[500x340 .. 1080x820]` without wrapping or horizontal overflow; Settings gear icon replaces sun rays and `.rc-tooltip` renders cleanly above circle buttons; drag headers show `grab`/`grabbing` and Edge Dock shows `IDC_SIZEALL` during drag.
+- [x] 4. Smooth open/close transitions (`170ms` enter scale+opacity, `120ms` exit scale+opacity via `.rc-window-stage`, `glossa://window-animate-in`, `glossa://window-animate-out`, and atomic `hide_seq` cancellation in `main.rs` so rapid re-opening mid-fade never gets hidden), honoring `prefers-reduced-motion`; Global Selection Mini-Capsule reliably surfaces on Chrome/Electron/VS Code with UIA `GetBoundingRectangles` / `+/-16` DIP padded anchors and `10` DIP gap so it never covers selected text.
+- [x] 5. All Vitest (41/41) + Cargo (134/134) + Clippy (0 warnings) tests pass, release `glossa.exe` + `Glossa_0.1.0_x64-setup.exe` rebuilt cleanly, and live Orca Browser QA across viewports (`500x340`, `540x400`, `680x488`, `1080x820`) confirms zero layout defects and `0` console errors.
 
 ## 3. Verification Commands
 ```powershell
