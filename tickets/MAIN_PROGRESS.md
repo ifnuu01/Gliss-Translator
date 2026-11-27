@@ -68,11 +68,12 @@ flowchart TD
 | `TKT-742-06` | [TKT-742-06-ui-unified-translate-and-states](./TKT-742-06-ui-unified-translate-and-states/ticket.md) | SolidJS UI: Unified Translate Split Card, Shimmer & Notices | Wave 3 (P1) | `TKT-742-01` | `agy` | `DONE` | [penjelasan.md](./TKT-742-06-ui-unified-translate-and-states/penjelasan.md) |
 | `TKT-742-07` | [TKT-742-07-ui-wordbook-and-settings](./TKT-742-07-ui-wordbook-and-settings/ticket.md) | SolidJS UI: Lifelong Wordbook & Raycast Settings View | Wave 3 (P1) | `TKT-742-01` | `agy` | `DONE` | [penjelasan.md](./TKT-742-07-ui-wordbook-and-settings/penjelasan.md) |
 | `TKT-742-08` | [TKT-742-08-snap-ocr-wiring-and-release](./TKT-742-08-snap-ocr-wiring-and-release/ticket.md) | Windows.Media.Ocr Snap, System Tray, E2E Wiring & Release | Wave 4 (P1) | `TKT-742-02`..`07` | `agy` | `DONE` | [penjelasan.md](./TKT-742-08-snap-ocr-wiring-and-release/penjelasan.md) |
-| `TKT-742-09` | [TKT-742-09-ux-window-dock-polish](./TKT-742-09-ux-window-dock-polish/ticket.md) | Floating Window Transparency, Resizable Bounds, Dragging, Edge Dock & Search Polish | Wave 5 (P0) | `TKT-742-08` | `agy` | `TODO` | Pending (`penjelasan.md`) |
+| `TKT-742-09` | [TKT-742-09-ux-window-dock-polish](./TKT-742-09-ux-window-dock-polish/ticket.md) | Floating Window Transparency, Resizable Bounds, Dragging, Edge Dock & Search Polish | Wave 5 (P0) | `TKT-742-08` | `agy` | `DONE` | [penjelasan.md](./TKT-742-09-ux-window-dock-polish/penjelasan.md) |
 
 ---
 
-## 5. Wave Execution Status (8 / 9 Done, TKT-742-09 Bugfix Active)
+## 5. Wave Execution Status (9 / 9 Done = 100%)
+- **Wave 5 (`TKT-742-09`)**: `DONE` & merged (`npm run test`: 39 passed across 5 files; `cargo test`: 125 passed; `cargo clippy -- -D warnings`: 0 warnings; `glossa.exe` `7,609,856` bytes / `7.26 MiB` and `Glossa_0.1.0_x64-setup.exe` `2,735,091` bytes / `2.61 MiB`).
 
 - **Wave 1 (`TKT-742-01`)**: `DONE` & merged (`7aad36e`).
 - **Wave 2 (`TKT-742-02`, `03`, `04`, `05`)**: `DONE` & merged (`eae4aa3`, `cargo test`: 115 passed).

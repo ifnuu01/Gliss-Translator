@@ -1,7 +1,7 @@
 ---
 id: TKT-742-09-ux-window-dock-polish
 title: Floating Window Transparency, Resizable Bounds, Dragging, Edge Dock Interaction & Search Focus Polish
-status: TODO
+status: DONE
 priority: P0
 assignee: AI Worker (agy)
 created_at: 2026-11-27
@@ -13,7 +13,7 @@ tags: [bugfix, win32, edge-dock, tauri, solidjs, ux, window-chrome]
 * **Type**: Bugfix / Desktop UX & Win32 Polish
 * **Assigned Agent**: `agy`
 * **File Targets**: `src-tauri/tauri.conf.json`, `src-tauri/capabilities/default.json`, `src-tauri/src/platform/edge_dock.rs`, `src-tauri/src/platform/window_shell.rs`, `src-tauri/src/main.rs`, `src/styles/app.css`, `src/lib/windowControls.ts`, `src/App.tsx`, `src/components/HeaderBar.tsx`, `src/views/TranslateView.tsx`, `src/views/StatusNoticeView.tsx`, `src/views/WordbookView.tsx`, `src/views/SettingsView.tsx`, plus frontend & Rust unit tests
-* **Status**: Todo
+* **Status**: Done
 
 # TKT-742-09: Floating Window Transparency, Resizable Bounds, Dragging, Edge Dock Interaction & Search Focus Polish
 
