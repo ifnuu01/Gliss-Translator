@@ -14,4 +14,4 @@ Progres proyek lengkap dan pemetaan alur kerja berada di [tickets/MAIN_PROGRESS.
 | TICKET-08 | `Snap OCR Wiring and Release` | `tickets/TKT-742-08-snap-ocr-wiring-and-release/ticket.md` | Wave 4 | Done |
 | TICKET-09 | `UX Window Dock and Search Polish` | `tickets/TKT-742-09-ux-window-dock-polish/ticket.md` | Wave 5 | Done |
 | TICKET-10 | `Responsive Transparency Motion and QA` | `tickets/TKT-742-10-responsive-transparency-motion-qa/ticket.md` | Wave 6 | Done |
-| TICKET-11 | `End-User UX Auto-Detect Tone Wordbook & Capsule Polish` | `tickets/TKT-742-11-qa-polish-auto-detect-tone-wordbook-capsule/ticket.md` | Wave 7 | Todo |
+| TICKET-11 | `End-User UX Auto-Detect Tone Wordbook & Capsule Polish` | `tickets/TKT-742-11-qa-polish-auto-detect-tone-wordbook-capsule/ticket.md` | Wave 7 | Done |
