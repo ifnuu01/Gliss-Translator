@@ -1,7 +1,7 @@
 ---
 id: TKT-742-13-hide-window-minimize-bar-icon
 title: Replace Hide Window Icon with Minimalist Windows Minimize Bar
-status: TODO
+status: DONE
 priority: P1
 assignee: AI Worker (agy)
 created_at: 2026-11-27
@@ -13,7 +13,7 @@ tags: [ui, icon, hide-window, bottom-capsule, ux]
 * **Type**: UX Polish / Footer Hide Window Icon
 * **Assigned Agent**: `agy`
 * **Seams & Blast Radius**: `src/components/BottomCapsuleBar.tsx`, `src/views/__tests__/TranslateView.test.tsx`, `tickets/TKT-742-13-hide-window-minimize-bar-icon/penjelasan.md`, `REVIEW_TKT-742-13.md`
-* **Status**: Todo
+* **Status**: Done
 
 # TKT-742-13: Replace Hide Window Icon with Minimalist Windows Minimize Bar
 
@@ -42,10 +42,10 @@ In `TKT-742-12`, the `data-testid="bottom-dock-btn"` icon was updated to an arro
    - Update the `bottom-dock-btn` SVG assertions (`dockSvg`) to expect `viewBox === "0 0 16 16"`, `rect` count `0`, `path` count `1`, and `dockSvg?.querySelector("path")?.getAttribute("d") === "M3.25 8h9.5"`.
 
 ## 3. Acceptance Criteria
-- [ ] 1. `data-testid="bottom-dock-btn"` in `src/components/BottomCapsuleBar.tsx` renders the single horizontal minimize bar `<path d="M3.25 8h9.5" />` centered at `y=8` inside `viewBox="0 0 16 16"` with `stroke-width="1.55"`.
-- [ ] 2. `aria-label="Hide window to Edge Dock"` and tooltip `"Hide Window"` remain intact and positioned cleanly above the button.
-- [ ] 3. `src/views/__tests__/TranslateView.test.tsx` validates `path` count `1`, `d === "M3.25 8h9.5"`, and `rect` count `0`.
-- [ ] 4. `npm run typecheck`, `npm run test`, and `npm run build` pass cleanly in the child worktree with zero TypeScript, CSS, or test regressions.
+- [x] 1. `data-testid="bottom-dock-btn"` in `src/components/BottomCapsuleBar.tsx` renders the single horizontal minimize bar `<path d="M3.25 8h9.5" />` centered at `y=8` inside `viewBox="0 0 16 16"` with `stroke-width="1.55"`.
+- [x] 2. `aria-label="Hide window to Edge Dock"` and tooltip `"Hide Window"` remain intact and positioned cleanly above the button.
+- [x] 3. `src/views/__tests__/TranslateView.test.tsx` validates `path` count `1`, `d === "M3.25 8h9.5"`, and `rect` count `0`.
+- [x] 4. `npm run typecheck`, `npm run test`, and `npm run build` pass cleanly in the child worktree with zero TypeScript, CSS, or test regressions.
 
 ## 4. Verification Commands
 ```powershell
