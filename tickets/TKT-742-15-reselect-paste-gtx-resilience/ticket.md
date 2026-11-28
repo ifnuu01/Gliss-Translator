@@ -1,7 +1,7 @@
 ---
 id: TKT-742-15-reselect-paste-gtx-resilience
 title: Fix Same-Text Re-Selection Paste After Clear, Google GTX Timeout/Retry/Fallback Resilience & Selection Mini-Capsule Reliability
-status: TODO
+status: DONE
 priority: P0
 assignee: AI Worker (agy)
 created_at: 2026-11-28
@@ -21,7 +21,7 @@ tags: [bugfix, reselect-paste, clear, gtx, timeout, retry, fallback, selection-c
   - `src-tauri/src/platform/extractor.rs`
   - Tests: `src/__tests__/App.integration.test.tsx`, `src/views/__tests__/TranslateView.test.tsx`, plus Rust unit tests in `gtx_client.rs` and `selection_hook.rs`
   - Deliverables: `tickets/TKT-742-15-reselect-paste-gtx-resilience/penjelasan.md`, `REVIEW_TKT-742-15.md`
-* **Status**: Todo
+* **Status**: Done
 
 # TKT-742-15: Re-Select Paste Fix, Google GTX Timeout Resilience & Selection Capsule Reliability
 
@@ -39,10 +39,10 @@ tags: [bugfix, reselect-paste, clear, gtx, timeout, retry, fallback, selection-c
    - Releasing a drag slightly past text into margin failed `should_surface_candidate(None, false)` even when genuine `EVENT_OBJECT_TEXTSELECTIONCHANGED` arrived.
 
 ## 2. Acceptance Criteria
-- [ ] 1. Clearing text and re-opening Translate with identical highlighted text (`glossa://open-translate`) always pastes and translates cleanly via `incomingTextSeq` + `onClearText` + ordered main-thread event emission.
-- [ ] 2. `GtxClient` configures `connect_timeout(4s)`, `pool_idle_timeout(20s)`, `tcp_keepalive(15s)`, retries once with `Connection: close` (`6s` attempt timeout) on transient timeout/transport/`5xx`, automatically falls back to MyMemory (`<= 500` chars) on persistent `429`/`5xx`/timeout/connect errors, and `TranslateView` exposes `translate-retry-btn` on inline errors.
-- [ ] 3. `selection_hook.rs` checks `is_lbutton_down()` before consuming `SelectionDebouncer`, uses `20ms` gesture polling, tracks `from_win_event` reliably across drags, and `extractor.rs` adds `try_extract_via_uia_with_rect_at` (`GetFocusedElement` -> `ElementFromPoint` -> up to 4 ancestors via `ControlViewWalker`).
-- [ ] 4. New mock-server `tokio::test`s in `gtx_client.rs`, debouncer/source tests in `selection_hook.rs`, `App.integration.test.tsx`, and `TranslateView.test.tsx` pass alongside all full frontend & Rust verification gates (`typecheck`, `vitest`, `vite build`, `cargo test`, `cargo clippy -- -D warnings`).
+- [x] 1. Clearing text and re-opening Translate with identical highlighted text (`glossa://open-translate`) always pastes and translates cleanly via `incomingTextSeq` + `onClearText` + ordered main-thread event emission.
+- [x] 2. `GtxClient` configures `connect_timeout(4s)`, `pool_idle_timeout(20s)`, `tcp_keepalive(15s)`, retries once with `Connection: close` (`6s` attempt timeout) on transient timeout/transport/`5xx`, automatically falls back to MyMemory (`<= 500` chars) on persistent `429`/`5xx`/timeout/connect errors, and `TranslateView` exposes `translate-retry-btn` on inline errors.
+- [x] 3. `selection_hook.rs` checks `is_lbutton_down()` before consuming `SelectionDebouncer`, uses `20ms` gesture polling, tracks `from_win_event` reliably across drags, and `extractor.rs` adds `try_extract_via_uia_with_rect_at` (`GetFocusedElement` -> `ElementFromPoint` -> up to 4 ancestors via `ControlViewWalker`).
+- [x] 4. New mock-server `tokio::test`s in `gtx_client.rs`, debouncer/source tests in `selection_hook.rs`, `App.integration.test.tsx`, and `TranslateView.test.tsx` pass alongside all full frontend & Rust verification gates (`typecheck`, `vitest`, `vite build`, `cargo test`, `cargo clippy -- -D warnings`).
 
 ## 3. Verification Commands
 ```powershell
