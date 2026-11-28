@@ -44,6 +44,7 @@ pub struct WordbookViewProps<'a> {
     pub query: &'a str,
     pub filter: WordbookFilter,
     pub items: &'a [WordEntry],
+    pub has_more: bool,
     pub loading: bool,
     pub loading_more: bool,
     pub shimmer_phase: f32,
@@ -65,6 +66,16 @@ pub fn dedup_append_entries(existing: &mut Vec<WordEntry>, incoming: Vec<WordEnt
         }
     }
     appended
+}
+
+/// Returns `true` when `WordbookView` needs `on_scroll` events to trigger infinite pagination.
+/// When `false`, scrolling stays completely inside Iced/GPU with zero `view()` rebuilds.
+pub fn should_attach_wordbook_scroll_listener(
+    has_more: bool,
+    loading: bool,
+    loading_more: bool,
+) -> bool {
+    has_more && !loading && !loading_more
 }
 
 /// Returns `true` when infinite scroll should request the next 25-item page.
@@ -439,7 +450,7 @@ pub fn view<'a>(p: RaycastPalette, props: WordbookViewProps<'a>) -> Element<'a, 
         sections_col.into()
     };
 
-    let list_scrollable = scrollable(
+    let mut list_scrollable = scrollable(
         container(list_content)
             .padding([10, 14])
             .width(Length::Fill),
@@ -449,8 +460,12 @@ pub fn view<'a>(p: RaycastPalette, props: WordbookViewProps<'a>) -> Element<'a, 
     ))
     .width(Length::Fill)
     .height(Length::Fill)
-    .style(hidden_scrollable_style(p))
-    .on_scroll(|vp| Message::WordbookScrolled(OutputScrollMetrics::from_viewport(vp)));
+    .style(hidden_scrollable_style(p));
+
+    if should_attach_wordbook_scroll_listener(props.has_more, props.loading, props.loading_more) {
+        list_scrollable = list_scrollable
+            .on_scroll(|vp| Message::WordbookScrolled(OutputScrollMetrics::from_viewport(vp)));
+    }
 
     root.push(list_scrollable).into()
 }
@@ -763,6 +778,10 @@ mod tests {
             viewport_height: 300.0,
         };
         assert!(!should_trigger_infinite_scroll(true, false, false, non_overflowing));
+        assert!(should_attach_wordbook_scroll_listener(true, false, false));
+        assert!(!should_attach_wordbook_scroll_listener(false, false, false));
+        assert!(!should_attach_wordbook_scroll_listener(true, true, false));
+        assert!(!should_attach_wordbook_scroll_listener(true, false, true));
     }
 
     #[test]

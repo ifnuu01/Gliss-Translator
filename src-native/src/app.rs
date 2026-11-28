@@ -44,8 +44,8 @@ use glossa_core::platform::window_shell::{
 
 use crate::clipboard;
 use crate::components::{
-    circle_icon_button, circle_icon_button_sized, keycap, monochrome_switch, return_keycap,
-    segmented_pill,
+    circle_icon_button, circle_icon_button_sized, keycap, monochrome_switch_animated,
+    return_keycap, segmented_pill, SwitchAnim,
 };
 use crate::icons::{tinted_svg, IconKind};
 use crate::theme::{
@@ -54,7 +54,9 @@ use crate::theme::{
     window_shell_style, RaycastPalette,
 };
 use crate::tts;
-use crate::views::settings::{self, is_valid_shortcut_draft, ProviderChoice, SettingsViewProps};
+use crate::views::settings::{
+    self, is_valid_shortcut_draft, ProviderChoice, SettingsSwitchProgress, SettingsViewProps,
+};
 use crate::views::status_notice;
 use crate::views::translate::{
     self, compute_compact_window_height, compute_scroll_fades, detect_direction_from_text,
@@ -76,7 +78,8 @@ pub const MAX_HEIGHT_PX: f32 = 820.0;
 
 const DEBOUNCE_MS: u64 = 300;
 const FEEDBACK_FLASH_MS: u64 = 1000;
-const SHIMMER_TICK_MS: u64 = 45;
+const SHIMMER_CYCLES_PER_SEC: f32 = 1.45;
+const MAX_ANIM_DT_SECS: f32 = 0.05;
 const RESIZE_EDGE_PX: f32 = 5.0;
 const RESIZE_CORNER_PX: f32 = 10.0;
 
@@ -140,7 +143,7 @@ pub enum Message {
     SetTone(ReplyTone),
     DebounceTick(u64),
     TranslationFinished(u64, Result<TranslateResponse, GlossaError>),
-    ShimmerTick,
+    AnimationFrame(Instant),
     OutputScrolled(OutputScrollMetrics),
     CancelTranslation,
     RetryTranslation,
@@ -229,6 +232,12 @@ pub struct GlossaNativeApp {
     part_of_speech: Option<String>,
     is_loading: bool,
     shimmer_phase: f32,
+    last_anim_instant: Option<Instant>,
+    anim_tech_safe: SwitchAnim,
+    anim_open_at_login: SwitchAnim,
+    anim_edge_dock_enabled: SwitchAnim,
+    anim_idle_edge_peek: SwitchAnim,
+    anim_selection_pill: SwitchAnim,
     show_top_fade: bool,
     show_bottom_fade: bool,
     error_message: Option<String>,
@@ -283,6 +292,11 @@ impl GlossaNativeApp {
         let shortcut_drafts = config.shortcuts.clone();
         let direction = config.default_direction;
         let tone = config.default_tone;
+        let anim_tech_safe = SwitchAnim::new(config.tech_safe);
+        let anim_open_at_login = SwitchAnim::new(config.open_at_login);
+        let anim_edge_dock_enabled = SwitchAnim::new(config.edge_dock.enabled);
+        let anim_idle_edge_peek = SwitchAnim::new(config.edge_dock.idle_edge_peek);
+        let anim_selection_pill = SwitchAnim::new(config.selection_pill_enabled);
 
         let mut app = Self {
             state,
@@ -309,6 +323,12 @@ impl GlossaNativeApp {
             part_of_speech: None,
             is_loading: false,
             shimmer_phase: 0.0,
+            last_anim_instant: None,
+            anim_tech_safe,
+            anim_open_at_login,
+            anim_edge_dock_enabled,
+            anim_idle_edge_peek,
+            anim_selection_pill,
             show_top_fade: false,
             show_bottom_fade: false,
             error_message: None,
@@ -371,6 +391,17 @@ impl GlossaNativeApp {
         }
     }
 
+    fn has_active_animation(&self) -> bool {
+        self.is_loading
+            || self.wordbook_loading
+            || self.wordbook_loading_more
+            || self.anim_tech_safe.is_animating()
+            || self.anim_open_at_login.is_animating()
+            || self.anim_edge_dock_enabled.is_animating()
+            || self.anim_idle_edge_peek.is_animating()
+            || self.anim_selection_pill.is_animating()
+    }
+
     pub fn subscription(&self) -> Subscription<Message> {
         let win_sub = window::events().map(|(_id, event)| Message::WindowEventOccurred(event));
         let key_sub = keyboard::on_key_press(|key, modifiers| {
@@ -383,16 +414,23 @@ impl GlossaNativeApp {
             _ => None,
         });
         let bridge_sub = Subscription::run(bridge_event_stream).map(Message::BridgeEvent);
-        if self.is_loading || self.wordbook_loading || self.wordbook_loading_more {
-            let shimmer_sub =
-                iced::time::every(Duration::from_millis(SHIMMER_TICK_MS)).map(|_| Message::ShimmerTick);
-            Subscription::batch([win_sub, key_sub, mod_sub, bridge_sub, shimmer_sub])
+        if self.has_active_animation() {
+            let anim_sub = window::frames().map(Message::AnimationFrame);
+            Subscription::batch([win_sub, key_sub, mod_sub, bridge_sub, anim_sub])
         } else {
             Subscription::batch([win_sub, key_sub, mod_sub, bridge_sub])
         }
     }
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
+        let task = self.update_inner(message);
+        if !self.has_active_animation() {
+            self.last_anim_instant = None;
+        }
+        task
+    }
+
+    fn update_inner(&mut self, message: Message) -> Task<Message> {
         match message {
             Message::Noop => {}
             Message::WindowDiscovered(Some(id)) => {
@@ -468,6 +506,7 @@ impl GlossaNativeApp {
             }
             Message::ToggleTechSafe => {
                 self.config.tech_safe = !self.config.tech_safe;
+                self.anim_tech_safe.set_target(self.config.tech_safe);
                 self.persist_config_quietly();
                 if !self.source_text.trim().is_empty() {
                     return self.trigger_translation_now();
@@ -604,10 +643,21 @@ impl GlossaNativeApp {
                     }
                 }
             }
-            Message::ShimmerTick => {
+            Message::AnimationFrame(now) => {
+                let dt = self
+                    .last_anim_instant
+                    .map(|prev| now.duration_since(prev).as_secs_f32().clamp(0.0, MAX_ANIM_DT_SECS))
+                    .unwrap_or(0.0);
+                self.last_anim_instant = Some(now);
+
                 if self.is_loading || self.wordbook_loading || self.wordbook_loading_more {
-                    self.shimmer_phase = (self.shimmer_phase + 0.045) % 1.0;
+                    self.shimmer_phase = (self.shimmer_phase + dt * SHIMMER_CYCLES_PER_SEC) % 1.0;
                 }
+                self.anim_tech_safe.advance(dt);
+                self.anim_open_at_login.advance(dt);
+                self.anim_edge_dock_enabled.advance(dt);
+                self.anim_idle_edge_peek.advance(dt);
+                self.anim_selection_pill.advance(dt);
             }
             Message::OutputScrolled(metrics) => {
                 let (top, bottom) = compute_scroll_fades(
@@ -616,8 +666,10 @@ impl GlossaNativeApp {
                     metrics.content_height,
                     metrics.viewport_height,
                 );
-                self.show_top_fade = top;
-                self.show_bottom_fade = bottom;
+                if self.show_top_fade != top || self.show_bottom_fade != bottom {
+                    self.show_top_fade = top;
+                    self.show_bottom_fade = bottom;
+                }
             }
             Message::CancelTranslation => {
                 self.cancel_in_flight();
@@ -867,6 +919,7 @@ impl GlossaNativeApp {
             }
             Message::SettingsToggleOpenAtLogin => {
                 self.config.open_at_login = !self.config.open_at_login;
+                self.anim_open_at_login.set_target(self.config.open_at_login);
                 let msg = if self.config.open_at_login {
                     "Open at Login enabled"
                 } else {
@@ -906,6 +959,8 @@ impl GlossaNativeApp {
             }
             Message::SettingsToggleSelectionPill => {
                 self.config.selection_pill_enabled = !self.config.selection_pill_enabled;
+                self.anim_selection_pill
+                    .set_target(self.config.selection_pill_enabled);
                 let msg = if self.config.selection_pill_enabled {
                     "Selection Capsule enabled"
                 } else {
@@ -915,6 +970,8 @@ impl GlossaNativeApp {
             }
             Message::SettingsToggleEdgeDockEnabled => {
                 self.config.edge_dock.enabled = !self.config.edge_dock.enabled;
+                self.anim_edge_dock_enabled
+                    .set_target(self.config.edge_dock.enabled);
                 let msg = if self.config.edge_dock.enabled {
                     "Edge Dock enabled"
                 } else {
@@ -932,6 +989,8 @@ impl GlossaNativeApp {
             }
             Message::SettingsToggleIdlePeek => {
                 self.config.edge_dock.idle_edge_peek = !self.config.edge_dock.idle_edge_peek;
+                self.anim_idle_edge_peek
+                    .set_target(self.config.edge_dock.idle_edge_peek);
                 let msg = if self.config.edge_dock.idle_edge_peek {
                     "Idle Edge Peek enabled"
                 } else {
@@ -1036,6 +1095,8 @@ impl GlossaNativeApp {
                 self.config.edge_dock.y_ratio = y_ratio;
             }
             NativeShellEvent::EdgeDockUpdated(cfg) => {
+                self.anim_edge_dock_enabled.set_target(cfg.enabled);
+                self.anim_idle_edge_peek.set_target(cfg.idle_edge_peek);
                 self.config.edge_dock = cfg;
             }
             NativeShellEvent::StatusWarning(msg) => {
@@ -1557,6 +1618,7 @@ impl GlossaNativeApp {
                     query: &self.wordbook_query,
                     filter: self.wordbook_filter,
                     items: &self.wordbook_items,
+                    has_more: self.wordbook_has_more,
                     loading: self.wordbook_loading,
                     loading_more: self.wordbook_loading_more,
                     shimmer_phase: self.shimmer_phase,
@@ -1571,6 +1633,12 @@ impl GlossaNativeApp {
                 SettingsViewProps {
                     config: &self.config,
                     shortcut_drafts: &self.shortcut_drafts,
+                    switch_progress: SettingsSwitchProgress {
+                        open_at_login: self.anim_open_at_login.value(),
+                        edge_dock_enabled: self.anim_edge_dock_enabled.value(),
+                        idle_edge_peek: self.anim_idle_edge_peek.value(),
+                        selection_pill_enabled: self.anim_selection_pill.value(),
+                    },
                 },
             ),
             ActiveView::StatusNotice(mode) => status_notice::view(p, mode, None),
@@ -1717,7 +1785,7 @@ impl GlossaNativeApp {
                                 } else {
                                     p.text_muted
                                 }),
-                                monochrome_switch(p, self.config.tech_safe),
+                                monochrome_switch_animated(p, self.anim_tech_safe.value()),
                             ]
                             .spacing(7)
                             .align_y(Vertical::Center),

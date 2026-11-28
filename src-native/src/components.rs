@@ -1,8 +1,8 @@
 //! Reusable Raycast Monochrome UI components for `glossa-native`.
 
 use iced::alignment::{Horizontal, Vertical};
-use iced::widget::{button, container, horizontal_space, row, text, tooltip, Row};
-use iced::{Element, Length};
+use iced::widget::{button, container, horizontal_space, text, tooltip, Row};
+use iced::{Element, Length, Padding};
 
 use crate::icons::{tinted_svg, IconKind};
 use crate::theme::{
@@ -10,30 +10,97 @@ use crate::theme::{
     switch_thumb_style, switch_track_style, tooltip_style, RaycastPalette,
 };
 
+pub const SWITCH_ANIM_DURATION_SECS: f32 = 0.15;
+
+/// Cubic ease-out curve in `[0.0, 1.0]`.
+pub fn cubic_out(t: f32) -> f32 {
+    let clamped = t.clamp(0.0, 1.0);
+    1.0 - (1.0 - clamped).powi(3)
+}
+
+/// Tracks a 150ms cubic ease-out thumb glide between `0.0` (off) and `1.0` (on).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SwitchAnim {
+    from: f32,
+    to: f32,
+    elapsed: f32,
+    duration: f32,
+}
+
+impl SwitchAnim {
+    pub fn new(checked: bool) -> Self {
+        let v = if checked { 1.0 } else { 0.0 };
+        Self {
+            from: v,
+            to: v,
+            elapsed: SWITCH_ANIM_DURATION_SECS,
+            duration: SWITCH_ANIM_DURATION_SECS,
+        }
+    }
+
+    pub fn set_target(&mut self, checked: bool) {
+        let next_to = if checked { 1.0 } else { 0.0 };
+        if (self.to - next_to).abs() > f32::EPSILON {
+            self.from = self.value();
+            self.to = next_to;
+            self.elapsed = 0.0;
+        }
+    }
+
+    pub fn advance(&mut self, dt_secs: f32) -> bool {
+        if !self.is_animating() {
+            return false;
+        }
+        self.elapsed = (self.elapsed + dt_secs.max(0.0)).min(self.duration);
+        self.is_animating()
+    }
+
+    pub fn is_animating(&self) -> bool {
+        self.elapsed < self.duration
+    }
+
+    pub fn value(&self) -> f32 {
+        if self.elapsed >= self.duration || self.duration <= 0.0 {
+            return self.to;
+        }
+        let eased = cubic_out(self.elapsed / self.duration);
+        self.from + (self.to - self.from) * eased
+    }
+}
+
+/// Renders a 30x16 monochrome toggle switch track with an animated 12x12 circular thumb.
+pub fn monochrome_switch_animated<'a, Message: 'a>(
+    p: RaycastPalette,
+    progress: f32,
+) -> Element<'a, Message> {
+    let t = progress.clamp(0.0, 1.0);
+    let thumb_on = t >= 0.5;
+    let thumb = container(horizontal_space().width(12))
+        .width(12)
+        .height(12)
+        .style(switch_thumb_style(p, thumb_on));
+
+    container(thumb)
+        .width(30)
+        .height(16)
+        .padding(Padding {
+            top: 0.0,
+            right: 0.0,
+            bottom: 0.0,
+            left: 2.0 + t * 14.0,
+        })
+        .align_y(Vertical::Center)
+        .style(switch_track_style(p, thumb_on))
+        .into()
+}
+
 /// Renders a 30x16 monochrome toggle switch track with a 12x12 circular thumb.
+#[allow(dead_code)]
 pub fn monochrome_switch<'a, Message: 'a>(
     p: RaycastPalette,
     checked: bool,
 ) -> Element<'a, Message> {
-    let thumb = container(horizontal_space().width(12))
-        .width(12)
-        .height(12)
-        .style(switch_thumb_style(p, checked));
-
-    let track_row = if checked {
-        row![horizontal_space().width(Length::Fill), thumb]
-    } else {
-        row![thumb, horizontal_space().width(Length::Fill)]
-    }
-    .align_y(Vertical::Center);
-
-    container(track_row)
-        .width(30)
-        .height(16)
-        .padding([1, 2])
-        .align_y(Vertical::Center)
-        .style(switch_track_style(p, checked))
-        .into()
+    monochrome_switch_animated(p, if checked { 1.0 } else { 0.0 })
 }
 
 /// Renders a capsule segmented control (such as `[ Casual | Formal ]`).
@@ -153,4 +220,49 @@ pub fn circle_icon_button_sized<'a, Message: Clone + 'a>(
     )
     .gap(6)
     .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn switch_anim_interpolates_cubic_ease_out_and_settles() {
+        let mut anim = SwitchAnim::new(false);
+        assert!(!anim.is_animating());
+        assert_eq!(anim.value(), 0.0);
+
+        anim.set_target(true);
+        assert!(anim.is_animating());
+        assert_eq!(anim.value(), 0.0);
+
+        assert!(anim.advance(0.075));
+        let mid = anim.value();
+        assert!(mid > 0.8 && mid < 0.95, "expected cubic ease-out midpoint, got {mid}");
+
+        assert!(!anim.advance(0.10));
+        assert!(!anim.is_animating());
+        assert_eq!(anim.value(), 1.0);
+    }
+
+    #[test]
+    fn switch_anim_reverses_smoothly_mid_flight() {
+        let mut anim = SwitchAnim::new(false);
+        anim.set_target(true);
+        let _ = anim.advance(0.075);
+        let mid = anim.value();
+        anim.set_target(false);
+        assert!(anim.is_animating());
+        assert!((anim.value() - mid).abs() < 1e-6);
+        let _ = anim.advance(0.20);
+        assert!(!anim.is_animating());
+        assert_eq!(anim.value(), 0.0);
+    }
+
+    #[test]
+    fn monochrome_switch_delegates_to_animated_helper() {
+        let p = crate::theme::DARK_PALETTE;
+        let _off: Element<'static, ()> = monochrome_switch(p, false);
+        let _on: Element<'static, ()> = monochrome_switch(p, true);
+    }
 }
