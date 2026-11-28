@@ -17,7 +17,7 @@
 
 ## Acceptance Criteria Checklist
 1. Standard MIT `LICENSE` and factual root `README.md` covering features, shortcuts, privacy guarantees, dual editions, release links, build commands, and test commands: **PASS**
-2. Standalone `website/` landing page with Sokudo 3-zone navbar (bare logo left, frosted `.navbar-glass` center pill, liquid-blue GitHub icon CTA right), clean 5-section structure, zero pricing, and functional interactive controls: **PASS**
-3. Zero em-dashes (`U+2014`), zero decorative emojis, zero fake stats/testimonials, WCAG 2.x AA contrast verified (`>= 4.78:1` across all 10 checked pairs): **PASS**
-4. Headless Chrome `1x DPI` screenshots (`1440x900`, `1440x3200`, `520x900`) inspected directly via `read_file`: **PASS**
-5. Existing Glossa frontend (`npm run typecheck`, `npm run test` 49/49, `npm run build`) untouched and green: **PASS**
+2. Pure Raycast Monochrome Smoked Glass styling across entire `website/` (zero blue hex/rgb tokens, `#F5F5F5`/`#141414` corner-shined CTAs, `#000000` canvas, `#252525->#141414` smoked glass surfaces): **PASS**
+3. 1:1 faithful interactive Glossa app replica in Hero (`HeaderBar` + sliding Tone drawer on `id-en` + `Tech-Safe` switch + `Pin` + Split Card with centered Swap disc + collapsible `Quick Actions` + `BottomCapsuleBar`): **PASS**
+4. WCAG 2.x AA contrast verified across all 10 monochrome pairs (`>= 6.88:1` text, `>= 3.06:1` `#666666` rims), zero em-dashes, zero pricing/slop terms: **PASS**
+5. Headless Chrome `1x DPI` screenshots (`1440x900`, `1440x3200`, `520x900`) visually inspected via `read_file` and frontend `npm run typecheck && test && build` (`49/49` tests) green: **PASS**

@@ -90,40 +90,191 @@
           <p class="hero-meta">Free &amp; open source &middot; MIT License &middot; 2.64 MiB installer</p>
         </div>
 
-        <div class="hero-stage" aria-label="Interactive Glossa translation window">
+        <!-- 1:1 Replica of Real Glossa Desktop App -->
+        <div class="hero-stage" aria-label="Interactive Glossa application preview">
           <div class="hero-stage-glow" aria-hidden="true"></div>
-          <div class="app-frame">
-            <div class="glossa-card">
-              <div class="glossa-bar">
-                <div class="glossa-dir">
-                  <span id="demo-dir-label">English -&gt; Indonesian</span>
-                  <button type="button" id="demo-swap-btn" class="quiet-pill" aria-label="Swap source and target languages">Swap</button>
-                </div>
-
-                <div class="glossa-controls">
-                  <button type="button" id="demo-tone-casual" class="quiet-pill" aria-pressed="true">Casual</button>
-                  <button type="button" id="demo-tone-formal" class="quiet-pill" aria-pressed="false">Formal</button>
-                  <button type="button" id="demo-shield-btn" class="quiet-pill" aria-pressed="true">Tech-Safe</button>
-                </div>
+          <div class="raycast-window">
+            <!-- Exact HeaderBar -->
+            <div class="rc-header">
+              <div class="rc-header-left">
+                <span class="rc-brand-badge" aria-hidden="true">
+                  <svg width="19" height="19" viewBox="0 0 24 24" fill="none">
+                    <path fill="currentColor" fill-rule="evenodd" clip-rule="evenodd" d="M6.5 3H19.5L16.7 6.2H7.8L5.8 8.5V15.5L7.8 17.8H16.2V13.6H11.6L13.8 10.6H19.5V19.2L17.2 21H6.5L2.8 16.8V7.2L6.5 3Z"/>
+                  </svg>
+                </span>
+                <span id="demo-header-title" class="rc-header-title">English to Indonesian</span>
               </div>
 
-              <div class="glossa-split">
-                <div class="glossa-pane">
-                  <span id="demo-source-caption" class="pane-caption">Source (English)</span>
-                  <p id="demo-source-text" class="pane-body"></p>
+              <div class="rc-header-right">
+                <div id="demo-tone-drawer" class="rc-tone-drawer" data-open="false" aria-hidden="true">
+                  <div id="demo-tone-seg" class="rc-segmented" role="radiogroup" aria-label="English tone" data-active-index="0">
+                    <span class="rc-seg-glider" aria-hidden="true"></span>
+                    <button type="button" id="demo-tone-casual" class="rc-seg-item" role="radio" aria-checked="true" tabindex="-1">Casual</button>
+                    <button type="button" id="demo-tone-formal" class="rc-seg-item" role="radio" aria-checked="false" tabindex="-1">Formal</button>
+                  </div>
                 </div>
-                <div class="glossa-pane">
-                  <span id="demo-target-caption" class="pane-caption">Translation (Casual)</span>
-                  <p id="demo-target-text" class="pane-body"></p>
+
+                <button
+                  type="button"
+                  role="switch"
+                  id="demo-tech-safe-btn"
+                  aria-checked="true"
+                  class="rc-header-capsule"
+                >
+                  <span id="demo-tech-safe-label">Tech-Safe</span>
+                  <span id="demo-tech-safe-track" class="rc-switch-track" data-checked="true" aria-hidden="true">
+                    <span class="rc-switch-thumb"></span>
+                  </span>
+                </button>
+
+                <button type="button" id="demo-pin-btn" class="rc-pin-btn" aria-pressed="false" aria-label="Pin window" title="Keep window always on top">
+                  <svg id="demo-pin-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M5.25 2.5h5.5"/>
+                    <path d="M6.25 2.5v3.4L4.25 8v1h7.5V8l-2-2.1V2.5"/>
+                    <path d="M8 9v4.5"/>
+                  </svg>
+                </button>
+              </div>
+            </div>
+
+            <!-- Exact Split Card -->
+            <div class="rc-split-outer">
+              <div class="raycast-split-pane">
+                <div class="rc-split-grid">
+                  <span class="rc-split-hairline-top" aria-hidden="true"></span>
+                  <span class="rc-split-hairline-bottom" aria-hidden="true"></span>
+
+                  <span class="rc-swap-wrap">
+                    <button type="button" id="demo-swap-btn" class="rc-swap-btn" aria-label="Swap languages" title="Swap languages (Alt+S)">
+                      <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <path d="M3.5 6h9M9.5 3.5L12.5 6l-3 2.5"/>
+                        <path d="M12.5 10.5h-9M6.5 8L3.5 10.5 6.5 13"/>
+                      </svg>
+                    </button>
+                  </span>
+
+                  <div class="rc-pane rc-pane-left">
+                    <button type="button" id="demo-clear-btn" class="rc-corner-btn" aria-label="Clear text" title="Clear">
+                      <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true">
+                        <path d="M4.5 4.5l7 7M11.5 4.5l-7 7"/>
+                      </svg>
+                    </button>
+
+                    <label for="demo-source-input" class="sr-only">Source text</label>
+                    <textarea id="demo-source-input" class="rc-source-textarea" rows="4" spellcheck="false" placeholder="Select text anywhere or type here...">Use rusqlite::Connection in WAL mode and run --manifest-path before merging.</textarea>
+
+                    <div class="rc-pill-center">
+                      <button type="button" id="demo-src-pill" class="raycast-lang-pill" title="Swap languages">English</button>
+                    </div>
+                  </div>
+
+                  <div class="rc-pane rc-pane-right">
+                    <button type="button" id="demo-speak-btn" class="rc-corner-btn" aria-label="Listen to translation" title="Listen">
+                      <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+                        <path d="M2.5 6v4h2.8L9 13V3L5.3 6H2.5z" stroke-linejoin="round"/>
+                        <path d="M11.5 5.5a3.5 3.5 0 010 5M13.2 3.8a6 6 0 010 8.4" stroke-linecap="round"/>
+                      </svg>
+                    </button>
+
+                    <p id="demo-target-text" class="rc-target-text">Gunakan rusqlite::Connection di WAL mode dan jalankan --manifest-path sebelum merge.</p>
+
+                    <div class="rc-pill-center">
+                      <button type="button" id="demo-tgt-pill" class="raycast-lang-pill" title="Swap languages">Indonesian</button>
+                    </div>
+                  </div>
                 </div>
               </div>
+            </div>
 
-              <div class="glossa-footer">
-                <span class="pane-caption" id="demo-status-caption">Copy-only workflow &middot; Tech-Safe shield active</span>
-                <div class="glossa-controls">
-                  <button type="button" id="demo-copy-btn" class="quiet-pill">Copy Translation</button>
-                  <button type="button" id="demo-save-btn" class="quiet-pill">Save to Wordbook</button>
-                </div>
+            <!-- Exact Collapsible Quick Actions Drawer (Collapsed by default matching Compact Mode) -->
+            <div id="demo-quick-actions" class="rc-quick-actions" hidden>
+              <div class="rc-qa-label">Quick Actions</div>
+              <div>
+                <button type="button" id="demo-qa-save" class="rc-command-row" data-selected="true">
+                  <span class="rc-cmd-left">
+                    <span class="rc-cmd-icon" aria-hidden="true">
+                      <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6">
+                        <path d="M4 2.5h8a1 1 0 011 1v10l-5-3-5 3v-10a1 1 0 011-1z" stroke-linejoin="round"/>
+                      </svg>
+                    </span>
+                    <span class="rc-cmd-title">Save to Wordbook</span>
+                    <span class="rc-cmd-sub">Keep permanently in personal dictionary</span>
+                  </span>
+                  <span class="rc-keycaps" aria-hidden="true">
+                    <span class="raycast-keycap">Ctrl</span>
+                    <span class="raycast-keycap">S</span>
+                  </span>
+                </button>
+
+                <button type="button" id="demo-qa-wordbook" class="rc-command-row">
+                  <span class="rc-cmd-left">
+                    <span class="rc-cmd-icon" aria-hidden="true">
+                      <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6">
+                        <path d="M3 3.5h10M3 8h10M3 12.5h6" stroke-linecap="round"/>
+                      </svg>
+                    </span>
+                    <span class="rc-cmd-title">Open Wordbook</span>
+                    <span class="rc-cmd-sub">Browse saved vocabulary</span>
+                  </span>
+                  <span class="rc-keycaps" aria-hidden="true">
+                    <span class="raycast-keycap">Alt</span>
+                    <span class="raycast-keycap">W</span>
+                  </span>
+                </button>
+
+                <button type="button" id="demo-qa-swap" class="rc-command-row">
+                  <span class="rc-cmd-left">
+                    <span class="rc-cmd-icon" aria-hidden="true">
+                      <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+                        <path d="M3.5 6h9M9.5 3.5L12.5 6l-3 2.5M12.5 10.5h-9M6.5 8L3.5 10.5 6.5 13"/>
+                      </svg>
+                    </span>
+                    <span class="rc-cmd-title">Swap Languages</span>
+                    <span class="rc-cmd-sub">Click the left pane anytime to type</span>
+                  </span>
+                  <span class="rc-keycaps" aria-hidden="true">
+                    <span class="raycast-keycap">Alt</span>
+                    <span class="raycast-keycap">S</span>
+                  </span>
+                </button>
+              </div>
+            </div>
+
+            <!-- Exact BottomCapsuleBar -->
+            <div class="rc-footer-bar">
+              <div class="rc-footer-left">
+                <button type="button" id="demo-compact-btn" class="raycast-circle-btn" aria-pressed="true" aria-label="Show Quick Actions" title="Show Quick Actions">
+                  <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" aria-hidden="true">
+                    <path d="M3.5 6.25h9"/>
+                    <path d="M3.5 9.75h5.5"/>
+                  </svg>
+                </button>
+
+                <button type="button" id="demo-settings-btn" class="raycast-circle-btn" aria-label="Settings" title="Settings">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2Z"/>
+                    <path d="M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6Z"/>
+                  </svg>
+                </button>
+
+                <button type="button" id="demo-hide-btn" class="raycast-circle-btn" aria-label="Hide window to Edge Dock" title="Hide Window">
+                  <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" aria-hidden="true">
+                    <path d="M3.25 8h9.5"/>
+                  </svg>
+                </button>
+              </div>
+
+              <div class="raycast-bottom-capsule">
+                <button type="button" id="demo-copy-btn" class="rc-capsule-btn" aria-label="Copy Translation">
+                  <span id="demo-copy-label">Copy Translation</span>
+                  <span class="raycast-keycap" aria-hidden="true">&#8629;</span>
+                </button>
+                <span class="rc-capsule-divider" aria-hidden="true"></span>
+                <button type="button" id="demo-save-btn" class="rc-capsule-btn rc-capsule-btn--muted" aria-label="Save to Wordbook">
+                  <span id="demo-save-label">Save</span>
+                  <span class="raycast-keycap" aria-hidden="true">Ctrl</span>
+                  <span class="raycast-keycap" aria-hidden="true">S</span>
+                </button>
               </div>
             </div>
           </div>
