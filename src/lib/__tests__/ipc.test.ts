@@ -134,6 +134,27 @@ describe("ipc dual-mode bridge", () => {
     await expect(setWindowCompactMode(true)).resolves.toBeUndefined();
   });
 
+  it("supports limit/offset pagination, exact filtered totalCount, and hasMore in queryWordbook", async () => {
+    for (let i = 1; i <= 30; i += 1) {
+      await saveWord(`term-${String(i).padStart(2, "0")}`, `meaning-${i}`);
+    }
+
+    const page1 = await queryWordbook("", "all", 25, 0);
+    expect(page1.items.length).toBe(25);
+    expect(page1.totalCount).toBe(36);
+    expect(page1.hasMore).toBe(true);
+
+    const page2 = await queryWordbook("", "all", 25, 25);
+    expect(page2.items.length).toBe(11);
+    expect(page2.totalCount).toBe(36);
+    expect(page2.hasMore).toBe(false);
+
+    const filteredToday = await queryWordbook("term-", "today", 25, 0);
+    expect(filteredToday.totalCount).toBe(30);
+    expect(filteredToday.items.length).toBe(25);
+    expect(filteredToday.hasMore).toBe(true);
+  });
+
   it("persists config, edge dock clamping, pin, copy, and ocr in MockBridge", async () => {
     const cfg = await getConfig();
     expect(cfg.openAtLogin).toBe(false);
@@ -210,6 +231,19 @@ describe("ipc dual-mode bridge", () => {
     mockedInvoke.mockResolvedValueOnce(undefined);
     await expect(setWindowCompactMode(true)).resolves.toBeUndefined();
     expect(mockedInvoke).toHaveBeenCalledWith("set_window_compact_mode", { compact: true });
+
+    mockedInvoke.mockResolvedValueOnce({ items: [], totalCount: 40, hasMore: true });
+    await expect(queryWordbook("abc", "today", 25, 25)).resolves.toEqual({
+      items: [],
+      totalCount: 40,
+      hasMore: true,
+    });
+    expect(mockedInvoke).toHaveBeenCalledWith("query_wordbook", {
+      query: "abc",
+      filter: "today",
+      limit: 25,
+      offset: 25,
+    });
   });
 
   it("normalizes unknown errors cleanly without suppressing context", () => {

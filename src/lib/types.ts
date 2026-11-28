@@ -42,6 +42,7 @@ export interface WordEntry {
 export interface WordbookPayload {
   items: WordEntry[];
   totalCount: number;
+  hasMore?: boolean;
 }
 
 export interface EdgeDockConfig {

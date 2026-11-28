@@ -25,7 +25,9 @@ use crate::config::{
     ThemeMode, CONFIG_DIR_NAME, CONFIG_FILE_NAME,
 };
 use crate::translator::TranslatorService;
-use crate::wordbook::{WordbookDb, WORDBOOK_FILE_NAME};
+use crate::wordbook::{
+    WordbookDb, DEFAULT_WORDBOOK_PAGE_SIZE, WORDBOOK_FILE_NAME, WORDBOOK_QUERY_LIMIT,
+};
 
 /// Windows Run registry subkey under `HKEY_CURRENT_USER` for `Open at Login`.
 pub const RUN_REGISTRY_SUBKEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
@@ -88,6 +90,8 @@ pub struct WordEntry {
 pub struct WordbookPayload {
     pub items: Vec<WordEntry>,
     pub total_count: u64,
+    #[serde(default)]
+    pub has_more: bool,
 }
 
 /// Mirrors `GlossaErrorCode` in `src/lib/types.ts`.
@@ -469,8 +473,16 @@ pub fn query_wordbook(
     state: State<'_, AppState>,
     query: String,
     filter: WordbookFilter,
+    limit: Option<usize>,
+    offset: Option<usize>,
 ) -> Result<WordbookPayload, GlossaError> {
-    state.wordbook().query_wordbook(&query, filter)
+    let clamped_limit = limit
+        .unwrap_or(DEFAULT_WORDBOOK_PAGE_SIZE)
+        .clamp(1, WORDBOOK_QUERY_LIMIT);
+    let page_offset = offset.unwrap_or(0);
+    state
+        .wordbook()
+        .query_wordbook_page(&query, filter, clamped_limit, page_offset)
 }
 
 #[tauri::command]
@@ -709,10 +721,12 @@ mod tests {
                 group: DateBucket::Yesterday,
                 date_label: "Yesterday".to_owned(),
             }],
-            total_count: 1,
+            total_count: 10,
+            has_more: true,
         };
         let value = serde_json::to_value(&payload).expect("serialize");
-        assert_eq!(value["totalCount"], 1);
+        assert_eq!(value["totalCount"], 10);
+        assert_eq!(value["hasMore"], true);
         assert_eq!(value["items"][0]["group"], "Yesterday");
         assert_eq!(value["items"][0]["dateLabel"], "Yesterday");
     }
