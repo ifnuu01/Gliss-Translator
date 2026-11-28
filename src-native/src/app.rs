@@ -5,21 +5,25 @@ use std::ffi::c_void;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
-use iced::alignment::Vertical;
+use iced::alignment::{Horizontal, Vertical};
 use iced::keyboard;
+use iced::mouse;
 use iced::widget::{
-    button, column, container, horizontal_space, pick_list, row, scrollable, text, text_editor,
-    text_input, vertical_space, Column, Row,
+    button, column, container, horizontal_space, mouse_area, pick_list, row, scrollable, stack,
+    text, text_editor, text_input, tooltip, vertical_space, Column, Row,
 };
 use iced::window::{self, raw_window_handle::RawWindowHandle};
 use iced::{Element, Length, Size, Subscription, Task, Theme};
 use tokio::runtime::Handle as TokioHandle;
 use tokio::sync::mpsc::UnboundedReceiver;
-use windows::Win32::Foundation::{HWND, RECT};
+use windows::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
+use windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture;
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetWindowLongPtrW, GetWindowRect, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos,
-    ShowWindow, GWL_EXSTYLE, HWND_NOTOPMOST, HWND_TOPMOST, SWP_FRAMECHANGED, SWP_NOACTIVATE,
-    SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_SHOW, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
+    GetWindowLongPtrW, GetWindowRect, SendMessageW, SetForegroundWindow, SetWindowLongPtrW,
+    SetWindowPos, ShowWindow, GWL_EXSTYLE, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTLEFT, HTRIGHT,
+    HTTOP, HTTOPLEFT, HTTOPRIGHT, HWND_NOTOPMOST, HWND_TOPMOST, SWP_FRAMECHANGED, SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_SHOW, WM_NCLBUTTONDOWN, WS_EX_APPWINDOW,
+    WS_EX_TOOLWINDOW,
 };
 
 use glossa_core::config::{
@@ -36,18 +40,24 @@ use glossa_core::platform::window_shell::{
 };
 
 use crate::clipboard;
+use crate::components::{circle_icon_button, circle_icon_button_sized, keycap, monochrome_switch, segmented_pill};
 use crate::icons::{tinted_svg, IconKind};
 use crate::theme::{
-    capsule_bar_style, card_style, circle_icon_button_style, command_row_button_style,
-    divider_style, editor_style, error_card_style, ghost_button_style, input_style, keycap_style,
-    lang_pill_button_style, palette_for, pill_button_style, scrollable_style, split_pane_style,
+    capsule_bar_style, card_style, divider_style, error_card_style, ghost_button_style,
+    input_style, pill_button_style, scrollable_style, tech_safe_capsule_style, tooltip_style,
     window_shell_style, RaycastPalette,
 };
 use crate::tts;
+use crate::views::status_notice;
+use crate::views::translate::{
+    self, compute_compact_window_height, compute_scroll_fades, detect_direction_from_text,
+    extract_save_term, OutputScrollMetrics, TranslateViewProps, MAX_SAVE_TERM_CHARS,
+};
 use crate::win32_bridge::{BridgeCommand, NativeShellEvent, Win32Bridge};
 
 pub const INITIAL_WIDTH_PX: f32 = 680.0;
 pub const COMPACT_HEIGHT_PX: f32 = 340.0;
+#[cfg_attr(not(test), allow(dead_code))]
 pub const EXPANDED_HEIGHT_PX: f32 = 488.0;
 pub const MIN_WIDTH_PX: f32 = 500.0;
 pub const MIN_HEIGHT_PX: f32 = 320.0;
@@ -56,7 +66,14 @@ pub const MAX_HEIGHT_PX: f32 = 820.0;
 
 const DEBOUNCE_MS: u64 = 300;
 const FEEDBACK_FLASH_MS: u64 = 1000;
-const MAX_SAVE_TERM_CHARS: usize = 240;
+const SHIMMER_TICK_MS: u64 = 45;
+const RESIZE_EDGE_PX: f32 = 5.0;
+const RESIZE_CORNER_PX: f32 = 10.0;
+
+const TONE_OPTIONS: [(ReplyTone, &str); 2] = [
+    (ReplyTone::Casual, "Casual"),
+    (ReplyTone::Formal, "Formal"),
+];
 
 static BRIDGE_EVENTS_RX: OnceLock<Mutex<Option<UnboundedReceiver<NativeShellEvent>>>> =
     OnceLock::new();
@@ -102,6 +119,18 @@ const PROVIDER_CHOICES: [ProviderChoice; 4] = [
     ProviderChoice(TranslationProvider::Ollama),
 ];
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ResizeEdge {
+    Top,
+    Bottom,
+    Left,
+    Right,
+    TopLeft,
+    TopRight,
+    BottomLeft,
+    BottomRight,
+}
+
 #[derive(Debug, Clone)]
 pub enum Message {
     WindowDiscovered(Option<window::Id>),
@@ -109,6 +138,7 @@ pub enum Message {
     WindowEventOccurred(window::Event),
     BridgeEvent(NativeShellEvent),
     StartHeaderDrag,
+    StartEdgeResize(ResizeEdge),
     HideWindow,
     OpenView(ActiveView),
     ToggleTechSafe,
@@ -120,11 +150,12 @@ pub enum Message {
     SetTone(ReplyTone),
     DebounceTick(u64),
     TranslationFinished(u64, Result<TranslateResponse, GlossaError>),
+    ShimmerTick,
+    OutputScrolled(OutputScrollMetrics),
     CancelTranslation,
     RetryTranslation,
     CopyTranslation,
     SaveCurrentWord,
-    SpeakSource,
     SpeakTarget,
     ClearFlash(FlashKind),
     WordbookSearchChanged(String),
@@ -173,6 +204,9 @@ pub struct GlossaNativeApp {
     phonetic: Option<String>,
     part_of_speech: Option<String>,
     is_loading: bool,
+    shimmer_phase: f32,
+    show_top_fade: bool,
+    show_bottom_fade: bool,
     error_message: Option<String>,
     warning_notice: Option<String>,
     active_req_id: u64,
@@ -235,6 +269,9 @@ impl GlossaNativeApp {
             phonetic: None,
             part_of_speech: None,
             is_loading: false,
+            shimmer_phase: 0.0,
+            show_top_fade: false,
+            show_bottom_fade: false,
             error_message: None,
             warning_notice: None,
             active_req_id: 0,
@@ -273,7 +310,7 @@ impl GlossaNativeApp {
     }
 
     fn palette(&self) -> RaycastPalette {
-        palette_for(self.config.theme)
+        crate::theme::palette_for(self.config.theme)
     }
 
     pub fn subscription(&self) -> Subscription<Message> {
@@ -282,7 +319,13 @@ impl GlossaNativeApp {
             Some(Message::KeyPressed(key, modifiers))
         });
         let bridge_sub = Subscription::run(bridge_event_stream).map(Message::BridgeEvent);
-        Subscription::batch([win_sub, key_sub, bridge_sub])
+        if self.is_loading {
+            let shimmer_sub =
+                iced::time::every(Duration::from_millis(SHIMMER_TICK_MS)).map(|_| Message::ShimmerTick);
+            Subscription::batch([win_sub, key_sub, bridge_sub, shimmer_sub])
+        } else {
+            Subscription::batch([win_sub, key_sub, bridge_sub])
+        }
     }
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
@@ -336,6 +379,9 @@ impl GlossaNativeApp {
                     return window::drag(id);
                 }
             }
+            Message::StartEdgeResize(edge) => {
+                self.start_win32_edge_resize(edge);
+            }
             Message::HideWindow => {
                 self.coordinator.on_explicit_hide(self.now_ms());
                 self.apply_native_hide();
@@ -363,11 +409,12 @@ impl GlossaNativeApp {
             }
             Message::ToggleCompactMode => {
                 self.compact_mode = !self.compact_mode;
-                let target_h = if self.compact_mode {
-                    COMPACT_HEIGHT_PX
-                } else {
-                    EXPANDED_HEIGHT_PX
-                };
+                let target_h = compute_compact_window_height(
+                    self.window_size.height,
+                    self.compact_mode,
+                    MIN_HEIGHT_PX,
+                    MAX_HEIGHT_PX,
+                );
                 self.window_size.height = target_h;
                 if let Some(id) = self.main_window_id {
                     return window::resize(id, Size::new(self.window_size.width, target_h));
@@ -385,8 +432,15 @@ impl GlossaNativeApp {
                         self.phonetic = None;
                         self.part_of_speech = None;
                         self.is_loading = false;
+                        self.show_top_fade = false;
+                        self.show_bottom_fade = false;
                         self.direction_locked = false;
                     } else {
+                        if !self.direction_locked {
+                            if let Some(detected) = detect_direction_from_text(&self.source_text) {
+                                self.direction = detected;
+                            }
+                        }
                         self.debounce_seq = self.debounce_seq.wrapping_add(1);
                         let seq = self.debounce_seq;
                         return Task::perform(
@@ -408,6 +462,8 @@ impl GlossaNativeApp {
                 self.part_of_speech = None;
                 self.error_message = None;
                 self.is_loading = false;
+                self.show_top_fade = false;
+                self.show_bottom_fade = false;
                 self.direction_locked = false;
             }
             Message::SwapLanguages => {
@@ -416,7 +472,16 @@ impl GlossaNativeApp {
                     Direction::IdEn => Direction::EnId,
                 };
                 self.direction_locked = true;
-                if !self.source_text.trim().is_empty() {
+                if !self.translated_text.trim().is_empty() && !self.is_loading {
+                    let prev_source = self.source_text.clone();
+                    let prev_translated = self.translated_text.clone();
+                    self.source_content = text_editor::Content::with_text(&prev_translated);
+                    self.source_text = prev_translated;
+                    self.translated_text = prev_source;
+                    self.show_top_fade = false;
+                    self.show_bottom_fade = false;
+                    return self.trigger_translation_now();
+                } else if !self.source_text.trim().is_empty() {
                     return self.trigger_translation_now();
                 }
             }
@@ -438,6 +503,8 @@ impl GlossaNativeApp {
                     return Task::none();
                 }
                 self.is_loading = false;
+                self.show_top_fade = false;
+                self.show_bottom_fade = false;
                 match result {
                     Ok(resp) => {
                         self.translated_text = resp.translated_text;
@@ -455,6 +522,21 @@ impl GlossaNativeApp {
                         self.error_message = Some(err.message);
                     }
                 }
+            }
+            Message::ShimmerTick => {
+                if self.is_loading {
+                    self.shimmer_phase = (self.shimmer_phase + 0.045) % 1.0;
+                }
+            }
+            Message::OutputScrolled(metrics) => {
+                let (top, bottom) = compute_scroll_fades(
+                    metrics.abs_y,
+                    metrics.rel_y,
+                    metrics.content_height,
+                    metrics.viewport_height,
+                );
+                self.show_top_fade = top;
+                self.show_bottom_fade = bottom;
             }
             Message::CancelTranslation => {
                 self.cancel_in_flight();
@@ -477,36 +559,31 @@ impl GlossaNativeApp {
                 }
             }
             Message::SaveCurrentWord => {
-                if !self.source_text.trim().is_empty() && !self.translated_text.trim().is_empty() {
-                    let term: String = self
-                        .source_text
-                        .trim()
-                        .chars()
-                        .take(MAX_SAVE_TERM_CHARS)
-                        .collect();
-                    match self.state.save_word_checked(
-                        &term,
-                        &self.translated_text,
-                        self.phonetic.as_deref(),
-                        self.part_of_speech.as_deref(),
-                    ) {
-                        Ok(_) => {
-                            self.saved_flash = true;
-                            return Task::batch([
-                                Self::flash_timer_task(FlashKind::Saved),
-                                self.load_wordbook_task(),
-                            ]);
+                let selection = self.source_content.selection();
+                let maybe_term = extract_save_term(
+                    &self.source_text,
+                    selection.as_deref(),
+                    MAX_SAVE_TERM_CHARS,
+                );
+                if let Some(term) = maybe_term {
+                    if !self.translated_text.trim().is_empty() {
+                        match self.state.save_word_checked(
+                            &term,
+                            &self.translated_text,
+                            self.phonetic.as_deref(),
+                            self.part_of_speech.as_deref(),
+                        ) {
+                            Ok(_) => {
+                                self.saved_flash = true;
+                                return Task::batch([
+                                    Self::flash_timer_task(FlashKind::Saved),
+                                    self.load_wordbook_task(),
+                                ]);
+                            }
+                            Err(err) => self.error_message = Some(err.message),
                         }
-                        Err(err) => self.error_message = Some(err.message),
                     }
                 }
-            }
-            Message::SpeakSource => {
-                let lang = match self.direction {
-                    Direction::EnId => "en-US",
-                    Direction::IdEn => "id-ID",
-                };
-                let _ = tts::speak_text(&self.source_text, lang);
             }
             Message::SpeakTarget => {
                 let lang = match self.direction {
@@ -621,9 +698,12 @@ impl GlossaNativeApp {
                 } else {
                     self.view = ActiveView::Translate;
                     if let Some(incoming) = text {
+                        self.direction_locked = false;
+                        if let Some(detected) = detect_direction_from_text(&incoming) {
+                            self.direction = detected;
+                        }
                         self.source_content = text_editor::Content::with_text(&incoming);
                         self.source_text = incoming;
-                        self.direction_locked = false;
                         return self.trigger_translation_now();
                     }
                 }
@@ -701,6 +781,13 @@ impl GlossaNativeApp {
                 };
                 return self.update(Message::OpenView(next));
             }
+            keyboard::Key::Character(ref ch)
+                if modifiers.alt() && modifiers.shift() && ch.eq_ignore_ascii_case("q") =>
+            {
+                if self.view == ActiveView::StatusNotice(NoticeMode::Elevated) {
+                    return self.update(Message::TriggerSnapOcr);
+                }
+            }
             keyboard::Key::Named(Named::Enter)
                 if !modifiers.shift() && !modifiers.control() && !modifiers.alt() =>
             {
@@ -734,6 +821,9 @@ impl GlossaNativeApp {
         self.active_req_id = self.active_req_id.wrapping_add(1);
         let req_id = self.active_req_id;
         self.is_loading = true;
+        self.shimmer_phase = 0.0;
+        self.show_top_fade = false;
+        self.show_bottom_fade = false;
         self.error_message = None;
 
         let req = TranslateRequest {
@@ -940,14 +1030,133 @@ impl GlossaNativeApp {
         }
     }
 
+    fn start_win32_edge_resize(&self, edge: ResizeEdge) {
+        let Some(hwnd) = self.raw_hwnd() else {
+            return;
+        };
+        let ht = match edge {
+            ResizeEdge::Top => HTTOP,
+            ResizeEdge::Bottom => HTBOTTOM,
+            ResizeEdge::Left => HTLEFT,
+            ResizeEdge::Right => HTRIGHT,
+            ResizeEdge::TopLeft => HTTOPLEFT,
+            ResizeEdge::TopRight => HTTOPRIGHT,
+            ResizeEdge::BottomLeft => HTBOTTOMLEFT,
+            ResizeEdge::BottomRight => HTBOTTOMRIGHT,
+        };
+        // SAFETY: Releases Iced/Winit mouse capture and delegates edge resize to the Win32 frame loop.
+        unsafe {
+            let _ = ReleaseCapture();
+            let _ = SendMessageW(hwnd, WM_NCLBUTTONDOWN, WPARAM(ht as usize), LPARAM(0));
+        }
+    }
+
+    fn view_resize_overlay(&self) -> Element<'_, Message> {
+        let edge_handle = |edge: ResizeEdge,
+                           w: Length,
+                           h: Length,
+                           interaction: mouse::Interaction|
+         -> Element<'_, Message> {
+            mouse_area(horizontal_space().width(w).height(h))
+                .interaction(interaction)
+                .on_press(Message::StartEdgeResize(edge))
+                .into()
+        };
+
+        let top_row = row![
+            edge_handle(
+                ResizeEdge::TopLeft,
+                Length::Fixed(RESIZE_CORNER_PX),
+                Length::Fixed(RESIZE_EDGE_PX),
+                mouse::Interaction::ResizingDiagonallyDown,
+            ),
+            edge_handle(
+                ResizeEdge::Top,
+                Length::Fill,
+                Length::Fixed(RESIZE_EDGE_PX),
+                mouse::Interaction::ResizingVertically,
+            ),
+            edge_handle(
+                ResizeEdge::TopRight,
+                Length::Fixed(RESIZE_CORNER_PX),
+                Length::Fixed(RESIZE_EDGE_PX),
+                mouse::Interaction::ResizingDiagonallyUp,
+            ),
+        ]
+        .width(Length::Fill);
+
+        let middle_row = row![
+            edge_handle(
+                ResizeEdge::Left,
+                Length::Fixed(RESIZE_EDGE_PX),
+                Length::Fill,
+                mouse::Interaction::ResizingHorizontally,
+            ),
+            horizontal_space().width(Length::Fill).height(Length::Fill),
+            edge_handle(
+                ResizeEdge::Right,
+                Length::Fixed(RESIZE_EDGE_PX),
+                Length::Fill,
+                mouse::Interaction::ResizingHorizontally,
+            ),
+        ]
+        .width(Length::Fill)
+        .height(Length::Fill);
+
+        let bottom_row = row![
+            edge_handle(
+                ResizeEdge::BottomLeft,
+                Length::Fixed(RESIZE_CORNER_PX),
+                Length::Fixed(RESIZE_EDGE_PX),
+                mouse::Interaction::ResizingDiagonallyUp,
+            ),
+            edge_handle(
+                ResizeEdge::Bottom,
+                Length::Fill,
+                Length::Fixed(RESIZE_EDGE_PX),
+                mouse::Interaction::ResizingVertically,
+            ),
+            edge_handle(
+                ResizeEdge::BottomRight,
+                Length::Fixed(RESIZE_CORNER_PX),
+                Length::Fixed(RESIZE_EDGE_PX),
+                mouse::Interaction::ResizingDiagonallyDown,
+            ),
+        ]
+        .width(Length::Fill);
+
+        column![top_row, middle_row, bottom_row]
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into()
+    }
+
     pub fn view(&self) -> Element<'_, Message> {
         let p = self.palette();
         let header = self.view_header(p);
         let body = match self.view {
-            ActiveView::Translate => self.view_translate(p),
+            ActiveView::Translate => translate::view(
+                p,
+                TranslateViewProps {
+                    direction: self.direction,
+                    source_content: &self.source_content,
+                    source_text: &self.source_text,
+                    translated_text: &self.translated_text,
+                    phonetic: self.phonetic.as_deref(),
+                    part_of_speech: self.part_of_speech.as_deref(),
+                    is_loading: self.is_loading,
+                    shimmer_phase: self.shimmer_phase,
+                    error_message: self.error_message.as_deref(),
+                    show_top_fade: self.show_top_fade,
+                    show_bottom_fade: self.show_bottom_fade,
+                    compact_mode: self.compact_mode,
+                    window_height: self.window_size.height,
+                    wordbook_total: self.wordbook_total,
+                },
+            ),
             ActiveView::Wordbook => self.view_wordbook(p),
             ActiveView::Settings => self.view_settings(p),
-            ActiveView::StatusNotice(mode) => self.view_status_notice(p, mode),
+            ActiveView::StatusNotice(mode) => status_notice::view(p, mode, None),
         };
         let footer = self.view_footer(p);
 
@@ -962,10 +1171,14 @@ impl GlossaNativeApp {
         }
         shell_col = shell_col.push(Self::divider(p)).push(footer);
 
-        container(shell_col.height(Length::Fill).width(Length::Fill))
+        let shell = container(shell_col.height(Length::Fill).width(Length::Fill))
             .width(Length::Fill)
             .height(Length::Fill)
-            .style(window_shell_style(p))
+            .style(window_shell_style(p));
+
+        stack![shell, self.view_resize_overlay()]
+            .width(Length::Fill)
+            .height(Length::Fill)
             .into()
     }
 
@@ -991,296 +1204,146 @@ impl GlossaNativeApp {
     }
 
     fn view_header(&self, p: RaycastPalette) -> Element<'_, Message> {
-        let brand_btn = button(tinted_svg(IconKind::LogoG, 19.0, p.text_primary))
-            .padding([4, 6])
+        let brand_btn = tooltip(
+            button(
+                container(tinted_svg(IconKind::LogoG, 19.0, p.text_primary))
+                    .width(24)
+                    .height(24)
+                    .align_x(Horizontal::Center)
+                    .align_y(Vertical::Center),
+            )
+            .padding(2)
             .style(ghost_button_style(p))
-            .on_press(Message::HideWindow);
-
-        let drag_title = button(
-            row![
-                text(self.header_title()).size(13.5).color(p.text_primary),
-                horizontal_space().width(Length::Fill),
-            ]
-            .align_y(Vertical::Center),
+            .on_press(Message::HideWindow),
+            container(text("Minimize to Edge Dock").size(11.5).color(p.text_primary))
+                .padding([4, 9])
+                .style(tooltip_style(p)),
+            tooltip::Position::Bottom,
         )
-        .width(Length::Fill)
-        .padding([4, 6])
-        .style(ghost_button_style(p))
+        .gap(6);
+
+        let mut left_header = Row::new()
+            .spacing(8)
+            .align_y(Vertical::Center)
+            .push(brand_btn)
+            .push(text(self.header_title()).size(13.5).color(p.text_primary));
+
+        if self.view == ActiveView::Wordbook {
+            let word_noun = if self.wordbook_total == 1 {
+                "word"
+            } else {
+                "words"
+            };
+            left_header = left_header.push(
+                text(format!("{} {}", self.wordbook_total, word_noun))
+                    .size(12.0)
+                    .color(p.text_muted),
+            );
+        }
+
+        let drag_title = mouse_area(
+            row![left_header, horizontal_space().width(Length::Fill)]
+                .align_y(Vertical::Center)
+                .padding([4, 2]),
+        )
+        .interaction(mouse::Interaction::Grab)
         .on_press(Message::StartHeaderDrag);
 
         let mut right_controls = Row::new().spacing(6).align_y(Vertical::Center);
 
-        if self.view == ActiveView::Translate && self.direction == Direction::IdEn {
-            let casual_btn = button(text("Casual").size(12))
-                .padding([4, 10])
-                .style(pill_button_style(p, self.tone == ReplyTone::Casual))
-                .on_press(Message::SetTone(ReplyTone::Casual));
-            let formal_btn = button(text("Formal").size(12))
-                .padding([4, 10])
-                .style(pill_button_style(p, self.tone == ReplyTone::Formal))
-                .on_press(Message::SetTone(ReplyTone::Formal));
-            right_controls = right_controls.push(casual_btn).push(formal_btn);
+        match self.view {
+            ActiveView::Translate => {
+                if self.direction == Direction::IdEn {
+                    let tone_seg = tooltip(
+                        segmented_pill(p, &TONE_OPTIONS, self.tone, Message::SetTone),
+                        container(
+                            text("Switch between Casual and Formal English tone")
+                                .size(11.5)
+                                .color(p.text_primary),
+                        )
+                        .padding([4, 9])
+                        .style(tooltip_style(p)),
+                        tooltip::Position::Bottom,
+                    )
+                    .gap(6);
+                    right_controls = right_controls.push(tone_seg);
+                }
+
+                let tech_safe_btn = tooltip(
+                    button(
+                        row![
+                            text("Tech-Safe").size(12).color(if self.config.tech_safe {
+                                p.text_primary
+                            } else {
+                                p.text_muted
+                            }),
+                            monochrome_switch(p, self.config.tech_safe),
+                        ]
+                        .spacing(7)
+                        .align_y(Vertical::Center),
+                    )
+                    .height(28)
+                    .padding([0, 6])
+                    .style(tech_safe_capsule_style(p))
+                    .on_press(Message::ToggleTechSafe),
+                    container(
+                        text("Preserve technical coding terms without literal translation")
+                            .size(11.5)
+                            .color(p.text_primary),
+                    )
+                    .padding([4, 9])
+                    .style(tooltip_style(p)),
+                    tooltip::Position::Bottom,
+                )
+                .gap(6);
+
+                let pinned = self.coordinator.is_pinned();
+                let pin_icon = if pinned {
+                    IconKind::PinFilled
+                } else {
+                    IconKind::Pin
+                };
+                let pin_btn = circle_icon_button_sized(
+                    p,
+                    28.0,
+                    pin_icon,
+                    14.0,
+                    pinned,
+                    "Keep window always on top",
+                    tooltip::Position::Bottom,
+                    Message::TogglePinned,
+                );
+
+                right_controls = right_controls.push(tech_safe_btn).push(pin_btn);
+            }
+            ActiveView::StatusNotice(_) => {
+                let pinned = self.coordinator.is_pinned();
+                let pin_icon = if pinned {
+                    IconKind::PinFilled
+                } else {
+                    IconKind::Pin
+                };
+                let pin_btn = circle_icon_button_sized(
+                    p,
+                    28.0,
+                    pin_icon,
+                    14.0,
+                    pinned,
+                    "Keep window always on top",
+                    tooltip::Position::Bottom,
+                    Message::TogglePinned,
+                );
+                right_controls = right_controls.push(pin_btn);
+            }
+            ActiveView::Wordbook | ActiveView::Settings => {}
         }
 
-        let tech_safe_label = if self.config.tech_safe {
-            "Tech-Safe: On"
-        } else {
-            "Tech-Safe: Off"
-        };
-        let tech_safe_btn = button(text(tech_safe_label).size(12))
-            .padding([5, 11])
-            .style(pill_button_style(p, self.config.tech_safe))
-            .on_press(Message::ToggleTechSafe);
-
-        let pinned = self.coordinator.is_pinned();
-        let pin_icon = if pinned {
-            IconKind::PinFilled
-        } else {
-            IconKind::Pin
-        };
-        let pin_btn = button(tinted_svg(
-            pin_icon,
-            14.0,
-            if pinned { p.text_primary } else { p.text_muted },
-        ))
-        .padding(7)
-        .style(circle_icon_button_style(p, pinned))
-        .on_press(Message::TogglePinned);
-
-        right_controls = right_controls.push(tech_safe_btn).push(pin_btn);
-
-        row![brand_btn, drag_title, right_controls]
+        row![drag_title, right_controls]
             .spacing(8)
             .padding([10, 16])
             .align_y(Vertical::Center)
             .width(Length::Fill)
             .into()
-    }
-
-    fn view_translate(&self, p: RaycastPalette) -> Element<'_, Message> {
-        let (src_label, tgt_label) = match self.direction {
-            Direction::EnId => ("English", "Indonesian"),
-            Direction::IdEn => ("Indonesian", "English"),
-        };
-
-        let mut left_header = Row::new().spacing(6).align_y(Vertical::Center);
-        left_header = left_header.push(text("Source").size(11.5).color(p.text_muted));
-        left_header = left_header.push(horizontal_space().width(Length::Fill));
-        if !self.source_text.trim().is_empty() {
-            left_header = left_header.push(
-                button(tinted_svg(IconKind::Speaker, 13.0, p.text_muted))
-                    .padding(4)
-                    .style(ghost_button_style(p))
-                    .on_press(Message::SpeakSource),
-            );
-            left_header = left_header.push(
-                button(tinted_svg(IconKind::CloseX, 13.0, p.text_muted))
-                    .padding(4)
-                    .style(ghost_button_style(p))
-                    .on_press(Message::ClearSource),
-            );
-        }
-
-        let editor = text_editor(&self.source_content)
-            .placeholder("Type or paste text to translate...")
-            .height(Length::Fill)
-            .padding(0)
-            .size(14.5)
-            .style(editor_style(p))
-            .on_action(Message::SourceEdited);
-
-        let src_pill = button(text(src_label).size(12))
-            .padding([4, 12])
-            .style(lang_pill_button_style(p))
-            .on_press(Message::SwapLanguages);
-
-        let left_pane = container(
-            column![
-                left_header,
-                editor,
-                container(src_pill)
-                    .width(Length::Fill)
-                    .align_x(iced::alignment::Horizontal::Center),
-            ]
-            .spacing(8)
-            .height(Length::Fill),
-        )
-        .width(Length::FillPortion(1))
-        .height(Length::Fill)
-        .padding([12, 14]);
-
-        let swap_btn = container(
-            button(tinted_svg(IconKind::Swap, 14.0, p.text_primary))
-                .padding(7)
-                .style(circle_icon_button_style(p, false))
-                .on_press(Message::SwapLanguages),
-        )
-        .height(Length::Fill)
-        .align_y(Vertical::Center);
-
-        let mut right_header = Row::new().spacing(6).align_y(Vertical::Center);
-        right_header = right_header.push(text("Translation").size(11.5).color(p.text_muted));
-        right_header = right_header.push(horizontal_space().width(Length::Fill));
-        if !self.translated_text.trim().is_empty() {
-            right_header = right_header.push(
-                button(tinted_svg(IconKind::Speaker, 13.0, p.text_muted))
-                    .padding(4)
-                    .style(ghost_button_style(p))
-                    .on_press(Message::SpeakTarget),
-            );
-        }
-
-        let target_body: Element<'_, Message> = if self.is_loading {
-            column![
-                text("Translating text...").size(12.5).color(p.text_muted),
-                text("Processing translation pipeline...").size(12).color(p.text_muted),
-            ]
-            .spacing(6)
-            .into()
-        } else if let Some(ref err) = self.error_message {
-            column![
-                text(err).size(13).color(p.error_text),
-                button(text("Retry").size(12))
-                    .padding([5, 12])
-                    .style(pill_button_style(p, false))
-                    .on_press(Message::RetryTranslation),
-            ]
-            .spacing(8)
-            .into()
-        } else if self.translated_text.trim().is_empty() {
-            text("Translation will appear here.")
-                .size(14)
-                .color(p.text_muted)
-                .into()
-        } else {
-            let mut out_col = Column::new().spacing(6);
-            out_col = out_col.push(text(&self.translated_text).size(14.5).color(p.text_primary));
-            if self.phonetic.is_some() || self.part_of_speech.is_some() {
-                let meta = [
-                    self.part_of_speech.as_deref(),
-                    self.phonetic.as_deref(),
-                ]
-                .into_iter()
-                .flatten()
-                .collect::<Vec<_>>()
-                .join("  ");
-                if !meta.is_empty() {
-                    out_col = out_col.push(text(meta).size(12).color(p.text_muted));
-                }
-            }
-            out_col.into()
-        };
-
-        let tgt_pill = button(text(tgt_label).size(12))
-            .padding([4, 12])
-            .style(lang_pill_button_style(p))
-            .on_press(Message::SwapLanguages);
-
-        let right_pane = container(
-            column![
-                right_header,
-                scrollable(target_body)
-                    .height(Length::Fill)
-                    .style(scrollable_style(p)),
-                container(tgt_pill)
-                    .width(Length::Fill)
-                    .align_x(iced::alignment::Horizontal::Center),
-            ]
-            .spacing(8)
-            .height(Length::Fill),
-        )
-        .width(Length::FillPortion(1))
-        .height(Length::Fill)
-        .padding([12, 14]);
-
-        let split_container = container(
-            row![left_pane, swap_btn, right_pane]
-                .spacing(4)
-                .height(Length::Fill),
-        )
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .style(split_pane_style(p));
-
-        let mut content = Column::new().spacing(10).padding([12, 16]).height(Length::Fill);
-        content = content.push(split_container);
-
-        if !self.compact_mode && self.window_size.height >= 440.0 {
-            let wb_sub = format!("{} saved entries", self.wordbook_total);
-            let quick_actions = column![
-                text("Quick Actions").size(11.5).color(p.text_muted),
-                self.quick_action_row(
-                    p,
-                    IconKind::Bookmark,
-                    "Save to Wordbook",
-                    "Keep permanently in personal dictionary",
-                    &["Ctrl", "S"],
-                    true,
-                    Message::SaveCurrentWord,
-                ),
-                self.quick_action_row(
-                    p,
-                    IconKind::Wordbook,
-                    "Open Wordbook",
-                    &wb_sub,
-                    &["Alt", "W"],
-                    false,
-                    Message::OpenView(ActiveView::Wordbook),
-                ),
-                self.quick_action_row(
-                    p,
-                    IconKind::Swap,
-                    "Swap Languages",
-                    "Click the left pane anytime to type",
-                    &["Alt", "S"],
-                    false,
-                    Message::SwapLanguages,
-                ),
-            ]
-            .spacing(4);
-            content = content.push(quick_actions);
-        }
-
-        content.into()
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn quick_action_row<'a>(
-        &self,
-        p: RaycastPalette,
-        icon: IconKind,
-        title: &'a str,
-        subtitle: &str,
-        keys: &[&'a str],
-        selected: bool,
-        on_press: Message,
-    ) -> Element<'a, Message> {
-        let mut key_row = Row::new().spacing(4).align_y(Vertical::Center);
-        for k in keys {
-            key_row = key_row.push(
-                container(text(*k).size(11).color(p.text_muted))
-                    .padding([2, 6])
-                    .style(keycap_style(p)),
-            );
-        }
-
-        button(
-            row![
-                tinted_svg(icon, 13.0, p.text_primary),
-                text(title).size(13).color(p.text_primary),
-                text(subtitle.to_owned()).size(12.5).color(p.text_muted),
-                horizontal_space().width(Length::Fill),
-                key_row,
-            ]
-            .spacing(10)
-            .align_y(Vertical::Center)
-            .width(Length::Fill),
-        )
-        .padding([7, 10])
-        .width(Length::Fill)
-        .style(command_row_button_style(p, selected))
-        .on_press(on_press)
-        .into()
     }
 
     fn view_wordbook(&self, p: RaycastPalette) -> Element<'_, Message> {
@@ -1539,91 +1602,53 @@ impl GlossaNativeApp {
         .into()
     }
 
-    fn view_status_notice(&self, p: RaycastPalette, mode: NoticeMode) -> Element<'_, Message> {
-        let card: Element<'_, Message> = match mode {
-            NoticeMode::Ready => container(
-                column![
-                    text("No text selected").size(14).color(p.text_primary),
-                    text(
-                        "Select text in any application and press Alt+Q, or start typing directly in Translate."
-                    )
-                    .size(13)
-                    .color(p.text_muted),
-                ]
-                .spacing(6),
-            )
-            .padding(20)
-            .width(Length::Fill)
-            .style(split_pane_style(p))
-            .into(),
-            NoticeMode::Elevated => container(
-                row![
-                    tinted_svg(IconKind::AlertTriangle, 16.0, p.error_text),
-                    column![
-                        text("Selection capture is restricted on Administrator windows")
-                            .size(13.5)
-                            .color(p.error_text),
-                        text(
-                            "Windows blocks automatic clipboard access on elevated apps. Use Snap OCR (Alt+Shift+Q) to capture screen text directly."
-                        )
-                        .size(12.5)
-                        .color(p.error_text),
-                    ]
-                    .spacing(4),
-                ]
-                .spacing(12)
-                .align_y(Vertical::Top),
-            )
-            .padding(16)
-            .width(Length::Fill)
-            .style(error_card_style(p))
-            .into(),
-        };
-
-        container(card)
-            .padding([16, 16])
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .center_y(Length::Fill)
-            .into()
-    }
-
     fn view_footer(&self, p: RaycastPalette) -> Element<'_, Message> {
         let mut left_btns = Row::new().spacing(6).align_y(Vertical::Center);
 
         if self.view != ActiveView::Translate {
-            left_btns = left_btns.push(
-                button(tinted_svg(IconKind::ChevronLeft, 13.0, p.text_primary))
-                    .padding(7)
-                    .style(circle_icon_button_style(p, false))
-                    .on_press(Message::OpenView(ActiveView::Translate)),
-            );
+            left_btns = left_btns.push(circle_icon_button(
+                p,
+                IconKind::ChevronLeft,
+                13.0,
+                false,
+                "Back to Translate",
+                tooltip::Position::Top,
+                Message::OpenView(ActiveView::Translate),
+            ));
         } else {
+            let compact_tip = if self.compact_mode {
+                "Show Quick Actions"
+            } else {
+                "Compact Mode"
+            };
             left_btns = left_btns
-                .push(
-                    button(tinted_svg(IconKind::Wordbook, 13.0, p.text_primary))
-                        .padding(7)
-                        .style(circle_icon_button_style(p, false))
-                        .on_press(Message::OpenView(ActiveView::Wordbook)),
-                )
-                .push(
-                    button(tinted_svg(IconKind::Settings, 13.5, p.text_primary))
-                        .padding(7)
-                        .style(circle_icon_button_style(p, false))
-                        .on_press(Message::OpenView(ActiveView::Settings)),
-                )
-                .push(
-                    button(tinted_svg(IconKind::MinimizeBar, 13.0, p.text_primary))
-                        .padding(7)
-                        .style(circle_icon_button_style(p, false))
-                        .on_press(Message::HideWindow),
-                )
-                .push(
-                    button(text(if self.compact_mode { "More" } else { "Compact" }).size(11.5))
-                        .padding([5, 10])
-                        .style(pill_button_style(p, !self.compact_mode))
-                        .on_press(Message::ToggleCompactMode),
-                );
+                .push(circle_icon_button(
+                    p,
+                    IconKind::CompactToggle,
+                    13.0,
+                    !self.compact_mode,
+                    compact_tip,
+                    tooltip::Position::Top,
+                    Message::ToggleCompactMode,
+                ))
+                .push(circle_icon_button(
+                    p,
+                    IconKind::Settings,
+                    14.0,
+                    false,
+                    "Settings",
+                    tooltip::Position::Top,
+                    Message::OpenView(ActiveView::Settings),
+                ))
+                .push(circle_icon_button(
+                    p,
+                    IconKind::MinimizeBar,
+                    13.0,
+                    false,
+                    "Hide Window",
+                    tooltip::Position::Top,
+                    Message::HideWindow,
+                ));
         }
 
         let primary_capsule: Element<'_, Message> = match self.view {
@@ -1633,9 +1658,7 @@ impl GlossaNativeApp {
                         button(
                             row![
                                 text("Cancel").size(12.5).color(p.text_muted),
-                                container(text("Esc").size(11).color(p.text_muted))
-                                    .padding([1, 5])
-                                    .style(keycap_style(p)),
+                                keycap(p, "Esc"),
                             ]
                             .spacing(6)
                             .align_y(Vertical::Center),
@@ -1657,9 +1680,7 @@ impl GlossaNativeApp {
                     let mut copy_btn = button(
                         row![
                             text(copy_label).size(12.5).color(p.text_primary),
-                            container(text("Enter").size(11).color(p.text_muted))
-                                .padding([1, 5])
-                                .style(keycap_style(p)),
+                            keycap(p, "↵"),
                         ]
                         .spacing(6)
                         .align_y(Vertical::Center),
@@ -1677,12 +1698,8 @@ impl GlossaNativeApp {
                             } else {
                                 p.text_muted
                             }),
-                            container(text("Ctrl").size(11).color(p.text_muted))
-                                .padding([1, 5])
-                                .style(keycap_style(p)),
-                            container(text("S").size(11).color(p.text_muted))
-                                .padding([1, 5])
-                                .style(keycap_style(p)),
+                            keycap(p, "Ctrl"),
+                            keycap(p, "S"),
                         ]
                         .spacing(4)
                         .align_y(Vertical::Center),
@@ -1711,9 +1728,7 @@ impl GlossaNativeApp {
                 button(
                     row![
                         text("Start Typing (ID to EN)").size(12.5).color(p.text_primary),
-                        container(text("Enter").size(11).color(p.text_muted))
-                            .padding([1, 5])
-                            .style(keycap_style(p)),
+                        keycap(p, "↵"),
                     ]
                     .spacing(6)
                     .align_y(Vertical::Center),
@@ -1728,9 +1743,7 @@ impl GlossaNativeApp {
                 button(
                     row![
                         text("Snap OCR").size(12.5).color(p.text_primary),
-                        container(text("Alt+Shift+Q").size(11).color(p.text_muted))
-                            .padding([1, 5])
-                            .style(keycap_style(p)),
+                        keycap(p, "Alt+Shift+Q"),
                     ]
                     .spacing(6)
                     .align_y(Vertical::Center),
@@ -1745,9 +1758,7 @@ impl GlossaNativeApp {
                 button(
                     row![
                         text("Back to Translate").size(12.5).color(p.text_primary),
-                        container(text("Esc").size(11).color(p.text_muted))
-                            .padding([1, 5])
-                            .style(keycap_style(p)),
+                        keycap(p, "Esc"),
                     ]
                     .spacing(6)
                     .align_y(Vertical::Center),

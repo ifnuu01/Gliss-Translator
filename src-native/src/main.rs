@@ -2,9 +2,11 @@
 
 mod app;
 mod clipboard;
+mod components;
 mod icons;
 mod theme;
 mod tts;
+mod views;
 mod win32_bridge;
 
 use iced::{window, Size};
