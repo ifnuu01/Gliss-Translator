@@ -3,6 +3,7 @@ import {
   Match,
   Show,
   Switch,
+  batch,
   createSignal,
   onCleanup,
   onMount,
@@ -79,6 +80,7 @@ export const App: Component<AppProps> = (props) => {
   const [view, setView] = createSignal<ActiveView>(props.initialView ?? "translate");
   const [config, setConfig] = createSignal<AppConfig>(createDefaultConfig());
   const [activeText, setActiveText] = createSignal<string>(props.initialText ?? "");
+  const [incomingTextSeq, setIncomingTextSeq] = createSignal<number>(0);
   const [activeDirection, setActiveDirection] = createSignal<Direction | undefined>(
     props.initialDirection,
   );
@@ -124,11 +126,14 @@ export const App: Component<AppProps> = (props) => {
   };
 
   const routeToTranslate = (text?: string, direction?: Direction): void => {
-    if (text !== undefined) {
-      setActiveText(text);
-    }
-    setActiveDirection(direction);
-    setView("translate");
+    batch(() => {
+      if (text !== undefined) {
+        setActiveText(text);
+        setIncomingTextSeq((seq) => seq + 1);
+      }
+      setActiveDirection(direction);
+      setView("translate");
+    });
   };
 
   const handleConfigUpdate = (nextConfig: AppConfig): void => {
@@ -369,12 +374,14 @@ export const App: Component<AppProps> = (props) => {
             <TranslateView
               config={config()}
               initialText={activeText()}
+              incomingTextSeq={incomingTextSeq()}
               initialDirection={activeDirection()}
               savedWordCount={savedWordCount()}
               pinned={pinned()}
               onPinnedChange={handlePinnedToggle}
               compactMode={compactMode()}
               onCompactModeChange={setCompactMode}
+              onClearText={() => setActiveText("")}
               onOpenWordbook={() => setView("wordbook")}
               onOpenSettings={() => setView("settings")}
               onMinimizeToDock={handleMinimizeToDock}

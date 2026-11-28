@@ -374,12 +374,14 @@ function isInteractiveElementFocused(target: EventTarget | null): boolean {
 export interface TranslateViewProps {
   config?: AppConfig;
   initialText?: string;
+  incomingTextSeq?: number;
   initialDirection?: Direction;
   savedWordCount?: number;
   pinned?: boolean;
   onPinnedChange?: (next: boolean) => void;
   compactMode?: boolean;
   onCompactModeChange?: (next: boolean) => void;
+  onClearText?: () => void;
   onOpenWordbook?: () => void;
   onOpenSettings?: () => void;
   onMinimizeToDock?: () => void;
@@ -434,6 +436,7 @@ export const TranslateView: Component<TranslateViewProps> = (props) => {
   let copyTimer: ReturnType<typeof setTimeout> | undefined;
   let saveTimer: ReturnType<typeof setTimeout> | undefined;
   let statusTimer: ReturnType<typeof setTimeout> | undefined;
+  let lastSyncedSeq = props.incomingTextSeq ?? 0;
   let lastSyncedInitialText = props.initialText;
   let lastSyncedInitialDirection = props.initialDirection;
 
@@ -572,6 +575,7 @@ export const TranslateView: Component<TranslateViewProps> = (props) => {
     setLastPos(undefined);
     setErrorMessage(null);
     setDirectionLockedByUser(false);
+    props.onClearText?.();
     if (pendingId !== null) {
       void cancelTranslation(pendingId).catch((err: unknown) => {
         console.warn("Cancel translation on clear returned an error:", err);
@@ -597,6 +601,7 @@ export const TranslateView: Component<TranslateViewProps> = (props) => {
       setLastPhonetic(undefined);
       setLastPos(undefined);
       setErrorMessage(null);
+      props.onClearText?.();
       if (pendingId !== null) {
         void cancelTranslation(pendingId).catch((err: unknown) => {
           console.warn("Cancel translation on clear returned an error:", err);
@@ -812,7 +817,12 @@ export const TranslateView: Component<TranslateViewProps> = (props) => {
 
   createEffect(() => {
     const nextInitial = props.initialText;
-    if (nextInitial !== undefined && nextInitial !== lastSyncedInitialText) {
+    const nextSeq = props.incomingTextSeq ?? 0;
+    if (
+      nextInitial !== undefined &&
+      (nextSeq !== lastSyncedSeq || nextInitial !== lastSyncedInitialText)
+    ) {
+      lastSyncedSeq = nextSeq;
       lastSyncedInitialText = nextInitial;
       setDirectionLockedByUser(false);
       setSourceText(nextInitial);
@@ -1140,7 +1150,19 @@ export const TranslateView: Component<TranslateViewProps> = (props) => {
                           class="text-[13.5px] leading-[1.62] text-left"
                           style={{ color: "var(--error-text)" }}
                         >
-                          {message()}
+                          <p>{message()}</p>
+                          <Show when={sourceText().trim().length > 0}>
+                            <button
+                              type="button"
+                              data-testid="translate-retry-btn"
+                              class="rc-pill-btn mt-3"
+                              onClick={() => {
+                                void executeTranslation(sourceText());
+                              }}
+                            >
+                              Retry
+                            </button>
+                          </Show>
                         </div>
                       )}
                     </Show>

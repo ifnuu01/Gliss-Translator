@@ -15,9 +15,21 @@ use crate::ipc::{ErrorCode, GlossaError};
 pub const GTX_DEFAULT_ENDPOINT: &str = "https://translate.googleapis.com/translate_a/single";
 pub const MYMEMORY_DEFAULT_ENDPOINT: &str = "https://api.mymemory.translated.net/get";
 pub const MYMEMORY_MAX_CHUNK_CHARS: usize = 500;
+pub const GTX_ATTEMPT_TIMEOUT_SECS: u64 = 6;
+pub const HTTP_CONNECT_TIMEOUT_SECS: u64 = 4;
 pub const HTTP_TIMEOUT_SECS: u64 = 8;
 pub const MAX_CHUNK_CHARS: usize = 4500;
 const SHORT_LEXICON_MAX_WORDS: usize = 4;
+
+enum GtxAttemptOutcome {
+    Success(GtxOutput),
+    Retryable {
+        error: GlossaError,
+        retry_connection_close: bool,
+        fallback_eligible: bool,
+    },
+    Fatal(GlossaError),
+}
 
 /// Parsed result returned by Google GTX.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -47,11 +59,18 @@ impl GtxClient {
     }
 
     pub fn with_endpoint(endpoint: impl Into<String>) -> Result<Self, GlossaError> {
+        Self::with_endpoints(endpoint, MYMEMORY_DEFAULT_ENDPOINT)
+    }
+
+    pub fn with_endpoints(
+        endpoint: impl Into<String>,
+        mymemory_endpoint: impl Into<String>,
+    ) -> Result<Self, GlossaError> {
         let client = build_http_client()?;
         Ok(Self {
             client,
             endpoint: endpoint.into(),
-            mymemory_endpoint: MYMEMORY_DEFAULT_ENDPOINT.to_owned(),
+            mymemory_endpoint: mymemory_endpoint.into(),
         })
     }
 
@@ -64,6 +83,7 @@ impl GtxClient {
         let response = self
             .client
             .get(url)
+            .timeout(Duration::from_secs(GTX_ATTEMPT_TIMEOUT_SECS))
             .send()
             .await
             .map_err(|err| map_reqwest_error(&err, "MyMemory"))?;
@@ -81,6 +101,111 @@ impl GtxClient {
         })?;
 
         parse_mymemory_response(&payload)
+    }
+
+    async fn execute_gtx_attempt(
+        &self,
+        url: Url,
+        include_lexicon: bool,
+        force_connection_close: bool,
+    ) -> GtxAttemptOutcome {
+        let mut req = self
+            .client
+            .get(url)
+            .timeout(Duration::from_secs(GTX_ATTEMPT_TIMEOUT_SECS));
+        if force_connection_close {
+            req = req.header(reqwest::header::CONNECTION, "close");
+        }
+
+        let response = match req.send().await {
+            Ok(resp) => resp,
+            Err(err) => {
+                return GtxAttemptOutcome::Retryable {
+                    error: map_reqwest_error(&err, "Google Translate"),
+                    retry_connection_close: true,
+                    fallback_eligible: true,
+                };
+            }
+        };
+
+        let status = response.status();
+        if status == StatusCode::TOO_MANY_REQUESTS {
+            return GtxAttemptOutcome::Retryable {
+                error: map_http_status(status, "Google Translate"),
+                retry_connection_close: false,
+                fallback_eligible: true,
+            };
+        }
+        if status.is_server_error() {
+            return GtxAttemptOutcome::Retryable {
+                error: map_http_status(status, "Google Translate"),
+                retry_connection_close: true,
+                fallback_eligible: true,
+            };
+        }
+        if !status.is_success() {
+            return GtxAttemptOutcome::Fatal(map_http_status(status, "Google Translate"));
+        }
+
+        let payload: Value = match response.json().await {
+            Ok(json) => json,
+            Err(err) => {
+                if err.is_timeout() || err.is_connect() || err.is_body() {
+                    return GtxAttemptOutcome::Retryable {
+                        error: map_reqwest_error(&err, "Google Translate"),
+                        retry_connection_close: true,
+                        fallback_eligible: true,
+                    };
+                }
+                return GtxAttemptOutcome::Fatal(GlossaError::new(
+                    ErrorCode::Network,
+                    format!("Google Translate returned invalid JSON: {err}"),
+                ));
+            }
+        };
+
+        match parse_gtx_response(&payload, include_lexicon) {
+            Ok(parsed) => GtxAttemptOutcome::Success(parsed),
+            Err(err) => GtxAttemptOutcome::Fatal(err),
+        }
+    }
+
+    async fn translate_chunk_with_resilience(
+        &self,
+        chunk_text: &str,
+        direction: Direction,
+        include_lexicon: bool,
+    ) -> Result<GtxOutput, GlossaError> {
+        let url = build_gtx_url(&self.endpoint, chunk_text, direction)?;
+        let first = self
+            .execute_gtx_attempt(url.clone(), include_lexicon, false)
+            .await;
+
+        let outcome = match first {
+            GtxAttemptOutcome::Success(parsed) => return Ok(parsed),
+            GtxAttemptOutcome::Fatal(err) => return Err(err),
+            GtxAttemptOutcome::Retryable {
+                retry_connection_close: true,
+                ..
+            } => self.execute_gtx_attempt(url, include_lexicon, true).await,
+            other => other,
+        };
+
+        match outcome {
+            GtxAttemptOutcome::Success(parsed) => Ok(parsed),
+            GtxAttemptOutcome::Fatal(err) => Err(err),
+            GtxAttemptOutcome::Retryable {
+                error,
+                fallback_eligible: true,
+                ..
+            } if chunk_text.chars().count() <= MYMEMORY_MAX_CHUNK_CHARS => {
+                match self.translate_chunk_mymemory(chunk_text, direction).await {
+                    Ok(fallback) => Ok(fallback),
+                    Err(_) => Err(error),
+                }
+            }
+            GtxAttemptOutcome::Retryable { error, .. } => Err(error),
+        }
     }
 
     pub async fn translate(
@@ -102,34 +227,13 @@ impl GtxClient {
         let mut part_of_speech = None;
 
         for (idx, chunk) in chunks.iter().enumerate() {
-            let url = build_gtx_url(&self.endpoint, &chunk.text, direction)?;
-            let response = self
-                .client
-                .get(url)
-                .send()
-                .await
-                .map_err(|err| map_reqwest_error(&err, "Google Translate"))?;
-
-            let status = response.status();
-            let parsed = if status == StatusCode::TOO_MANY_REQUESTS
-                && chunk.text.chars().count() <= MYMEMORY_MAX_CHUNK_CHARS
-            {
-                match self.translate_chunk_mymemory(&chunk.text, direction).await {
-                    Ok(fallback) => fallback,
-                    Err(_) => return Err(map_http_status(status, "Google Translate")),
-                }
-            } else if !status.is_success() {
-                return Err(map_http_status(status, "Google Translate"));
-            } else {
-                let payload: Value = response.json().await.map_err(|err| {
-                    GlossaError::new(
-                        ErrorCode::Network,
-                        format!("Google Translate returned invalid JSON: {err}"),
-                    )
-                })?;
-
-                parse_gtx_response(&payload, include_lexicon && idx == 0)?
-            };
+            let parsed = self
+                .translate_chunk_with_resilience(
+                    &chunk.text,
+                    direction,
+                    include_lexicon && idx == 0,
+                )
+                .await?;
 
             if idx > 0 {
                 combined.push_str(chunk.separator_before);
@@ -156,10 +260,13 @@ pub async fn translate(text: &str, direction: Direction) -> Result<GtxOutput, Gl
     client.translate(text, direction).await
 }
 
-/// Shared HTTP client builder configured with `native-tls` and an 8-second timeout.
+/// Shared HTTP client builder configured with `native-tls`, connect/idle/keepalive timeouts, and an 8-second default timeout.
 pub fn build_http_client() -> Result<Client, GlossaError> {
     Client::builder()
+        .connect_timeout(Duration::from_secs(HTTP_CONNECT_TIMEOUT_SECS))
         .timeout(Duration::from_secs(HTTP_TIMEOUT_SECS))
+        .pool_idle_timeout(Duration::from_secs(20))
+        .tcp_keepalive(Duration::from_secs(15))
         .user_agent("Glossa/0.1")
         .build()
         .map_err(|err| {
@@ -733,5 +840,213 @@ mod tests {
         let err_missing =
             parse_mymemory_response(&missing_status).expect_err("missing status must fail");
         assert_eq!(err_missing.code, ErrorCode::Network);
+    }
+
+    async fn read_http_request(stream: &mut tokio::net::TcpStream) -> String {
+        use tokio::io::AsyncReadExt;
+        let mut buf = vec![0u8; 4096];
+        let mut raw = Vec::new();
+        loop {
+            match stream.read(&mut buf).await {
+                Ok(0) => break,
+                Ok(n) => {
+                    raw.extend_from_slice(&buf[..n]);
+                    if raw.windows(4).any(|w| w == b"\r\n\r\n") {
+                        break;
+                    }
+                }
+                Err(_) => break,
+            }
+        }
+        String::from_utf8_lossy(&raw).into_owned()
+    }
+
+    async fn write_http_response(
+        stream: &mut tokio::net::TcpStream,
+        status_line: &str,
+        body: &str,
+    ) {
+        use tokio::io::AsyncWriteExt;
+        let response = format!(
+            "HTTP/1.1 {status_line}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        let _ = stream.write_all(response.as_bytes()).await;
+        let _ = stream.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn retries_with_connection_close_on_first_attempt_503_and_early_close() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind listener");
+        let addr = listener.local_addr().expect("local addr");
+
+        let server = tokio::spawn(async move {
+            let mut recorded_headers = Vec::new();
+            for attempt in 0..2 {
+                let (mut stream, _) = listener.accept().await.expect("accept");
+                let req = read_http_request(&mut stream).await;
+                recorded_headers.push(req);
+                if attempt == 0 {
+                    write_http_response(&mut stream, "503 Service Unavailable", "").await;
+                } else {
+                    let body = r#"[[["Halo dunia","hello world",null,null,1]]]"#;
+                    write_http_response(&mut stream, "200 OK", body).await;
+                }
+            }
+            recorded_headers
+        });
+
+        let client = GtxClient::with_endpoints(
+            format!("http://{addr}/translate_a/single"),
+            format!("http://{addr}/mymemory"),
+        )
+        .expect("client");
+
+        let out = client
+            .translate("hello world", Direction::EnId)
+            .await
+            .expect("retry succeeds");
+        assert_eq!(out.translated_text, "Halo dunia");
+
+        let headers = server.await.expect("server join");
+        assert_eq!(headers.len(), 2);
+        assert!(
+            headers[1].to_ascii_lowercase().contains("connection: close"),
+            "second attempt must send Connection: close, got: {}",
+            headers[1]
+        );
+    }
+
+    #[tokio::test]
+    async fn retries_with_connection_close_when_first_attempt_drops_socket_early() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind listener");
+        let addr = listener.local_addr().expect("local addr");
+
+        let server = tokio::spawn(async move {
+            let mut headers = Vec::new();
+            let (mut s1, _) = listener.accept().await.expect("accept 1");
+            headers.push(read_http_request(&mut s1).await);
+            drop(s1);
+
+            let (mut s2, _) = listener.accept().await.expect("accept 2");
+            headers.push(read_http_request(&mut s2).await);
+            let body = r#"[[["Pulih otomatis","auto recover",null,null,1]]]"#;
+            write_http_response(&mut s2, "200 OK", body).await;
+            headers
+        });
+
+        let client = GtxClient::with_endpoints(
+            format!("http://{addr}/translate_a/single"),
+            format!("http://{addr}/mymemory"),
+        )
+        .expect("client");
+
+        let out = client
+            .translate("auto recover", Direction::EnId)
+            .await
+            .expect("transport retry succeeds");
+        assert_eq!(out.translated_text, "Pulih otomatis");
+
+        let headers = server.await.expect("server join");
+        assert_eq!(headers.len(), 2);
+        assert!(headers[1].to_ascii_lowercase().contains("connection: close"));
+    }
+
+    #[tokio::test]
+    async fn falls_back_to_mymemory_on_persistent_429_503_and_connect_errors() {
+        // 1. Persistent HTTP 429 on GTX -> immediate MyMemory fallback (no Connection: close retry)
+        let gtx_429 = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let gtx_429_addr = gtx_429.local_addr().unwrap();
+        let mm_429 = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mm_429_addr = mm_429.local_addr().unwrap();
+
+        let s_gtx_429 = tokio::spawn(async move {
+            let (mut s, _) = gtx_429.accept().await.unwrap();
+            let _ = read_http_request(&mut s).await;
+            write_http_response(&mut s, "429 Too Many Requests", "").await;
+        });
+        let s_mm_429 = tokio::spawn(async move {
+            let (mut s, _) = mm_429.accept().await.unwrap();
+            let _ = read_http_request(&mut s).await;
+            let body = r#"{"responseStatus":200,"responseData":{"translatedText":"Fallback 429"}}"#;
+            write_http_response(&mut s, "200 OK", body).await;
+        });
+
+        let client_429 = GtxClient::with_endpoints(
+            format!("http://{gtx_429_addr}/gtx"),
+            format!("http://{mm_429_addr}/mm"),
+        )
+        .unwrap();
+        let res_429 = client_429
+            .translate("rate limited", Direction::EnId)
+            .await
+            .expect("429 fallback");
+        assert_eq!(res_429.translated_text, "Fallback 429");
+        s_gtx_429.await.unwrap();
+        s_mm_429.await.unwrap();
+
+        // 2. Persistent HTTP 503 on GTX -> retries once with Connection: close, then falls back to MyMemory
+        let gtx_503 = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let gtx_503_addr = gtx_503.local_addr().unwrap();
+        let mm_503 = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mm_503_addr = mm_503.local_addr().unwrap();
+
+        let s_gtx_503 = tokio::spawn(async move {
+            for _ in 0..2 {
+                let (mut s, _) = gtx_503.accept().await.unwrap();
+                let _ = read_http_request(&mut s).await;
+                write_http_response(&mut s, "503 Service Unavailable", "").await;
+            }
+        });
+        let s_mm_503 = tokio::spawn(async move {
+            let (mut s, _) = mm_503.accept().await.unwrap();
+            let _ = read_http_request(&mut s).await;
+            let body = r#"{"responseStatus":200,"responseData":{"translatedText":"Fallback 503"}}"#;
+            write_http_response(&mut s, "200 OK", body).await;
+        });
+
+        let client_503 = GtxClient::with_endpoints(
+            format!("http://{gtx_503_addr}/gtx"),
+            format!("http://{mm_503_addr}/mm"),
+        )
+        .unwrap();
+        let res_503 = client_503
+            .translate("server down", Direction::EnId)
+            .await
+            .expect("503 fallback");
+        assert_eq!(res_503.translated_text, "Fallback 503");
+        s_gtx_503.await.unwrap();
+        s_mm_503.await.unwrap();
+
+        // 3. Unreachable GTX port -> connect error retries once, then falls back to MyMemory
+        let dead_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let dead_addr = dead_listener.local_addr().unwrap();
+        drop(dead_listener);
+
+        let mm_conn = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mm_conn_addr = mm_conn.local_addr().unwrap();
+        let s_mm_conn = tokio::spawn(async move {
+            let (mut s, _) = mm_conn.accept().await.unwrap();
+            let _ = read_http_request(&mut s).await;
+            let body =
+                r#"{"responseStatus":200,"responseData":{"translatedText":"Fallback connect"}}"#;
+            write_http_response(&mut s, "200 OK", body).await;
+        });
+
+        let client_conn = GtxClient::with_endpoints(
+            format!("http://{dead_addr}/gtx"),
+            format!("http://{mm_conn_addr}/mm"),
+        )
+        .unwrap();
+        let res_conn = client_conn
+            .translate("connect error", Direction::EnId)
+            .await
+            .expect("connect error fallback");
+        assert_eq!(res_conn.translated_text, "Fallback connect");
+        s_mm_conn.await.unwrap();
     }
 }
