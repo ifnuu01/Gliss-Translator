@@ -12,7 +12,7 @@ use glossa_core::config::{
 };
 
 use crate::app::Message;
-use crate::components::{keycap, monochrome_switch, segmented_pill};
+use crate::components::{keycap, monochrome_switch_animated, segmented_pill};
 use crate::theme::{
     command_row_button_style, divider_style, hidden_scrollable_style, input_style,
     pick_list_menu_style, pick_list_style, split_pane_style, RaycastPalette,
@@ -49,9 +49,18 @@ const THEME_OPTIONS: [(ThemeMode, &str); 2] = [
     (ThemeMode::Light, "Daylight Glass Light"),
 ];
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SettingsSwitchProgress {
+    pub open_at_login: f32,
+    pub edge_dock_enabled: f32,
+    pub idle_edge_peek: f32,
+    pub selection_pill_enabled: f32,
+}
+
 pub struct SettingsViewProps<'a> {
     pub config: &'a AppConfig,
     pub shortcut_drafts: &'a ShortcutConfig,
+    pub switch_progress: SettingsSwitchProgress,
 }
 
 pub const fn endpoint_placeholder(provider: TranslationProvider) -> &'static str {
@@ -102,7 +111,7 @@ pub fn view<'a>(p: RaycastPalette, props: SettingsViewProps<'a>) -> Element<'a, 
             p,
             "Open at Login",
             "Launch Glossa automatically when Windows starts",
-            cfg.open_at_login,
+            props.switch_progress.open_at_login,
             Message::SettingsToggleOpenAtLogin,
         ),
     );
@@ -164,7 +173,7 @@ pub fn view<'a>(p: RaycastPalette, props: SettingsViewProps<'a>) -> Element<'a, 
             p,
             "Enable Edge Dock",
             "Keep the magnetic G handle pinned to your screen edge",
-            cfg.edge_dock.enabled,
+            props.switch_progress.edge_dock_enabled,
             Message::SettingsToggleEdgeDockEnabled,
         ),
         dock_side_row,
@@ -172,7 +181,7 @@ pub fn view<'a>(p: RaycastPalette, props: SettingsViewProps<'a>) -> Element<'a, 
             p,
             "Idle Edge Peek",
             "Tuck 6px into the screen edge when idle so scrollbars stay clear",
-            cfg.edge_dock.idle_edge_peek,
+            props.switch_progress.idle_edge_peek,
             Message::SettingsToggleIdlePeek,
         ),
     ]
@@ -187,7 +196,7 @@ pub fn view<'a>(p: RaycastPalette, props: SettingsViewProps<'a>) -> Element<'a, 
             p,
             "Enable Selection Capsule",
             "Show the compact Translate and Save capsule near selected text",
-            cfg.selection_pill_enabled,
+            props.switch_progress.selection_pill_enabled,
             Message::SettingsToggleSelectionPill,
         ),
     );
@@ -352,7 +361,7 @@ fn toggle_row<'a>(
     p: RaycastPalette,
     title: &'a str,
     subtitle: &'a str,
-    checked: bool,
+    progress: f32,
     on_press: Message,
 ) -> Element<'a, Message> {
     button(
@@ -363,7 +372,7 @@ fn toggle_row<'a>(
             ]
             .spacing(2)
             .width(Length::Fill),
-            monochrome_switch(p, checked),
+            monochrome_switch_animated(p, progress),
         ]
         .spacing(16)
         .align_y(Vertical::Center)

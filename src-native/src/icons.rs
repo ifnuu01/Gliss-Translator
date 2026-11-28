@@ -1,6 +1,6 @@
 //! Resolution-independent monochrome vector icons for `glossa-native`.
 //!
-//! Rasterizes all 18 vector icons at `64x64` (`4x` supersampled RGBA with `4x4` subpixel AA)
+//! Rasterizes all 18 vector icons at `32x32` (`4x4` subpixel AA)
 //! and caches them per `(IconKind, rgba32)` into `iced::widget::image::Handle`.
 //! Unlike `iced::widget::svg` and `iced::widget::canvas` in `iced_tiny_skia 0.13`,
 //! `Image::Raster` scales and translates cleanly by `scale_factor` at `144 DPI` (`150%`)
@@ -8,12 +8,12 @@
 
 use std::collections::HashMap;
 use std::f32::consts::PI;
-use std::sync::{Mutex, OnceLock, PoisonError};
+use std::sync::{OnceLock, PoisonError, RwLock};
 
 use iced::widget::image;
 use iced::{Color, Element};
 
-const RASTER_PX: u32 = 64;
+const RASTER_PX: u32 = 32;
 const SUBPIXELS: usize = 4;
 
 #[allow(dead_code)]
@@ -361,10 +361,19 @@ fn rasterize_icon(kind: IconKind, color: Color) -> image::Handle {
 }
 
 fn cached_icon_handle(kind: IconKind, color: Color) -> image::Handle {
-    static CACHE: OnceLock<Mutex<HashMap<(IconKind, u32), image::Handle>>> = OnceLock::new();
-    let map = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    static CACHE: OnceLock<RwLock<HashMap<(IconKind, u32), image::Handle>>> = OnceLock::new();
+    let map = CACHE.get_or_init(|| RwLock::new(HashMap::new()));
     let key = (kind, color_key(color));
-    let mut guard = map.lock().unwrap_or_else(PoisonError::into_inner);
+
+    if let Some(handle) = map
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get(&key)
+    {
+        return handle.clone();
+    }
+
+    let mut guard = map.write().unwrap_or_else(PoisonError::into_inner);
     guard
         .entry(key)
         .or_insert_with(|| rasterize_icon(kind, color))
@@ -407,5 +416,12 @@ mod tests {
             let _elem: Element<'static, ()> = tinted_svg(kind, 16.0, Color::WHITE);
         }
         assert_eq!(MONOLITH_G_VERTICES.len(), 17);
+    }
+
+    #[test]
+    fn cached_icon_handle_reuses_handle_on_read_fast_path() {
+        let first = cached_icon_handle(IconKind::LogoG, Color::WHITE);
+        let second = cached_icon_handle(IconKind::LogoG, Color::WHITE);
+        assert_eq!(first.id(), second.id());
     }
 }

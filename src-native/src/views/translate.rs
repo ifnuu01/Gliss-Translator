@@ -91,6 +91,14 @@ pub fn compute_scroll_fades(
     (show_top, show_bottom)
 }
 
+/// Returns `true` when `output_scrollable` needs `on_scroll` fade updates.
+/// Short single-line outputs skip `on_scroll` so wheel scrolling stays 100% inside Iced/GPU.
+pub fn should_track_output_scroll(is_loading: bool, translated_text: &str) -> bool {
+    !is_loading
+        && !translated_text.trim().is_empty()
+        && (translated_text.len() > 80 || translated_text.contains('\n'))
+}
+
 /// Client-side language auto-detection matching `TranslateView.tsx` (`detectDirectionFromText`).
 pub fn detect_direction_from_text(input: &str) -> Option<Direction> {
     let lower = input.to_ascii_lowercase();
@@ -390,14 +398,18 @@ pub fn view<'a>(p: RaycastPalette, props: TranslateViewProps<'a>) -> Element<'a,
             .into()
     };
 
-    let output_scrollable = scrollable(target_body)
+    let mut output_scrollable = scrollable(target_body)
         .direction(scrollable::Direction::Vertical(
             scrollable::Scrollbar::new().width(0).scroller_width(0),
         ))
         .width(Length::Fill)
         .height(Length::Fill)
-        .style(hidden_scrollable_style(p))
-        .on_scroll(|vp| Message::OutputScrolled(OutputScrollMetrics::from_viewport(vp)));
+        .style(hidden_scrollable_style(p));
+
+    if should_track_output_scroll(props.is_loading, props.translated_text) {
+        output_scrollable = output_scrollable
+            .on_scroll(|vp| Message::OutputScrolled(OutputScrollMetrics::from_viewport(vp)));
+    }
 
     let mut right_layers = stack![
         container(output_scrollable)
@@ -700,5 +712,15 @@ mod tests {
         assert_eq!(compute_scroll_fades(2.0, 0.01, 420.0, 200.0), (false, true));
         assert_eq!(compute_scroll_fades(40.0, 0.5, 420.0, 200.0), (true, true));
         assert_eq!(compute_scroll_fades(220.0, 0.99, 420.0, 200.0), (true, false));
+    }
+
+    #[test]
+    fn should_track_output_scroll_skips_short_and_loading_outputs() {
+        assert!(!should_track_output_scroll(true, &"a".repeat(120)));
+        assert!(!should_track_output_scroll(false, ""));
+        assert!(!should_track_output_scroll(false, "   "));
+        assert!(!should_track_output_scroll(false, "Halo dunia"));
+        assert!(should_track_output_scroll(false, "Line one\nLine two"));
+        assert!(should_track_output_scroll(false, &"a".repeat(81)));
     }
 }

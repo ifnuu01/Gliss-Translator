@@ -104,18 +104,38 @@ pub const fn palette_for(mode: ThemeMode) -> RaycastPalette {
 pub fn window_shell_style(p: RaycastPalette) -> impl Fn(&Theme) -> container::Style {
     move |_theme| container::Style {
         text_color: Some(p.text_primary),
-        background: Some(Background::Gradient(Gradient::Linear(
-            Linear::new(Radians(PI))
-                .add_stop(0.0, p.win_bg_top)
-                .add_stop(0.52, p.win_bg_mid)
-                .add_stop(1.0, p.win_bg_bottom),
-        ))),
+        background: Some(Background::Color(p.win_bg_mid)),
         border: Border {
             color: p.win_border,
             width: 1.0,
             radius: 8.0.into(),
         },
         shadow: Shadow::default(),
+    }
+}
+
+pub fn header_surface_style(p: RaycastPalette) -> impl Fn(&Theme) -> container::Style {
+    move |_theme| {
+        let bg = if p.mode == ThemeMode::Dark {
+            rgb8(0x21, 0x21, 0x21)
+        } else {
+            rgb8(0xFF, 0xFF, 0xFF)
+        };
+        container::Style {
+            text_color: Some(p.text_primary),
+            background: Some(Background::Color(bg)),
+            border: Border {
+                color: Color::TRANSPARENT,
+                width: 0.0,
+                radius: iced::border::Radius {
+                    top_left: 8.0,
+                    top_right: 8.0,
+                    bottom_right: 0.0,
+                    bottom_left: 0.0,
+                },
+            },
+            shadow: Shadow::default(),
+        }
     }
 }
 
@@ -268,11 +288,7 @@ pub fn tooltip_style(p: RaycastPalette) -> impl Fn(&Theme) -> container::Style {
             width: 1.0,
             radius: 6.0.into(),
         },
-        shadow: Shadow {
-            color: Color::from_rgba(0.0, 0.0, 0.0, 0.35),
-            offset: Vector::new(0.0, 3.0),
-            blur_radius: 8.0,
-        },
+        shadow: Shadow::default(),
     }
 }
 
@@ -468,11 +484,7 @@ pub fn swap_disc_button_style(p: RaycastPalette) -> impl Fn(&Theme, button::Stat
                 width: 1.0,
                 radius: 999.0.into(),
             },
-            shadow: Shadow {
-                color: Color::from_rgba(0.0, 0.0, 0.0, 0.28),
-                offset: Vector::new(0.0, 2.0),
-                blur_radius: 8.0,
-            },
+            shadow: Shadow::default(),
         }
     }
 }
@@ -733,22 +745,13 @@ pub fn modal_scrim_style(p: RaycastPalette) -> impl Fn(&Theme) -> container::Sty
 pub fn modal_card_style(p: RaycastPalette) -> impl Fn(&Theme) -> container::Style {
     move |_theme| container::Style {
         text_color: Some(p.text_primary),
-        background: Some(Background::Gradient(Gradient::Linear(
-            Linear::new(Radians(PI))
-                .add_stop(0.0, p.win_bg_top)
-                .add_stop(0.52, p.win_bg_mid)
-                .add_stop(1.0, p.win_bg_bottom),
-        ))),
+        background: Some(Background::Color(p.win_bg_mid)),
         border: Border {
             color: p.win_border,
             width: 1.0,
             radius: 14.0.into(),
         },
-        shadow: Shadow {
-            color: Color::from_rgba(0.0, 0.0, 0.0, 0.55),
-            offset: Vector::new(0.0, 12.0),
-            blur_radius: 28.0,
-        },
+        shadow: Shadow::default(),
     }
 }
 

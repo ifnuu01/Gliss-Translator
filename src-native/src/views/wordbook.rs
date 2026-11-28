@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use iced::alignment::{Horizontal, Vertical};
 use iced::widget::{
     button, checkbox, column, container, horizontal_space, mouse_area, row, scrollable, stack,
-    text, text_input, tooltip, vertical_space, Column, Row,
+    text, text_input, vertical_space, Column, Row,
 };
 use iced::{Element, Length, Padding};
 
@@ -19,7 +19,7 @@ use crate::theme::{
     danger_pill_button_style, divider_style, error_card_style, ghost_button_style,
     hidden_scrollable_style, lang_pill_badge_style, modal_card_style, modal_scrim_style,
     pane_icon_button_style, pill_button_style, skeleton_bar_style, split_pane_style,
-    tooltip_style, wordbook_row_container_style, RaycastPalette,
+    wordbook_row_container_style, RaycastPalette,
 };
 use crate::views::translate::{shimmer_alpha, OutputScrollMetrics};
 
@@ -44,6 +44,7 @@ pub struct WordbookViewProps<'a> {
     pub query: &'a str,
     pub filter: WordbookFilter,
     pub items: &'a [WordEntry],
+    pub has_more: bool,
     pub loading: bool,
     pub loading_more: bool,
     pub shimmer_phase: f32,
@@ -65,6 +66,16 @@ pub fn dedup_append_entries(existing: &mut Vec<WordEntry>, incoming: Vec<WordEnt
         }
     }
     appended
+}
+
+/// Returns `true` when `WordbookView` needs `on_scroll` events to trigger infinite pagination.
+/// When `false`, scrolling stays completely inside Iced/GPU with zero `view()` rebuilds.
+pub fn should_attach_wordbook_scroll_listener(
+    has_more: bool,
+    loading: bool,
+    loading_more: bool,
+) -> bool {
+    has_more && !loading && !loading_more
 }
 
 /// Returns `true` when infinite scroll should request the next 25-item page.
@@ -439,7 +450,7 @@ pub fn view<'a>(p: RaycastPalette, props: WordbookViewProps<'a>) -> Element<'a, 
         sections_col.into()
     };
 
-    let list_scrollable = scrollable(
+    let mut list_scrollable = scrollable(
         container(list_content)
             .padding([10, 14])
             .width(Length::Fill),
@@ -449,8 +460,12 @@ pub fn view<'a>(p: RaycastPalette, props: WordbookViewProps<'a>) -> Element<'a, 
     ))
     .width(Length::Fill)
     .height(Length::Fill)
-    .style(hidden_scrollable_style(p))
-    .on_scroll(|vp| Message::WordbookScrolled(OutputScrollMetrics::from_viewport(vp)));
+    .style(hidden_scrollable_style(p));
+
+    if should_attach_wordbook_scroll_listener(props.has_more, props.loading, props.loading_more) {
+        list_scrollable = list_scrollable
+            .on_scroll(|vp| Message::WordbookScrolled(OutputScrollMetrics::from_viewport(vp)));
+    }
 
     root.push(list_scrollable).into()
 }
@@ -499,56 +514,34 @@ fn wordbook_entry_row<'a>(
         );
     }
 
-    let pronounce_btn = tooltip(
-        button(
-            container(tinted_svg(IconKind::Speaker, 14.0, p.text_muted))
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .align_x(Horizontal::Center)
-                .align_y(Vertical::Center),
-        )
-        .width(28)
-        .height(28)
-        .padding(0)
-        .style(pane_icon_button_style(p))
-        .on_press(Message::WordbookSpeakTerm(entry.term.clone())),
-        container(
-            text(format!("Pronounce {}", entry.term))
-                .size(11.5)
-                .color(p.text_primary),
-        )
-        .padding([4, 9])
-        .style(tooltip_style(p)),
-        tooltip::Position::Left,
+    let pronounce_btn = button(
+        container(tinted_svg(IconKind::Speaker, 14.0, p.text_muted))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_x(Horizontal::Center)
+            .align_y(Vertical::Center),
     )
-    .gap(6);
+    .width(28)
+    .height(28)
+    .padding(0)
+    .style(pane_icon_button_style(p))
+    .on_press(Message::WordbookSpeakTerm(entry.term.clone()));
 
-    let trash_btn = tooltip(
-        button(
-            container(tinted_svg(IconKind::Trash, 13.5, p.text_muted))
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .align_x(Horizontal::Center)
-                .align_y(Vertical::Center),
-        )
-        .width(28)
-        .height(28)
-        .padding(0)
-        .style(pane_icon_button_style(p))
-        .on_press(Message::WordbookPromptSingleDelete {
-            id: entry.id,
-            term: entry.term.clone(),
-        }),
-        container(
-            text(format!("Delete {}", entry.term))
-                .size(11.5)
-                .color(p.text_primary),
-        )
-        .padding([4, 9])
-        .style(tooltip_style(p)),
-        tooltip::Position::Left,
+    let trash_btn = button(
+        container(tinted_svg(IconKind::Trash, 13.5, p.text_muted))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_x(Horizontal::Center)
+            .align_y(Vertical::Center),
     )
-    .gap(6);
+    .width(28)
+    .height(28)
+    .padding(0)
+    .style(pane_icon_button_style(p))
+    .on_press(Message::WordbookPromptSingleDelete {
+        id: entry.id,
+        term: entry.term.clone(),
+    });
 
     right_actions = right_actions.push(pronounce_btn).push(trash_btn);
 
@@ -763,6 +756,10 @@ mod tests {
             viewport_height: 300.0,
         };
         assert!(!should_trigger_infinite_scroll(true, false, false, non_overflowing));
+        assert!(should_attach_wordbook_scroll_listener(true, false, false));
+        assert!(!should_attach_wordbook_scroll_listener(false, false, false));
+        assert!(!should_attach_wordbook_scroll_listener(true, true, false));
+        assert!(!should_attach_wordbook_scroll_listener(true, false, true));
     }
 
     #[test]
