@@ -52,6 +52,12 @@ All checks ran inside `C:/Users/rivol/orca/workspaces/Translate/tkt-742-18-nativ
   - `WorkingSet64`: **21,319,680 bytes (20.33 MB)**
   - `PrivateMemorySize64`: **9,940,992 bytes (9.48 MB)**
   - Direct child processes: **0** (`0` `msedgewebview2` child processes)
+- Final `main` branch release & live verification (4s isolated `APPDATA` run after merge):
+  - `src-native/target/release/glossa-native.exe`: **5,601,792 bytes (5.34 MiB)**
+  - `src-tauri/target/release/glossa.exe`: **7,671,296 bytes (7.32 MiB)**
+  - `WorkingSet64`: **25,616,384 bytes (24.43 MiB)**
+  - `PrivateMemorySize64`: **10,321,920 bytes (9.84 MiB)**
+  - WebView2 child processes: **0** (`0` `msedgewebview2`)
 
 ## Security & Breaking Changes Check
 - Strictly isolated to `src-native/` plus ticket deliverables (`penjelasan.md`, `REVIEW_TKT-742-18.md`); zero modifications to `src/`, `src-tauri/`, or `crates/`.

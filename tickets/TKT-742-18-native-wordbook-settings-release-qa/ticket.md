@@ -1,7 +1,7 @@
 ---
 id: TKT-742-18-native-wordbook-settings-release-qa
 title: Pixel-Faithful Native WordbookView, SettingsView, Release glossa-native.exe & Memory/Visual QA
-status: IN PROGRESS
+status: DONE
 priority: P0
 assignee: AI Worker (agy)
 created_at: 2026-11-28
