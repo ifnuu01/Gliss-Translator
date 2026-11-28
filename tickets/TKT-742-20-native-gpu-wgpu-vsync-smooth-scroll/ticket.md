@@ -1,7 +1,7 @@
 ---
 id: TKT-742-20-native-gpu-wgpu-vsync-smooth-scroll
 title: High-FPS Native Rendering (Optimized tiny-skia, opt-level = 3), VSync Smooth Animations & Zero-Jank Scrolling
-status: IN REVIEW
+status: DONE
 priority: P0
 assignee: AI Worker (agy)
 created_at: 2026-11-28
