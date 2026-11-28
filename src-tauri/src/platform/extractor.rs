@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 
 use windows::core::{w, Interface, PCWSTR};
 use windows::Win32::Foundation::{
-    CloseHandle, GetLastError, GlobalFree, ERROR_ACCESS_DENIED, HANDLE, HGLOBAL, HWND,
+    CloseHandle, GetLastError, GlobalFree, ERROR_ACCESS_DENIED, HANDLE, HGLOBAL, HWND, POINT,
     RPC_E_CHANGED_MODE, S_FALSE, S_OK,
 };
 use windows::Win32::Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY};
@@ -36,8 +36,8 @@ use windows::Win32::System::Threading::{
     GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows::Win32::UI::Accessibility::{
-    CUIAutomation, IUIAutomation, IUIAutomationTextPattern, IUIAutomationTextRange,
-    UIA_TextPatternId,
+    CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationTextPattern,
+    IUIAutomationTextRange, UIA_TextPatternId,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS,
@@ -592,46 +592,18 @@ fn read_uia_range_bounding_rect(range: &IUIAutomationTextRange) -> Option<Screen
     union_uia_bounding_quads(values)
 }
 
-/// Attempts to read the active text selection and its screen bounding rectangle via COM
-/// `IUIAutomationTextPattern::GetSelection` and `IUIAutomationTextRange::GetBoundingRectangles`.
-///
-/// Returns `Ok(Some(snapshot))` when UIA exposes non-empty, non-noise text (with `bounding_rect`
-/// gracefully falling back to `None` if unavailable), or `Ok(None)` when the focused control does
-/// not implement `TextPattern` or has no UIA selection.
-pub fn try_extract_via_uia_with_rect() -> Result<Option<UiaSelectionSnapshot>, GlossaError> {
-    let _com = ComGuard::init_sta()?;
-    // SAFETY: Creating standard in-process UI Automation COM server on an STA thread.
-    let automation: IUIAutomation =
-        unsafe { CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER) }.map_err(|err| {
-            GlossaError::new(
-                ErrorCode::Platform,
-                format!("Failed to initialize UI Automation: {err}"),
-            )
-        })?;
-
-    // SAFETY: Calling COM method on valid `IUIAutomation` instance.
-    let Ok(focused) = (unsafe { automation.GetFocusedElement() }) else {
-        return Ok(None);
-    };
-
-    // SAFETY: Querying `TextPattern` from the focused UIA element.
-    let Ok(pattern_unk) = (unsafe { focused.GetCurrentPattern(UIA_TextPatternId) }) else {
-        return Ok(None);
-    };
-
-    let Ok(text_pattern) = pattern_unk.cast::<IUIAutomationTextPattern>() else {
-        return Ok(None);
-    };
+fn extract_text_pattern_selection(element: &IUIAutomationElement) -> Option<UiaSelectionSnapshot> {
+    // SAFETY: Querying `TextPattern` from the UIA element.
+    let pattern_unk = unsafe { element.GetCurrentPattern(UIA_TextPatternId) }.ok()?;
+    let text_pattern = pattern_unk.cast::<IUIAutomationTextPattern>().ok()?;
 
     // SAFETY: Reading active selection ranges from `IUIAutomationTextPattern`.
-    let Ok(ranges) = (unsafe { text_pattern.GetSelection() }) else {
-        return Ok(None);
-    };
+    let ranges = unsafe { text_pattern.GetSelection() }.ok()?;
 
     // SAFETY: Querying range count on valid `IUIAutomationTextRangeArray`.
     let count = unsafe { ranges.Length() }.unwrap_or(0);
     if count <= 0 {
-        return Ok(None);
+        return None;
     }
 
     let mut combined = String::new();
@@ -651,17 +623,77 @@ pub fn try_extract_via_uia_with_rect() -> Result<Option<UiaSelectionSnapshot>, G
                 combined.push('\n');
             }
             combined.push_str(&chunk);
-            bounding_rect = union_optional_rects(bounding_rect, read_uia_range_bounding_rect(&range));
+            bounding_rect =
+                union_optional_rects(bounding_rect, read_uia_range_bounding_rect(&range));
             if combined.len() >= MAX_EXTRACTED_CHARS {
                 break;
             }
         }
     }
 
-    Ok(normalize_extracted_text(&combined).map(|text| UiaSelectionSnapshot {
+    normalize_extracted_text(&combined).map(|text| UiaSelectionSnapshot {
         text,
         bounding_rect,
-    }))
+    })
+}
+
+/// Attempts to read the active text selection and its screen bounding rectangle via COM
+/// `IUIAutomationTextPattern::GetSelection` and `IUIAutomationTextRange::GetBoundingRectangles`.
+///
+/// Tries `GetFocusedElement()` first; when that yields `None` and `point` is provided, falls back
+/// to `ElementFromPoint` and walks up to 4 ancestors via `ControlViewWalker`. Never queries
+/// process or application names.
+pub fn try_extract_via_uia_with_rect_at(
+    point: Option<(i32, i32)>,
+) -> Result<Option<UiaSelectionSnapshot>, GlossaError> {
+    let _com = ComGuard::init_sta()?;
+    // SAFETY: Creating standard in-process UI Automation COM server on an STA thread.
+    let automation: IUIAutomation =
+        unsafe { CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER) }.map_err(|err| {
+            GlossaError::new(
+                ErrorCode::Platform,
+                format!("Failed to initialize UI Automation: {err}"),
+            )
+        })?;
+
+    // SAFETY: Calling COM method on valid `IUIAutomation` instance.
+    if let Ok(focused) = unsafe { automation.GetFocusedElement() } {
+        if let Some(snapshot) = extract_text_pattern_selection(&focused) {
+            return Ok(Some(snapshot));
+        }
+    }
+
+    if let Some((x, y)) = point {
+        // SAFETY: Querying UIA element at physical screen coordinates (no process/app name queried).
+        if let Ok(element) = unsafe { automation.ElementFromPoint(POINT { x, y }) } {
+            if let Some(snapshot) = extract_text_pattern_selection(&element) {
+                return Ok(Some(snapshot));
+            }
+
+            // SAFETY: Accessing UIA ControlViewWalker to inspect up to 4 ancestor elements.
+            if let Ok(walker) = unsafe { automation.ControlViewWalker() } {
+                let mut current = element;
+                for _ in 0..4 {
+                    // SAFETY: Walking parent element in ControlView tree.
+                    let Ok(parent) = (unsafe { walker.GetParentElement(&current) }) else {
+                        break;
+                    };
+                    if let Some(snapshot) = extract_text_pattern_selection(&parent) {
+                        return Ok(Some(snapshot));
+                    }
+                    current = parent;
+                }
+            }
+        }
+    }
+
+    Ok(None)
+}
+
+/// Attempts to read the active text selection and its screen bounding rectangle via COM
+/// `IUIAutomationTextPattern::GetSelection` from the focused UIA element.
+pub fn try_extract_via_uia_with_rect() -> Result<Option<UiaSelectionSnapshot>, GlossaError> {
+    try_extract_via_uia_with_rect_at(None)
 }
 
 /// Attempts to read the active text selection via COM `IUIAutomationTextPattern::GetSelection`.

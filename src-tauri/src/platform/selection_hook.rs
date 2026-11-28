@@ -25,7 +25,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::ipc::{ErrorCode, GlossaError};
-use crate::platform::extractor::{is_noise_or_empty, try_extract_via_uia_with_rect};
+use crate::platform::extractor::{is_noise_or_empty, try_extract_via_uia_with_rect_at};
 use crate::platform::mini_capsule::{scale_dip, ScreenRect};
 use crate::platform::window_shell::{monitor_metrics_for_point, PointPx, BASE_DPI};
 
@@ -33,7 +33,7 @@ use crate::platform::window_shell::{monitor_metrics_for_point, PointPx, BASE_DPI
 pub const SELECTION_DEBOUNCE_MS: u64 = 80;
 
 /// Polling cadence in milliseconds for pointer drag/double-click selection gesture detection.
-pub const GESTURE_POLL_INTERVAL_MS: u32 = 40;
+pub const GESTURE_POLL_INTERVAL_MS: u32 = 20;
 
 /// Minimum pointer drag travel in physical pixels required to trigger a drag-selection candidate.
 pub const GESTURE_DRAG_MIN_PX: i32 = 6;
@@ -87,6 +87,7 @@ pub struct SelectionDebouncer {
     pending_start: Option<SelectionPoint>,
     pending_anchor: Option<SelectionPoint>,
     pending_saw_ibeam: bool,
+    pending_from_win_event: bool,
 }
 
 impl SelectionDebouncer {
@@ -97,12 +98,13 @@ impl SelectionDebouncer {
             pending_start: None,
             pending_anchor: None,
             pending_saw_ibeam: false,
+            pending_from_win_event: false,
         }
     }
 
     /// Records a new selection change event, resetting the debounce timer.
     pub fn on_selection_changed(&mut self, now_ms: u64, anchor: SelectionPoint) {
-        self.on_selection_changed_with_drag(now_ms, None, anchor, false);
+        self.on_selection_changed_with_source(now_ms, None, anchor, false, false);
     }
 
     /// Records a new selection change event along with whether an I-beam cursor was observed.
@@ -112,7 +114,7 @@ impl SelectionDebouncer {
         anchor: SelectionPoint,
         saw_ibeam: bool,
     ) {
-        self.on_selection_changed_with_drag(now_ms, None, anchor, saw_ibeam);
+        self.on_selection_changed_with_source(now_ms, None, anchor, saw_ibeam, false);
     }
 
     /// Records a selection change event with optional drag start coordinates and I-beam flag.
@@ -123,12 +125,26 @@ impl SelectionDebouncer {
         anchor: SelectionPoint,
         saw_ibeam: bool,
     ) {
+        self.on_selection_changed_with_source(now_ms, start_pt, anchor, saw_ibeam, false);
+    }
+
+    /// Records a selection change event with optional drag start coordinates, I-beam flag,
+    /// and whether a native `EVENT_OBJECT_TEXTSELECTIONCHANGED` notification was observed.
+    pub fn on_selection_changed_with_source(
+        &mut self,
+        now_ms: u64,
+        start_pt: Option<SelectionPoint>,
+        anchor: SelectionPoint,
+        saw_ibeam: bool,
+        from_win_event: bool,
+    ) {
         self.pending_since_ms = Some(now_ms);
         if start_pt.is_some() {
             self.pending_start = start_pt;
         }
         self.pending_anchor = Some(anchor);
         self.pending_saw_ibeam = self.pending_saw_ibeam || saw_ibeam;
+        self.pending_from_win_event = self.pending_from_win_event || from_win_event;
     }
 
     /// Cancels any pending debounced selection when scrolling begins.
@@ -137,18 +153,19 @@ impl SelectionDebouncer {
         self.pending_start = None;
         self.pending_anchor = None;
         self.pending_saw_ibeam = false;
+        self.pending_from_win_event = false;
     }
 
     /// Returns `Some(anchor)` once at least `debounce_ms` has elapsed since the latest event.
     pub fn poll_ready(&mut self, now_ms: u64) -> Option<SelectionPoint> {
-        self.poll_ready_with_drag(now_ms).map(|(_, pt, _)| pt)
+        self.poll_ready_with_source(now_ms).map(|(_, pt, _, _)| pt)
     }
 
     /// Returns `Some((anchor, saw_ibeam))` once at least `debounce_ms` has elapsed.
     #[allow(dead_code)]
     pub fn poll_ready_with_ibeam(&mut self, now_ms: u64) -> Option<(SelectionPoint, bool)> {
-        self.poll_ready_with_drag(now_ms)
-            .map(|(_, pt, saw_ibeam)| (pt, saw_ibeam))
+        self.poll_ready_with_source(now_ms)
+            .map(|(_, pt, saw_ibeam, _)| (pt, saw_ibeam))
     }
 
     /// Returns `Some((drag_start, anchor, saw_ibeam))` once at least `debounce_ms` has elapsed.
@@ -156,16 +173,27 @@ impl SelectionDebouncer {
         &mut self,
         now_ms: u64,
     ) -> Option<(Option<SelectionPoint>, SelectionPoint, bool)> {
+        self.poll_ready_with_source(now_ms)
+            .map(|(start_pt, pt, saw_ibeam, _)| (start_pt, pt, saw_ibeam))
+    }
+
+    /// Returns `Some((drag_start, anchor, saw_ibeam, from_win_event))` once `debounce_ms` elapsed.
+    pub fn poll_ready_with_source(
+        &mut self,
+        now_ms: u64,
+    ) -> Option<(Option<SelectionPoint>, SelectionPoint, bool, bool)> {
         let since = self.pending_since_ms?;
         if now_ms.saturating_sub(since) >= self.debounce_ms {
             self.pending_since_ms = None;
             let start_pt = self.pending_start.take();
             let saw_ibeam = self.pending_saw_ibeam;
             self.pending_saw_ibeam = false;
+            let from_win_event = self.pending_from_win_event;
+            self.pending_from_win_event = false;
             return self
                 .pending_anchor
                 .take()
-                .map(|pt| (start_pt, pt, saw_ibeam));
+                .map(|pt| (start_pt, pt, saw_ibeam, from_win_event));
         }
         None
     }
@@ -346,12 +374,21 @@ pub fn is_ibeam_cursor_match(showing: bool, current_cursor: isize, ibeam_cursor:
 ///
 /// - `Some(text)` from UIA is accepted whenever `!is_noise_or_empty(text)`, even when
 ///   `cursor_was_ibeam` is `false` (Chrome, Electron, and VS Code often render custom cursors).
-/// - `None` (target app did not expose UIA text directly) requires `cursor_was_ibeam == true`.
-pub fn should_surface_candidate(uia_text: Option<&str>, cursor_was_ibeam: bool) -> bool {
+/// - `None` (target app did not expose UIA text directly) requires `cursor_was_ibeam || from_win_event`.
+pub fn should_surface_candidate_with_source(
+    uia_text: Option<&str>,
+    cursor_was_ibeam: bool,
+    from_win_event: bool,
+) -> bool {
     match uia_text {
         Some(text) => !is_noise_or_empty(text),
-        None => cursor_was_ibeam,
+        None => cursor_was_ibeam || from_win_event,
     }
+}
+
+/// Pure filter deciding whether candidate selection text should surface the Selection Mini-Capsule.
+pub fn should_surface_candidate(uia_text: Option<&str>, cursor_was_ibeam: bool) -> bool {
+    should_surface_candidate_with_source(uia_text, cursor_was_ibeam, false)
 }
 
 /// Convenience wrapper preserving single-argument surface checks assuming an I-beam cursor.
@@ -536,9 +573,13 @@ unsafe extern "system" fn win_event_callback(
                 let now_ms = state.now_ms();
                 let anchor = current_cursor_point();
                 let saw_ibeam = is_cursor_ibeam();
-                state
-                    .debouncer
-                    .on_selection_changed_with_ibeam(now_ms, anchor, saw_ibeam);
+                state.debouncer.on_selection_changed_with_source(
+                    now_ms,
+                    None,
+                    anchor,
+                    saw_ibeam,
+                    true,
+                );
                 state.arm_debounce_timer();
             }
             _ => {}
@@ -562,11 +603,12 @@ fn poll_pointer_gesture() {
             .gesture
             .poll(now_ms, lbutton_down, cursor, ibeam, own_fg)
         {
-            state.debouncer.on_selection_changed_with_drag(
+            state.debouncer.on_selection_changed_with_source(
                 now_ms,
                 candidate.start_pt,
                 candidate.anchor,
                 candidate.saw_ibeam,
+                false,
             );
             state.arm_debounce_timer();
         }
@@ -574,30 +616,42 @@ fn poll_pointer_gesture() {
 }
 
 fn flush_debounced_selection() {
+    // Check mouse button state BEFORE consuming SelectionDebouncer so drags held >80ms never drop events.
+    if is_lbutton_down() {
+        return;
+    }
+
+    if is_foreground_own_process() {
+        HOOK_STATE.with(|slot| {
+            if let Some(state) = slot.borrow_mut().as_mut() {
+                state.debouncer.on_scroll_start();
+                state.clear_debounce_timer();
+            }
+        });
+        return;
+    }
+
     let ready = HOOK_STATE.with(|slot| {
         let mut borrow = slot.borrow_mut();
         let state = borrow.as_mut()?;
         let now_ms = state.now_ms();
-        let ready = state.debouncer.poll_ready_with_drag(now_ms)?;
+        let ready = state.debouncer.poll_ready_with_source(now_ms)?;
         state.clear_debounce_timer();
         Some(ready)
     });
 
-    let Some((drag_start, pt, saw_ibeam)) = ready else {
+    let Some((drag_start, pt, saw_ibeam, from_win_event)) = ready else {
         return;
     };
 
-    // Never surface while primary mouse button is still pressed or Glossa owns the foreground.
-    if is_lbutton_down() || is_foreground_own_process() {
-        return;
-    }
-
     // Attempt lightweight UIA read (text + bounding rect); accept valid UIA text even if the app
-    // uses a custom cursor shape, and require an I-beam cursor when UIA text is unavailable.
-    let uia_snap = try_extract_via_uia_with_rect().ok().flatten();
+    // uses a custom cursor shape, and accept I-beam or native WinEvent selections when UIA is unavailable.
+    let uia_snap = try_extract_via_uia_with_rect_at(Some((pt.x, pt.y)))
+        .ok()
+        .flatten();
     let uia_text = uia_snap.as_ref().map(|snap| snap.text.as_str());
     let cursor_was_ibeam = saw_ibeam || is_cursor_ibeam();
-    if !should_surface_candidate(uia_text, cursor_was_ibeam) {
+    if !should_surface_candidate_with_source(uia_text, cursor_was_ibeam, from_win_event) {
         return;
     }
 
@@ -946,5 +1000,34 @@ mod tests {
             debouncer.poll_ready_with_drag(1100),
             Some((Some(start), end, true))
         );
+    }
+
+    #[test]
+    fn should_surface_candidate_with_source_accepts_win_event_without_ibeam() {
+        assert!(should_surface_candidate_with_source(None, false, true));
+        assert!(!should_surface_candidate_with_source(None, false, false));
+        assert!(should_surface_candidate_with_source(None, true, false));
+        assert!(!should_surface_candidate_with_source(Some("   "), false, true));
+        assert!(should_surface_candidate_with_source(
+            Some("Heading text"),
+            false,
+            false
+        ));
+    }
+
+    #[test]
+    fn debouncer_preserves_from_win_event_across_subsequent_drag_gesture() {
+        let mut debouncer = SelectionDebouncer::new(SELECTION_DEBOUNCE_MS);
+        let start = SelectionPoint { x: 120, y: 200 };
+        let end = SelectionPoint { x: 420, y: 240 };
+
+        debouncer.on_selection_changed_with_source(1000, None, start, false, true);
+        debouncer.on_selection_changed_with_source(1040, Some(start), end, false, false);
+
+        assert_eq!(
+            debouncer.poll_ready_with_source(1120),
+            Some((Some(start), end, false, true))
+        );
+        assert_eq!(debouncer.poll_ready_with_source(1200), None);
     }
 }
