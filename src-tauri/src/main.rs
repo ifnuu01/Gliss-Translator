@@ -1,11 +1,8 @@
 // Hide the console window in release builds on Windows.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-mod config;
 mod ipc;
 mod platform;
-mod translator;
-mod wordbook;
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Sender};
@@ -29,18 +26,20 @@ use windows::Win32::UI::WindowsAndMessaging::{
     TranslateMessage, MSG, PM_REMOVE, WM_HOTKEY, WM_QUIT, WM_USER,
 };
 
-use crate::config::{Direction, EdgeDockConfig, ReplyTone, ThemeMode};
-use crate::ipc::{AppState, ErrorCode, PlatformBridge, TranslateRequest};
-use crate::platform::edge_dock::{EdgeDock, EdgeDockEvent};
-use crate::platform::extractor::extract_selected_text;
-use crate::platform::mini_capsule::{CapsuleAction, DismissReason, MiniCapsuleHandle};
-use crate::platform::selection_hook::{SelectionHookEvent, SelectionHookHandle};
-use crate::platform::window_shell::{
-    apply_dwm_to_webview_window, compute_popup_anchor, monitor_metrics_for_point, resume_webview,
-    scale_dip_px, try_suspend_webview, AnchorTrigger, BlurAction, DwmShellStyle, PointPx,
-    PopupAnchorRequest, RectPx, SizePx, ToggleAction, WindowCoordinator,
+use glossa_core::config::{Direction, EdgeDockConfig, ReplyTone, ThemeMode};
+use glossa_core::ipc::{AppState, ErrorCode, PlatformBridge, TranslateRequest};
+use glossa_core::platform::edge_dock::{EdgeDock, EdgeDockEvent};
+use glossa_core::platform::extractor::extract_selected_text;
+use glossa_core::platform::mini_capsule::{CapsuleAction, DismissReason, MiniCapsuleHandle};
+use glossa_core::platform::selection_hook::{SelectionHookEvent, SelectionHookHandle};
+use glossa_core::platform::window_shell::{
+    compute_popup_anchor, monitor_metrics_for_point, scale_dip_px, AnchorTrigger, BlurAction,
+    DwmShellStyle, PointPx, PopupAnchorRequest, RectPx, SizePx, ToggleAction, WindowCoordinator,
 };
-use crate::platform::z_order_keeper::ZOrderKeeper;
+use glossa_core::platform::z_order_keeper::ZOrderKeeper;
+use crate::platform::window_shell::{
+    apply_dwm_to_webview_window, resume_webview, try_suspend_webview,
+};
 
 const MAIN_WINDOW_LABEL: &str = "main";
 const TRAY_ICON_ID: &str = "glossa-tray";
