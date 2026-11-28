@@ -1,7 +1,7 @@
 ---
 id: TKT-742-17-native-translate-and-status-views
 title: Pixel-Faithful Native TranslateView, Compact Quick Actions & StatusNoticeView
-status: IN PROGRESS
+status: DONE
 priority: P0
 assignee: AI Worker (agy)
 created_at: 2026-11-28
