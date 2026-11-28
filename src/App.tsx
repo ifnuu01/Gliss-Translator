@@ -84,6 +84,7 @@ export const App: Component<AppProps> = (props) => {
   );
   const [savedWordCount, setSavedWordCount] = createSignal<number>(0);
   const [pinned, setPinned] = createSignal<boolean>(false);
+  const [compactMode, setCompactMode] = createSignal<boolean>(true);
   const [warningNotice, setWarningNotice] = createSignal<string | null>(null);
   const [wordbookRefreshTick, setWordbookRefreshTick] = createSignal<number>(0);
   const [stage, setStage] = createSignal<WindowStage>("open");
@@ -115,7 +116,7 @@ export const App: Component<AppProps> = (props) => {
 
   const refreshWordCount = async (): Promise<void> => {
     try {
-      const payload = await queryWordbook("", "all");
+      const payload = await queryWordbook("", "all", 1, 0);
       setSavedWordCount(payload.totalCount);
     } catch {
       // Non-fatal: Wordbook view surfaces explicit database errors when opened.
@@ -372,6 +373,8 @@ export const App: Component<AppProps> = (props) => {
               savedWordCount={savedWordCount()}
               pinned={pinned()}
               onPinnedChange={handlePinnedToggle}
+              compactMode={compactMode()}
+              onCompactModeChange={setCompactMode}
               onOpenWordbook={() => setView("wordbook")}
               onOpenSettings={() => setView("settings")}
               onMinimizeToDock={handleMinimizeToDock}

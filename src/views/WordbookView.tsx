@@ -1,6 +1,7 @@
 import {
   For,
   Show,
+  createEffect,
   createMemo,
   createSignal,
   onCleanup,
@@ -23,7 +24,8 @@ import type { DateBucket, WordEntry, WordbookFilter } from "../lib/types";
 import { startWindowDragFromMouseDown } from "../lib/windowControls";
 
 const SEARCH_DEBOUNCE_MS = 120;
-const MAX_RENDERED_WORDS = 300;
+const WORDBOOK_PAGE_SIZE = 25;
+const INFINITE_SCROLL_THRESHOLD_PX = 140;
 const DATE_BUCKET_ORDER: readonly DateBucket[] = ["Today", "Yesterday", "Earlier"];
 
 const FILTER_OPTIONS: readonly [
@@ -82,6 +84,27 @@ function speakTermSafely(term: string): boolean {
   }
 }
 
+const WordbookSkeletonCard: Component<{ index: number }> = (cardProps) => {
+  const delayClass =
+    cardProps.index % 2 === 1 ? "rc-skeleton-delay-1" : "rc-skeleton-delay-2";
+  return (
+    <div
+      class="rounded-[9px] px-3.5 py-2.5 space-y-2 border"
+      style={{
+        "background-color": "var(--capsule-bg)",
+        "border-color": "var(--pane-border)",
+      }}
+    >
+      <div class="flex items-center gap-2">
+        <div class="rc-skeleton-bar w-28" />
+        <div class={`rc-skeleton-bar w-14 ${delayClass}`} />
+      </div>
+      <div class={`rc-skeleton-bar w-11/12 ${delayClass}`} />
+      <div class="rc-skeleton-bar w-2/3" />
+    </div>
+  );
+};
+
 export const WordbookView: Component<WordbookViewProps> = (props) => {
   const [query, setQuery] = createSignal("");
   const [filter, setFilter] = createSignal<WordbookFilter>(
@@ -90,6 +113,8 @@ export const WordbookView: Component<WordbookViewProps> = (props) => {
   const [items, setItems] = createSignal<WordEntry[]>([]);
   const [totalCount, setTotalCount] = createSignal(0);
   const [loading, setLoading] = createSignal(true);
+  const [loadingMore, setLoadingMore] = createSignal(false);
+  const [hasMore, setHasMore] = createSignal(false);
   const [errorMessage, setErrorMessage] = createSignal<string | null>(null);
   const [selectedIndex, setSelectedIndex] = createSignal(0);
   const [deletingId, setDeletingId] = createSignal<number | null>(null);
@@ -98,6 +123,10 @@ export const WordbookView: Component<WordbookViewProps> = (props) => {
   const [isBulkDeleting, setIsBulkDeleting] = createSignal(false);
   const [confirmDelete, setConfirmDelete] = createSignal<DeleteConfirmTarget | null>(null);
   const [statusMessage, setStatusMessage] = createSignal("");
+  const [scrollContainerEl, setScrollContainerEl] = createSignal<HTMLDivElement | undefined>(
+    undefined,
+  );
+  const [sentinelEl, setSentinelEl] = createSignal<HTMLDivElement | undefined>(undefined);
 
   let searchInputRef: HTMLInputElement | undefined;
   let debounceTimerId: number | undefined;
@@ -106,14 +135,13 @@ export const WordbookView: Component<WordbookViewProps> = (props) => {
   const rowRefs = new Map<number, HTMLDivElement>();
 
   const groupedSections = createMemo<GroupedWordSection[]>(() => {
-    const capped = items().slice(0, MAX_RENDERED_WORDS);
     const buckets = new Map<DateBucket, WordEntry[]>([
       ["Today", []],
       ["Yesterday", []],
       ["Earlier", []],
     ]);
 
-    for (const entry of capped) {
+    for (const entry of items()) {
       const target = buckets.get(entry.group);
       if (target) {
         target.push(entry);
@@ -162,24 +190,30 @@ export const WordbookView: Component<WordbookViewProps> = (props) => {
   ): Promise<void> => {
     const reqSeq = ++activeRequestSeq;
     setLoading(true);
+    setLoadingMore(false);
     setErrorMessage(null);
 
     try {
-      const payload = await queryWordbook(nextQuery, nextFilter);
+      const payload = await queryWordbook(
+        nextQuery,
+        nextFilter,
+        WORDBOOK_PAGE_SIZE,
+        0,
+      );
       if (isDisposed || reqSeq !== activeRequestSeq) {
         return;
       }
 
-      const cappedItems = payload.items.slice(0, MAX_RENDERED_WORDS);
-      setItems(cappedItems);
+      setItems(payload.items);
       setTotalCount(payload.totalCount);
+      setHasMore(Boolean(payload.hasMore));
       props.onTotalCountChange?.(payload.totalCount);
 
-      if (cappedItems.length === 0) {
+      if (payload.items.length === 0) {
         setSelectedIndex(0);
       } else if (preserveSelection) {
         setSelectedIndex((prev) =>
-          Math.max(0, Math.min(prev, cappedItems.length - 1)),
+          Math.max(0, Math.min(prev, payload.items.length - 1)),
         );
       } else {
         setSelectedIndex(0);
@@ -196,6 +230,74 @@ export const WordbookView: Component<WordbookViewProps> = (props) => {
       }
     }
   };
+
+  const loadMore = async (): Promise<void> => {
+    if (isDisposed || loading() || loadingMore() || !hasMore()) {
+      return;
+    }
+
+    const reqSeq = activeRequestSeq;
+    const nextQuery = query();
+    const nextFilter = filter();
+    const offset = items().length;
+    setLoadingMore(true);
+
+    try {
+      const payload = await queryWordbook(
+        nextQuery,
+        nextFilter,
+        WORDBOOK_PAGE_SIZE,
+        offset,
+      );
+      if (isDisposed || reqSeq !== activeRequestSeq) {
+        return;
+      }
+
+      setItems((prev) => {
+        const seenIds = new Set(prev.map((entry) => entry.id));
+        const appended = payload.items.filter((entry) => !seenIds.has(entry.id));
+        return appended.length > 0 ? [...prev, ...appended] : prev;
+      });
+      setTotalCount(payload.totalCount);
+      props.onTotalCountChange?.(payload.totalCount);
+      setHasMore(payload.items.length > 0 && Boolean(payload.hasMore));
+    } catch (err: unknown) {
+      if (isDisposed || reqSeq !== activeRequestSeq) {
+        return;
+      }
+      const normalized = normalizeGlossaError(err);
+      setErrorMessage(normalized.message);
+    } finally {
+      if (!isDisposed && reqSeq === activeRequestSeq) {
+        setLoadingMore(false);
+      }
+    }
+  };
+
+  createEffect(() => {
+    const sentinel = sentinelEl();
+    const root = scrollContainerEl() ?? null;
+    if (!sentinel || !hasMore() || loading() || typeof IntersectionObserver === "undefined") {
+      return;
+    }
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          void loadMore();
+        }
+      },
+      {
+        root,
+        rootMargin: `0px 0px ${INFINITE_SCROLL_THRESHOLD_PX}px 0px`,
+        threshold: 0,
+      },
+    );
+    observer.observe(sentinel);
+    onCleanup(() => {
+      observer.disconnect();
+    });
+  });
 
   const handleSearchInput = (nextValue: string): void => {
     setQuery(nextValue);
@@ -241,6 +343,33 @@ export const WordbookView: Component<WordbookViewProps> = (props) => {
     setSelectedIndex(nextIndex);
     const targetEl = rowRefs.get(nextIndex);
     targetEl?.scrollIntoView?.({ block: "nearest" });
+
+    if (
+      event.key === "ArrowDown" &&
+      hasMore() &&
+      !loading() &&
+      !loadingMore() &&
+      nextIndex >= rows.length - 5
+    ) {
+      void loadMore();
+    }
+  };
+
+  const handleListScroll = (event: Event): void => {
+    const el = event.currentTarget;
+    if (!(el instanceof HTMLElement)) {
+      return;
+    }
+    if (
+      hasMore() &&
+      !loading() &&
+      !loadingMore() &&
+      el.scrollHeight > 0 &&
+      el.clientHeight > 0 &&
+      el.scrollHeight - el.clientHeight - el.scrollTop <= INFINITE_SCROLL_THRESHOLD_PX
+    ) {
+      void loadMore();
+    }
   };
 
   const handleSpeak = (term: string): void => {
@@ -273,7 +402,20 @@ export const WordbookView: Component<WordbookViewProps> = (props) => {
         return next;
       });
       setStatusMessage(`Deleted ${entry.term}`);
-      await runQuery(query(), filter(), true);
+      const nextItems = items().filter((item) => item.id !== entry.id);
+      setItems(nextItems);
+      const nextTotal = Math.max(0, totalCount() - 1);
+      setTotalCount(nextTotal);
+      props.onTotalCountChange?.(nextTotal);
+      setSelectedIndex((prev) =>
+        nextItems.length === 0 ? 0 : Math.max(0, Math.min(prev, nextItems.length - 1)),
+      );
+      if (nextItems.length >= nextTotal) {
+        setHasMore(false);
+      }
+      if (nextItems.length < WORDBOOK_PAGE_SIZE && nextItems.length < nextTotal && hasMore()) {
+        void loadMore();
+      }
     } catch (err: unknown) {
       if (isDisposed) {
         return;
@@ -304,7 +446,23 @@ export const WordbookView: Component<WordbookViewProps> = (props) => {
       setStatusMessage(
         `Deleted ${deletedCount} ${deletedCount === 1 ? "word" : "words"}`,
       );
-      await runQuery(query(), filter(), true);
+      const deletedSet = new Set(ids);
+      const prevLen = items().length;
+      const nextItems = items().filter((item) => !deletedSet.has(item.id));
+      const effectiveRemoved = deletedCount > 0 ? deletedCount : prevLen - nextItems.length;
+      setItems(nextItems);
+      const nextTotal = Math.max(0, totalCount() - effectiveRemoved);
+      setTotalCount(nextTotal);
+      props.onTotalCountChange?.(nextTotal);
+      setSelectedIndex((prev) =>
+        nextItems.length === 0 ? 0 : Math.max(0, Math.min(prev, nextItems.length - 1)),
+      );
+      if (nextItems.length >= nextTotal) {
+        setHasMore(false);
+      }
+      if (nextItems.length < WORDBOOK_PAGE_SIZE && nextItems.length < nextTotal && hasMore()) {
+        void loadMore();
+      }
     } catch (err: unknown) {
       if (isDisposed) {
         return;
@@ -572,6 +730,8 @@ export const WordbookView: Component<WordbookViewProps> = (props) => {
         tabIndex={0}
         ariaLabel="Saved vocabulary list"
         class="px-3.5 py-2.5 flex-1 min-h-0"
+        ref={(el) => setScrollContainerEl(el)}
+        onScroll={handleListScroll}
         onKeyDown={handleArrowNavigation}
       >
         <Show
@@ -580,12 +740,16 @@ export const WordbookView: Component<WordbookViewProps> = (props) => {
             <Show
               when={!loading()}
               fallback={
-                <div role="status" aria-live="polite" class="px-3 py-6 space-y-2.5">
-                  <div class="rc-pulse-label text-xs font-medium" style={{ color: "var(--text-muted)" }}>
-                    Loading saved words...
-                  </div>
-                  <div class="rc-skeleton-bar w-2/3" />
-                  <div class="rc-skeleton-bar rc-skeleton-delay-1 w-11/12" />
+                <div
+                  role="status"
+                  aria-live="polite"
+                  data-testid="wb-initial-skeleton"
+                  class="space-y-2 py-1"
+                >
+                  <span class="sr-only">Loading saved words...</span>
+                  <WordbookSkeletonCard index={0} />
+                  <WordbookSkeletonCard index={1} />
+                  <WordbookSkeletonCard index={2} />
                 </div>
               }
             >
@@ -654,11 +818,13 @@ export const WordbookView: Component<WordbookViewProps> = (props) => {
                               toggleRowSelection(row.entry.id);
                             }
                           }}
-                          class={
-                            selectMode()
-                              ? "rc-command-row wb-item-row !items-start !py-2.5 !px-3.5 group cursor-pointer"
-                              : "rc-command-row wb-item-row !items-start !py-2.5 !px-3.5 group"
-                          }
+                          class={[
+                            "rc-command-row wb-item-row !items-start !py-2.5 !px-3.5 group",
+                            selectMode() ? "cursor-pointer" : "",
+                            row.flatIndex >= 10 ? "wb-row-deferred" : "",
+                          ]
+                            .filter(Boolean)
+                            .join(" ")}
                         >
                           <Show when={selectMode()}>
                             <div class="pt-1 shrink-0">
@@ -793,6 +959,35 @@ export const WordbookView: Component<WordbookViewProps> = (props) => {
               </div>
             )}
           </For>
+
+          <Show when={loadingMore()}>
+            <div
+              role="status"
+              aria-live="polite"
+              data-testid="wb-infinite-skeleton"
+              class="space-y-2 pt-1.5"
+            >
+              <span class="sr-only">Loading more words...</span>
+              <WordbookSkeletonCard index={0} />
+              <WordbookSkeletonCard index={1} />
+            </div>
+          </Show>
+
+          <Show when={hasMore()}>
+            <div
+              ref={(el) => {
+                setSentinelEl(el);
+                onCleanup(() => {
+                  if (sentinelEl() === el) {
+                    setSentinelEl(undefined);
+                  }
+                });
+              }}
+              data-testid="wb-scroll-sentinel"
+              aria-hidden="true"
+              class="h-1 w-full shrink-0"
+            />
+          </Show>
         </Show>
       </ScrollMaskArea>
 

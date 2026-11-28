@@ -55,7 +55,7 @@ describe("TranslateView & StatusNoticeView", () => {
   });
 
   it("renders 100% English UI chrome, Raycast split layout, and zero Glossa title or Indonesian labels", () => {
-    const { container, getByText, getByPlaceholderText, getByTestId } = render(() => (
+    const { container, getByText, getByPlaceholderText, getByTestId, queryByTestId } = render(() => (
       <TranslateView savedWordCount={6} />
     ));
 
@@ -63,12 +63,22 @@ describe("TranslateView & StatusNoticeView", () => {
     expect(getByText("Tech-Safe")).toBeTruthy();
     expect(getByPlaceholderText("Select text anywhere or type here...")).toBeTruthy();
     expect(getByText("Type on the left to translate.")).toBeTruthy();
+    expect(getByText("Copy Translation")).toBeTruthy();
+    expect(getByText("Save")).toBeTruthy();
+
+    // Quick Actions starts collapsed by default (Compact Mode)
+    const compactBtn = getByTestId("compact-mode-btn");
+    expect(compactBtn.getAttribute("aria-pressed")).toBe("true");
+    expect(compactBtn.getAttribute("aria-label")).toBe("Show Quick Actions");
+    expect(queryByTestId("quick-actions-section")).toBeNull();
+
+    fireEvent.click(compactBtn);
+    expect(compactBtn.getAttribute("aria-pressed")).toBe("false");
+    expect(getByTestId("quick-actions-section")).toBeTruthy();
     expect(getByText("Quick Actions")).toBeTruthy();
     expect(getByText("Save to Wordbook")).toBeTruthy();
     expect(getByText("Open Wordbook")).toBeTruthy();
     expect(getByText("Swap Languages")).toBeTruthy();
-    expect(getByText("Copy Translation")).toBeTruthy();
-    expect(getByText("Save")).toBeTruthy();
 
     const fullText = container.textContent ?? "";
     expect(fullText).not.toContain("Glossa");
@@ -97,6 +107,8 @@ describe("TranslateView & StatusNoticeView", () => {
       expect(area.classList.contains("min-h-0")).toBe(true);
       expect(area.classList.contains("max-h-[196px]")).toBe(false);
     });
+    expect(scrollAreas[0]?.classList.contains("pr-6")).toBe(true);
+    expect(scrollAreas[1]?.classList.contains("pr-6")).toBe(true);
 
     const targetText = getByTestId("translate-target-text");
     expect(targetText.classList.contains("text-left")).toBe(true);
@@ -104,7 +116,7 @@ describe("TranslateView & StatusNoticeView", () => {
 
     expect(getByTestId("header-tech-safe-btn").classList.contains("hit-44")).toBe(true);
     expect(getByTestId("header-pin-btn").classList.contains("hit-44")).toBe(true);
-    expect(getByTestId("compact-mode-btn").classList.contains("hit-44")).toBe(true);
+    expect(compactBtn.classList.contains("hit-44")).toBe(true);
   });
 
   it("preserves DOM node identity on Tech-Safe switch and updates ARIA/data attributes smoothly", async () => {
@@ -454,7 +466,11 @@ describe("TranslateView & StatusNoticeView", () => {
     await flushMicrotasks();
     expect(copySpy).toHaveBeenCalledTimes(1);
 
-    // Compact Mode toggles Quick Actions visibility
+    // Compact Mode starts collapsed and toggles Quick Actions visibility
+    expect(compactBtn.getAttribute("aria-pressed")).toBe("true");
+    expect(queryByTestId("quick-actions-section")).toBeNull();
+    fireEvent.click(compactBtn);
+    expect(compactBtn.getAttribute("aria-pressed")).toBe("false");
     expect(getByTestId("quick-actions-section")).toBeTruthy();
     fireEvent.click(compactBtn);
     expect(compactBtn.getAttribute("aria-pressed")).toBe("true");
@@ -537,10 +553,12 @@ describe("TranslateView & StatusNoticeView", () => {
     const panes = grid?.querySelectorAll(".rc-pane-pad");
     expect(panes?.length).toBe(2);
     expect(panes?.[0]?.classList.contains("pr-7")).toBe(true);
+    expect(panes?.[0]?.classList.contains("relative")).toBe(true);
     expect(panes?.[0]?.classList.contains("min-w-0")).toBe(true);
     expect(panes?.[1]?.classList.contains("pl-7")).toBe(true);
     expect(panes?.[1]?.classList.contains("min-w-0")).toBe(true);
 
+    fireEvent.click(getByTestId("compact-mode-btn"));
     const quickActions = getByTestId("quick-actions-section");
     expect(quickActions.classList.contains("rc-quick-actions-wrap")).toBe(true);
     const subtitles = quickActions.querySelectorAll(".rc-row-subtitle");
@@ -607,9 +625,16 @@ describe("TranslateView & StatusNoticeView", () => {
       const { getByTestId, queryByTestId, unmount } = render(() => <TranslateView />);
 
       const compactBtn = getByTestId("compact-mode-btn");
+      expect(compactBtn.getAttribute("aria-pressed")).toBe("true");
+      expect(queryByTestId("quick-actions-section")).toBeNull();
+      expect(windowObserverCallback).toBeDefined();
+
+      // Expand Quick Actions first (compact = false).
+      fireEvent.click(compactBtn);
+      await flushMicrotasks();
+      expect(compactSpy).toHaveBeenCalledWith(false);
       expect(compactBtn.getAttribute("aria-pressed")).toBe("false");
       expect(getByTestId("quick-actions-section")).toBeTruthy();
-      expect(windowObserverCallback).toBeDefined();
 
       // Simulate native window resized shorter than 455px -> button reflects Show Quick Actions.
       windowObserverCallback?.(
@@ -672,5 +697,66 @@ describe("TranslateView & StatusNoticeView", () => {
         directionLocked: false,
       }),
     );
+  });
+
+  it("shows clear-source-btn only when non-empty, cancels in-flight translation, clears both panes and errors, and refocuses source-textarea", async () => {
+    const deferred = createDeferred<TranslateResponse>();
+    const translateSpy = vi
+      .spyOn(ipc, "translateText")
+      .mockReturnValueOnce(deferred.promise)
+      .mockRejectedValueOnce({ code: "NETWORK", message: "Offline failure" });
+    const cancelSpy = vi.spyOn(ipc, "cancelTranslation").mockResolvedValue();
+
+    const { getByTestId, queryByTestId } = render(() => <TranslateView />);
+    const textarea = getByTestId("source-textarea") as HTMLTextAreaElement;
+
+    // Hidden when empty
+    expect(queryByTestId("clear-source-btn")).toBeNull();
+
+    // Visible immediately on source input
+    fireEvent.input(textarea, { target: { value: "pending request text" } });
+    const clearBtn = getByTestId("clear-source-btn");
+    expect(clearBtn.getAttribute("aria-label")).toBe("Clear text");
+    expect(clearBtn.getAttribute("title")).toBe("Clear");
+    expect(clearBtn.classList.contains("hit-44")).toBe(true);
+
+    // Fire debounce so request 1 is in-flight
+    vi.advanceTimersByTime(300);
+    expect(translateSpy).toHaveBeenCalledTimes(1);
+    expect(getByTestId("translate-loading-shimmer")).toBeTruthy();
+
+    // Click Clear while in-flight -> cancels req 1, clears panes, refocuses textarea
+    fireEvent.click(clearBtn);
+    await flushMicrotasks();
+
+    expect(cancelSpy).toHaveBeenCalledWith(1);
+    expect(textarea.value).toBe("");
+    expect(document.activeElement).toBe(textarea);
+    expect(queryByTestId("clear-source-btn")).toBeNull();
+    expect(queryByTestId("translate-loading-shimmer")).toBeNull();
+    expect(getByTestId("translate-target-text").textContent).toBe(
+      "Type on the left to translate.",
+    );
+
+    // Late resolution of cancelled req 1 must be ignored
+    deferred.resolve({ reqId: 1, translatedText: "Late stale output" });
+    await flushMicrotasks();
+    expect(getByTestId("translate-target-text").textContent).toBe(
+      "Type on the left to translate.",
+    );
+
+    // Visible when errorMessage is present and clears error cleanly
+    fireEvent.input(textarea, { target: { value: "fail me" } });
+    vi.advanceTimersByTime(300);
+    await flushMicrotasks();
+    expect(getByTestId("translate-inline-error").textContent).toBe("Offline failure");
+    expect(getByTestId("clear-source-btn")).toBeTruthy();
+
+    fireEvent.click(getByTestId("clear-source-btn"));
+    await flushMicrotasks();
+    expect(queryByTestId("translate-inline-error")).toBeNull();
+    expect(queryByTestId("clear-source-btn")).toBeNull();
+    expect(textarea.value).toBe("");
+    expect(document.activeElement).toBe(textarea);
   });
 });

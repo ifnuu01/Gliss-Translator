@@ -50,6 +50,14 @@ describe("Glossa App E2E Integration", () => {
     expect(document.documentElement.getAttribute("data-theme")).toBe("dark");
     expect(screen.getByText("English to Indonesian")).toBeTruthy();
 
+    // Quick Actions starts collapsed by default; expand it via compact-mode-btn
+    const compactBtn = screen.getByTestId("compact-mode-btn");
+    expect(compactBtn.getAttribute("aria-pressed")).toBe("true");
+    expect(screen.queryByTestId("quick-actions-section")).toBeNull();
+    await fireEvent.click(compactBtn);
+    expect(compactBtn.getAttribute("aria-pressed")).toBe("false");
+    expect(screen.getByTestId("quick-actions-section")).toBeTruthy();
+
     // Open Wordbook from Translate quick actions
     const openWordbookBtn = screen.getByTestId("row-open-wordbook");
     await fireEvent.click(openWordbookBtn);
@@ -59,11 +67,13 @@ describe("Glossa App E2E Integration", () => {
       expect(screen.getByRole("heading", { name: "Wordbook" })).toBeTruthy();
     });
 
-    // Return from Wordbook via Escape
+    // Return from Wordbook via Escape and verify expanded Quick Actions persisted in App state
     await fireEvent.keyDown(window, { key: "Escape" });
     await waitFor(() => {
       expect(shell.getAttribute("data-active-view")).toBe("translate");
     });
+    expect(screen.getByTestId("compact-mode-btn").getAttribute("aria-pressed")).toBe("false");
+    expect(screen.getByTestId("quick-actions-section")).toBeTruthy();
 
     // Open Settings via BottomCapsuleBar settings trigger
     const settingsBtn = screen.getByTestId("bottom-settings-btn");

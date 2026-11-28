@@ -378,6 +378,8 @@ export interface TranslateViewProps {
   savedWordCount?: number;
   pinned?: boolean;
   onPinnedChange?: (next: boolean) => void;
+  compactMode?: boolean;
+  onCompactModeChange?: (next: boolean) => void;
   onOpenWordbook?: () => void;
   onOpenSettings?: () => void;
   onMinimizeToDock?: () => void;
@@ -395,10 +397,13 @@ export const TranslateView: Component<TranslateViewProps> = (props) => {
   const [techSafe, setTechSafe] = createSignal<boolean>(props.config?.techSafe ?? true);
   const [tone, setTone] = createSignal<ReplyTone>(props.config?.defaultTone ?? "casual");
   const [localPinned, setLocalPinned] = createSignal<boolean>(props.pinned ?? false);
-  const [compactMode, setCompactMode] = createSignal<boolean>(false);
+  const [localCompactMode, setLocalCompactMode] = createSignal<boolean>(
+    props.compactMode ?? true,
+  );
   const [isShortWindow, setIsShortWindow] = createSignal<boolean>(false);
 
   const isPinned = (): boolean => props.pinned ?? localPinned();
+  const isCompactMode = (): boolean => props.compactMode ?? localCompactMode();
 
   const handlePinnedChange = (next: boolean): void => {
     setLocalPinned(next);
@@ -553,6 +558,28 @@ export const TranslateView: Component<TranslateViewProps> = (props) => {
       });
     }
     announce("Translation cancelled");
+  };
+
+  const handleClearText = (): void => {
+    clearDebounce();
+    const pendingId = activeReqId();
+    currentReqId += 1;
+    setIsLoading(false);
+    setActiveReqId(null);
+    setSourceText("");
+    setTranslatedText("");
+    setLastPhonetic(undefined);
+    setLastPos(undefined);
+    setErrorMessage(null);
+    setDirectionLockedByUser(false);
+    if (pendingId !== null) {
+      void cancelTranslation(pendingId).catch((err: unknown) => {
+        console.warn("Cancel translation on clear returned an error:", err);
+      });
+    }
+    syncTextareaHeight();
+    textareaRef?.focus();
+    announce("Cleared");
   };
 
   const handleSourceInput = (nextValue: string): void => {
@@ -809,8 +836,9 @@ export const TranslateView: Component<TranslateViewProps> = (props) => {
   });
 
   const handleToggleCompactMode = (): void => {
-    const nextCompact = !(compactMode() || isShortWindow());
-    setCompactMode(nextCompact);
+    const nextCompact = !(isCompactMode() || isShortWindow());
+    setLocalCompactMode(nextCompact);
+    props.onCompactModeChange?.(nextCompact);
     if (!nextCompact) {
       setIsShortWindow(false);
     }
@@ -981,11 +1009,40 @@ export const TranslateView: Component<TranslateViewProps> = (props) => {
               </span>
             </button>
 
-            <div class="rc-pane-pad rc-pane-left px-5 pt-[18px] pb-[16px] pr-7 min-w-0 min-h-0 flex flex-col justify-between h-full overflow-hidden">
+            <div class="rc-pane-pad rc-pane-left px-5 pt-[18px] pb-[16px] pr-7 min-w-0 min-h-0 flex flex-col justify-between h-full overflow-hidden relative">
+              <Show when={sourceText().length > 0 || translatedText().length > 0 || errorMessage() !== null}>
+                <button
+                  type="button"
+                  data-testid="clear-source-btn"
+                  aria-label="Clear text"
+                  title="Clear"
+                  class="hit-44 hit-center absolute top-1.5 right-2.5 z-10"
+                  onClick={handleClearText}
+                >
+                  <span
+                    class="inline-flex items-center justify-center w-7 h-7 rounded-full transition-colors hover:bg-[var(--row-hover)]"
+                    style={{ color: "var(--text-muted)" }}
+                  >
+                    <svg
+                      aria-hidden="true"
+                      width="13"
+                      height="13"
+                      viewBox="0 0 16 16"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-width="1.6"
+                      stroke-linecap="round"
+                    >
+                      <path d="M4.5 4.5l7 7M11.5 4.5l-7 7" />
+                    </svg>
+                  </span>
+                </button>
+              </Show>
+
               <label for="glossa-source-input" class="sr-only">
                 Source text
               </label>
-              <ScrollMaskArea class="flex-1 min-h-0">
+              <ScrollMaskArea class="flex-1 min-h-0 pr-6">
                 <textarea
                   ref={(el) => {
                     textareaRef = el;
@@ -1031,7 +1088,7 @@ export const TranslateView: Component<TranslateViewProps> = (props) => {
                   onClick={handleSpeakTarget}
                 >
                   <span
-                    class="inline-flex items-center justify-center w-7 h-7 rounded-full"
+                    class="inline-flex items-center justify-center w-7 h-7 rounded-full transition-colors hover:bg-[var(--row-hover)]"
                     style={{ color: "var(--text-muted)" }}
                   >
                     <svg
@@ -1126,7 +1183,7 @@ export const TranslateView: Component<TranslateViewProps> = (props) => {
         </div>
       </div>
 
-      <Show when={!compactMode() && !isShortWindow()}>
+      <Show when={!isCompactMode() && !isShortWindow()}>
         <div data-testid="quick-actions-section" class="rc-quick-actions-wrap px-4 pb-3.5 shrink-0">
           <div class="px-2 pb-1.5 text-[11.5px] font-medium" style={{ color: "var(--text-muted)" }}>
             Quick Actions
@@ -1291,7 +1348,7 @@ export const TranslateView: Component<TranslateViewProps> = (props) => {
       </Show>
 
       <BottomCapsuleBar
-        compactMode={compactMode() || isShortWindow()}
+        compactMode={isCompactMode() || isShortWindow()}
         onToggleCompactMode={handleToggleCompactMode}
         onOpenSettings={props.onOpenSettings}
         onMinimizeToDock={props.onMinimizeToDock ? handleMinimizeToDock : undefined}

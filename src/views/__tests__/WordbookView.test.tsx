@@ -75,7 +75,7 @@ describe("WordbookView", () => {
     // Queried after 120ms debounce
     await vi.advanceTimersByTimeAsync(1);
     expect(querySpy).toHaveBeenCalledTimes(2);
-    expect(querySpy).toHaveBeenLastCalledWith("caveat", "all");
+    expect(querySpy).toHaveBeenLastCalledWith("caveat", "all", 25, 0);
 
     expect(screen.getByText("caveat")).toBeTruthy();
     expect(screen.queryByText("idempotent")).toBeNull();
@@ -93,7 +93,7 @@ describe("WordbookView", () => {
     fireEvent.click(todayRadio);
 
     await waitFor(() => {
-      expect(querySpy).toHaveBeenLastCalledWith("", "today");
+      expect(querySpy).toHaveBeenLastCalledWith("", "today", 25, 0);
       expect(screen.queryByText("concurrency")).toBeNull();
     });
 
@@ -336,6 +336,128 @@ describe("WordbookView", () => {
     expect(footerBack).toBeTruthy();
     fireEvent.click(footerBack as HTMLButtonElement);
     expect(onBack).toHaveBeenCalledTimes(2);
+  });
+
+  it("streams 60 words via 25-item infinite scroll with skeletons, zero pagination buttons, and below-fold wb-row-deferred", async () => {
+    for (let i = 1; i <= 54; i += 1) {
+      await ipc.saveWord(`infinite-word-${String(i).padStart(2, "0")}`, `meaning-${i}`);
+    }
+
+    const realQuery = ipc.queryWordbook;
+    let resolvePage1: ((val: Awaited<ReturnType<typeof realQuery>>) => void) | undefined;
+    let resolvePage2: ((val: Awaited<ReturnType<typeof realQuery>>) => void) | undefined;
+    const querySpy = vi
+      .spyOn(ipc, "queryWordbook")
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolvePage1 = resolve;
+          }),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolvePage2 = resolve;
+          }),
+      )
+      .mockImplementation((q, f, l, o) => realQuery(q, f, l, o));
+
+    const originalIo = globalThis.IntersectionObserver;
+    let ioCallback: IntersectionObserverCallback | undefined;
+    const observeSpy = vi.fn();
+    const disconnectSpy = vi.fn();
+
+    class MockIntersectionObserver {
+      constructor(cb: IntersectionObserverCallback) {
+        ioCallback = cb;
+      }
+      observe = observeSpy;
+      unobserve = vi.fn();
+      disconnect = disconnectSpy;
+      takeRecords = () => [];
+      root = null;
+      rootMargin = "";
+      thresholds = [0];
+    }
+
+    Object.defineProperty(globalThis, "IntersectionObserver", {
+      value: MockIntersectionObserver,
+      configurable: true,
+      writable: true,
+    });
+
+    try {
+      render(() => <WordbookView onBack={vi.fn()} />);
+
+      // Initial load renders 3-card skeleton while pending
+      expect(screen.getByTestId("wb-initial-skeleton")).toBeTruthy();
+
+      const page1Data = await realQuery("", "all", 25, 0);
+      resolvePage1?.(page1Data);
+
+      await waitFor(() => {
+        expect(screen.queryByTestId("wb-initial-skeleton")).toBeNull();
+        expect(document.querySelectorAll(".wb-item-row").length).toBe(25);
+      });
+
+      expect(screen.getByTestId("wb-count-badge").textContent).toBe("60");
+      expect(screen.getByTestId("wb-scroll-sentinel")).toBeTruthy();
+      expect(observeSpy).toHaveBeenCalled();
+      expect(screen.queryByRole("button", { name: /Load More|Next|Previous/i })).toBeNull();
+
+      // wb-row-deferred only applied strictly below initial fold (flatIndex >= 10)
+      const firstBatchRows = Array.from(document.querySelectorAll<HTMLDivElement>(".wb-item-row"));
+      expect(firstBatchRows[0]?.classList.contains("wb-row-deferred")).toBe(false);
+      expect(firstBatchRows[9]?.classList.contains("wb-row-deferred")).toBe(false);
+      expect(firstBatchRows[10]?.classList.contains("wb-row-deferred")).toBe(true);
+      expect(firstBatchRows[24]?.classList.contains("wb-row-deferred")).toBe(true);
+
+      // Trigger IntersectionObserver -> shows bottom infinite skeleton and fetches offset 25
+      ioCallback?.(
+        [{ isIntersecting: true } as IntersectionObserverEntry],
+        {} as IntersectionObserver,
+      );
+
+      await waitFor(() => {
+        expect(screen.getByTestId("wb-infinite-skeleton")).toBeTruthy();
+      });
+
+      const page2Data = await realQuery("", "all", 25, 25);
+      resolvePage2?.(page2Data);
+
+      await waitFor(() => {
+        expect(screen.queryByTestId("wb-infinite-skeleton")).toBeNull();
+        expect(document.querySelectorAll(".wb-item-row").length).toBe(50);
+      });
+
+      expect(querySpy).toHaveBeenNthCalledWith(1, "", "all", 25, 0);
+      expect(querySpy).toHaveBeenNthCalledWith(2, "", "all", 25, 25);
+
+      // Scroll near bottom triggers final page (offset 50 -> 10 items, total 60, sentinel removed)
+      const rowsContainer = document.getElementById("wb-rows-container") as HTMLDivElement;
+      Object.defineProperty(rowsContainer, "scrollHeight", { value: 2000, configurable: true });
+      Object.defineProperty(rowsContainer, "clientHeight", { value: 400, configurable: true });
+      Object.defineProperty(rowsContainer, "scrollTop", {
+        value: 1500,
+        writable: true,
+        configurable: true,
+      });
+
+      fireEvent.scroll(rowsContainer);
+
+      await waitFor(() => {
+        expect(document.querySelectorAll(".wb-item-row").length).toBe(60);
+        expect(screen.queryByTestId("wb-scroll-sentinel")).toBeNull();
+      });
+
+      expect(querySpy).toHaveBeenNthCalledWith(3, "", "all", 25, 50);
+    } finally {
+      Object.defineProperty(globalThis, "IntersectionObserver", {
+        value: originalIo,
+        configurable: true,
+        writable: true,
+      });
+    }
   });
 });
 
