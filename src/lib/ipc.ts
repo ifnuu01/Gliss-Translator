@@ -13,6 +13,8 @@ import {
 } from "./types";
 
 const MAX_WORDBOOK_TERM_CHARS = 240;
+const DEFAULT_WORDBOOK_PAGE_SIZE = 25;
+const MAX_WORDBOOK_PAGE_SIZE = 300;
 
 const VALID_ERROR_CODES: ReadonlySet<GlossaErrorCode> = new Set([
   "EMPTY_INPUT",
@@ -296,7 +298,12 @@ function mockSaveWord(
   return { ...created };
 }
 
-function mockQueryWordbook(query: string, filter: WordbookFilter): WordbookPayload {
+function mockQueryWordbook(
+  query: string,
+  filter: WordbookFilter,
+  limit = DEFAULT_WORDBOOK_PAGE_SIZE,
+  offset = 0,
+): WordbookPayload {
   const q = query.trim().toLowerCase();
   const groupRank: Record<WordEntry["group"], number> = {
     Today: 0,
@@ -304,7 +311,7 @@ function mockQueryWordbook(query: string, filter: WordbookFilter): WordbookPaylo
     Earlier: 2,
   };
 
-  const filtered = mockState.words
+  const allFiltered = mockState.words
     .filter((entry) => {
       if (filter === "today" && entry.group !== "Today") {
         return false;
@@ -316,13 +323,19 @@ function mockQueryWordbook(query: string, filter: WordbookFilter): WordbookPaylo
         entry.term.toLowerCase().includes(q) || entry.meaning.toLowerCase().includes(q)
       );
     })
-    .sort((a, b) => groupRank[a.group] - groupRank[b.group])
-    .slice(0, 300)
+    .sort((a, b) => groupRank[a.group] - groupRank[b.group]);
+
+  const clampedLimit = Math.max(1, Math.min(MAX_WORDBOOK_PAGE_SIZE, Math.floor(limit)));
+  const safeOffset = Math.max(0, Math.floor(offset));
+  const items = allFiltered
+    .slice(safeOffset, safeOffset + clampedLimit)
     .map((entry) => ({ ...entry }));
+  const totalCount = allFiltered.length;
 
   return {
-    items: filtered,
-    totalCount: mockState.words.length,
+    items,
+    totalCount,
+    hasMore: safeOffset + items.length < totalCount,
   };
 }
 
@@ -425,11 +438,13 @@ export async function saveWord(
 export async function queryWordbook(
   query: string,
   filter: WordbookFilter,
+  limit = DEFAULT_WORDBOOK_PAGE_SIZE,
+  offset = 0,
 ): Promise<WordbookPayload> {
   if (!isTauriRuntime()) {
-    return mockQueryWordbook(query, filter);
+    return mockQueryWordbook(query, filter, limit, offset);
   }
-  return runIpc<WordbookPayload>("query_wordbook", { query, filter });
+  return runIpc<WordbookPayload>("query_wordbook", { query, filter, limit, offset });
 }
 
 export async function deleteWord(id: number): Promise<void> {

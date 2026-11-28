@@ -581,18 +581,31 @@ summary:focus-visible,
     linear-gradient(black, black) no-clip subtract,
     linear-gradient(to bottom, black, transparent) 0 0 / 100% var(--fade-start) no-repeat no-clip,
     linear-gradient(to bottom, transparent, black) 0 100% / 100% var(--fade-end) no-repeat no-clip;
-  animation: rc-reveal-fade-start linear both, rc-hide-fade-end linear both;
-  animation-timeline: scroll(self block);
-  animation-range: 0 var(--fade-size), calc(100% - var(--fade-size)) 100%;
-  transition: --fade-start 0.2s, --fade-end 0.2s;
 }
 
-.rc-scroll-area.more-start {
-  --fade-start: var(--fade-size);
+@supports (animation-timeline: scroll()) {
+  .rc-scroll-area {
+    animation-name: rc-reveal-fade-start, rc-hide-fade-end;
+    animation-duration: auto, auto;
+    animation-timing-function: linear, linear;
+    animation-fill-mode: both, both;
+    animation-timeline: scroll(self block), scroll(self block);
+    animation-range: 0px var(--fade-size), calc(100% - var(--fade-size)) 100%;
+  }
 }
 
-.rc-scroll-area.more-end {
-  --fade-end: var(--fade-size);
+@supports not (animation-timeline: scroll()) {
+  .rc-scroll-area {
+    transition: --fade-start 0.2s, --fade-end 0.2s;
+  }
+
+  .rc-scroll-area.more-start {
+    --fade-start: var(--fade-size);
+  }
+
+  .rc-scroll-area.more-end {
+    --fade-end: var(--fade-size);
+  }
 }
 
 @keyframes rc-reveal-fade-start {
@@ -936,6 +949,26 @@ button:hover .rc-swap-btn {
   color: var(--text-primary);
 }
 
+@keyframes wbRowFadeIn {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 4px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+.wb-item-row {
+  animation: wbRowFadeIn 160ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.wb-row-deferred {
+  content-visibility: auto;
+  contain-intrinsic-size: auto none auto 72px;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .rc-window-stage,
   .rc-switch-track,
@@ -956,6 +989,7 @@ button:hover .rc-swap-btn {
   .rc-pill-btn,
   .rc-checkbox,
   .rc-checkbox::before,
+  .wb-item-row,
   .rc-anim {
     transition: none !important;
     animation: none !important;

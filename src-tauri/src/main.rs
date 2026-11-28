@@ -266,7 +266,7 @@ impl ShellRuntime {
             let popup_size = window
                 .outer_size()
                 .map(|sz| SizePx::new(sz.width as i32, sz.height as i32))
-                .unwrap_or(SizePx::new(680, 488));
+                .unwrap_or(SizePx::new(680, 340));
 
             if let Ok(metrics) = monitor_metrics_for_point(probe_point) {
                 let origin = compute_popup_anchor(PopupAnchorRequest {

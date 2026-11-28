@@ -11,6 +11,7 @@ use crate::ipc::{DateBucket, ErrorCode, GlossaError, WordEntry, WordbookFilter, 
 
 pub const WORDBOOK_FILE_NAME: &str = "wordbook.db";
 pub const MAX_TERM_CHARS: usize = 240;
+pub const DEFAULT_WORDBOOK_PAGE_SIZE: usize = 25;
 pub const WORDBOOK_QUERY_LIMIT: usize = 300;
 
 const SCHEMA_SQL: &str = r#"
@@ -317,9 +318,21 @@ impl WordbookDb {
         query: &str,
         filter: WordbookFilter,
     ) -> Result<WordbookPayload, GlossaError> {
+        self.query_wordbook_page(query, filter, WORDBOOK_QUERY_LIMIT, 0)
+    }
+
+    /// Queries a single page of saved words ordered newest-first with clamped `limit`
+    /// (`1..=WORDBOOK_QUERY_LIMIT`) and `offset` for infinite scroll.
+    pub fn query_wordbook_page(
+        &self,
+        query: &str,
+        filter: WordbookFilter,
+        limit: usize,
+        offset: usize,
+    ) -> Result<WordbookPayload, GlossaError> {
         let conn = self.lock_conn();
         let (today, yesterday, _) = query_local_clock(&conn)?;
-        Self::query_wordbook_on_conn(&conn, query, filter, &today, &yesterday)
+        Self::query_wordbook_on_conn(&conn, query, filter, &today, &yesterday, limit, offset)
     }
 
     fn query_wordbook_on_conn(
@@ -328,9 +341,12 @@ impl WordbookDb {
         filter: WordbookFilter,
         today: &str,
         yesterday: &str,
+        limit: usize,
+        offset: usize,
     ) -> Result<WordbookPayload, GlossaError> {
         let trimmed_query = query.trim();
-        let limit = WORDBOOK_QUERY_LIMIT as i64;
+        let clamped_limit = limit.clamp(1, WORDBOOK_QUERY_LIMIT) as i64;
+        let offset_i64 = i64::try_from(offset).unwrap_or(i64::MAX);
 
         let (total_count, items) = match (filter, trimmed_query.is_empty()) {
             (WordbookFilter::All, true) => {
@@ -343,12 +359,14 @@ impl WordbookDb {
                         SELECT id, term, phonetic, part_of_speech, meaning, saved_date
                         FROM saved_words
                         ORDER BY saved_at_epoch DESC, id DESC
-                        LIMIT ?1
+                        LIMIT ?1 OFFSET ?2
                         "#,
                     )
                     .map_err(db_error)?;
                 let rows = stmt
-                    .query_map(params![limit], |row| map_word_row(row, today, yesterday))
+                    .query_map(params![clamped_limit, offset_i64], |row| {
+                        map_word_row(row, today, yesterday)
+                    })
                     .map_err(db_error)?;
                 let items = collect_rows(rows)?;
                 (count, items)
@@ -368,12 +386,12 @@ impl WordbookDb {
                         FROM saved_words
                         WHERE saved_date = ?1
                         ORDER BY saved_at_epoch DESC, id DESC
-                        LIMIT ?2
+                        LIMIT ?2 OFFSET ?3
                         "#,
                     )
                     .map_err(db_error)?;
                 let rows = stmt
-                    .query_map(params![today, limit], |row| {
+                    .query_map(params![today, clamped_limit, offset_i64], |row| {
                         map_word_row(row, today, yesterday)
                     })
                     .map_err(db_error)?;
@@ -400,12 +418,12 @@ impl WordbookDb {
                         FROM saved_words
                         WHERE term_lower LIKE ?1 ESCAPE '\' OR LOWER(meaning) LIKE ?1 ESCAPE '\'
                         ORDER BY saved_at_epoch DESC, id DESC
-                        LIMIT ?2
+                        LIMIT ?2 OFFSET ?3
                         "#,
                     )
                     .map_err(db_error)?;
                 let rows = stmt
-                    .query_map(params![&pattern, limit], |row| {
+                    .query_map(params![&pattern, clamped_limit, offset_i64], |row| {
                         map_word_row(row, today, yesterday)
                     })
                     .map_err(db_error)?;
@@ -434,12 +452,12 @@ impl WordbookDb {
                         WHERE saved_date = ?1
                           AND (term_lower LIKE ?2 ESCAPE '\' OR LOWER(meaning) LIKE ?2 ESCAPE '\')
                         ORDER BY saved_at_epoch DESC, id DESC
-                        LIMIT ?3
+                        LIMIT ?3 OFFSET ?4
                         "#,
                     )
                     .map_err(db_error)?;
                 let rows = stmt
-                    .query_map(params![today, &pattern, limit], |row| {
+                    .query_map(params![today, &pattern, clamped_limit, offset_i64], |row| {
                         map_word_row(row, today, yesterday)
                     })
                     .map_err(db_error)?;
@@ -448,9 +466,13 @@ impl WordbookDb {
             }
         };
 
+        let total_count_u64 = u64::try_from(total_count).unwrap_or(0);
+        let has_more = (offset as u64).saturating_add(items.len() as u64) < total_count_u64;
+
         Ok(WordbookPayload {
             items,
-            total_count: u64::try_from(total_count).unwrap_or(0),
+            total_count: total_count_u64,
+            has_more,
         })
     }
 
@@ -779,10 +801,13 @@ mod tests {
             WordbookFilter::All,
             today,
             yesterday,
+            WORDBOOK_QUERY_LIMIT,
+            0,
         )
         .expect("query all");
 
         assert_eq!(all.total_count, 5);
+        assert!(!all.has_more);
         let summary: Vec<(&str, DateBucket, &str)> = all
             .items
             .iter()
@@ -805,9 +830,12 @@ mod tests {
             WordbookFilter::Today,
             today,
             yesterday,
+            WORDBOOK_QUERY_LIMIT,
+            0,
         )
         .expect("query today");
         assert_eq!(today_payload.total_count, 2);
+        assert!(!today_payload.has_more);
         let today_terms: Vec<&str> = today_payload
             .items
             .iter()
@@ -821,9 +849,12 @@ mod tests {
             WordbookFilter::Today,
             today,
             yesterday,
+            WORDBOOK_QUERY_LIMIT,
+            0,
         )
         .expect("query today filtered");
         assert_eq!(today_filtered.total_count, 1);
+        assert!(!today_filtered.has_more);
         assert_eq!(today_filtered.items[0].term, "delta");
     }
 
@@ -914,12 +945,109 @@ mod tests {
             WordbookFilter::All,
             today,
             yesterday,
+            WORDBOOK_QUERY_LIMIT,
+            0,
         )
         .expect("query");
         assert_eq!(payload.items.len(), WORDBOOK_QUERY_LIMIT);
         assert_eq!(payload.total_count, 305);
+        assert!(payload.has_more);
         assert_eq!(payload.items[0].term, "word-305");
         assert_eq!(payload.items[WORDBOOK_QUERY_LIMIT - 1].term, "word-006");
+    }
+
+    #[test]
+    fn query_wordbook_page_supports_offset_infinite_scroll_beyond_300_rows() {
+        let db = WordbookDb::open_in_memory().expect("open");
+        let today = "2026-11-27";
+        let yesterday = "2026-11-26";
+
+        for i in 1..=320 {
+            let term = format!("word-{i:03}");
+            let meaning = format!("meaning-{i:03}");
+            seed_entry(
+                &db,
+                SeedRow {
+                    term: &term,
+                    meaning: &meaning,
+                    phonetic: None,
+                    pos: None,
+                    saved_date: if i % 2 == 0 { today } else { yesterday },
+                    saved_at_epoch: 1_700_000_000 + i,
+                },
+                today,
+                yesterday,
+            );
+        }
+
+        {
+            let conn = db.lock_conn();
+            let mut collected_terms = Vec::new();
+            let mut offset = 0usize;
+
+            loop {
+                let page = WordbookDb::query_wordbook_on_conn(
+                    &conn,
+                    "",
+                    WordbookFilter::All,
+                    today,
+                    yesterday,
+                    DEFAULT_WORDBOOK_PAGE_SIZE,
+                    offset,
+                )
+                .expect("query page");
+
+                assert_eq!(page.total_count, 320);
+                if offset < 300 {
+                    assert_eq!(page.items.len(), DEFAULT_WORDBOOK_PAGE_SIZE);
+                    assert!(page.has_more);
+                } else {
+                    assert_eq!(offset, 300);
+                    assert_eq!(page.items.len(), 20);
+                    assert!(!page.has_more);
+                }
+
+                for item in page.items {
+                    collected_terms.push(item.term);
+                }
+                if !page.has_more {
+                    break;
+                }
+                offset += DEFAULT_WORDBOOK_PAGE_SIZE;
+            }
+
+            assert_eq!(collected_terms.len(), 320);
+            assert_eq!(collected_terms.first().map(String::as_str), Some("word-320"));
+            assert_eq!(collected_terms.get(300).map(String::as_str), Some("word-020"));
+            assert_eq!(collected_terms.last().map(String::as_str), Some("word-001"));
+
+            let past_end = WordbookDb::query_wordbook_on_conn(
+                &conn,
+                "",
+                WordbookFilter::All,
+                today,
+                yesterday,
+                DEFAULT_WORDBOOK_PAGE_SIZE,
+                325,
+            )
+            .expect("query past end");
+            assert!(past_end.items.is_empty());
+            assert_eq!(past_end.total_count, 320);
+            assert!(!past_end.has_more);
+        }
+
+        // Limit clamps safely to 1..=WORDBOOK_QUERY_LIMIT.
+        let min_clamped = db
+            .query_wordbook_page("", WordbookFilter::All, 0, 0)
+            .expect("min clamped");
+        assert_eq!(min_clamped.items.len(), 1);
+        assert!(min_clamped.has_more);
+
+        let max_clamped = db
+            .query_wordbook_page("", WordbookFilter::All, 999, 0)
+            .expect("max clamped");
+        assert_eq!(max_clamped.items.len(), WORDBOOK_QUERY_LIMIT);
+        assert!(max_clamped.has_more);
     }
 
     #[test]
