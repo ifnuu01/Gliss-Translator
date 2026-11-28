@@ -275,4 +275,68 @@ describe("Glossa App E2E Integration", () => {
     queuedFrames[0](16);
     expect(stage.getAttribute("data-stage")).toBe("open");
   });
+
+  it("re-pastes and translates identical highlighted text after Clear and keeps cleared state across view switches", async () => {
+    vi.spyOn(ipc, "isTauriRuntime").mockReturnValue(true);
+    vi.spyOn(ipc, "getConfig").mockResolvedValue(createDefaultConfig());
+    vi.spyOn(ipc, "queryWordbook").mockResolvedValue({ items: [], totalCount: 0 });
+    const translateSpy = vi.spyOn(ipc, "translateText").mockImplementation(async (req) => ({
+      reqId: req.reqId,
+      translatedText: `Translated: ${req.text}`,
+    }));
+
+    render(() => <App />);
+
+    await waitFor(() => {
+      expect(mockedTauriListeners.has("glossa://open-translate")).toBe(true);
+    });
+
+    const openTranslate = mockedTauriListeners.get("glossa://open-translate");
+    const sourceInput = screen.getByTestId("source-textarea") as HTMLTextAreaElement;
+
+    // 1. Emit glossa://open-translate with text X
+    openTranslate?.({ payload: { text: "Ensure every retry handler remains idempotent." } });
+    await waitFor(() => {
+      expect(sourceInput.value).toBe("Ensure every retry handler remains idempotent.");
+      expect(screen.getByTestId("translate-target-text").textContent).toBe(
+        "Translated: Ensure every retry handler remains idempotent.",
+      );
+    });
+    expect(translateSpy).toHaveBeenCalledTimes(1);
+
+    // 2. Click clear-source-btn
+    await fireEvent.click(screen.getByTestId("clear-source-btn"));
+    expect(sourceInput.value).toBe("");
+    expect(screen.getByTestId("translate-target-text").textContent).toBe(
+      "Type on the left to translate.",
+    );
+
+    // 3. Re-emit glossa://open-translate with identical text X -> must paste and translate again
+    openTranslate?.({ payload: { text: "Ensure every retry handler remains idempotent." } });
+    await waitFor(() => {
+      expect(sourceInput.value).toBe("Ensure every retry handler remains idempotent.");
+      expect(screen.getByTestId("translate-target-text").textContent).toBe(
+        "Translated: Ensure every retry handler remains idempotent.",
+      );
+    });
+    expect(translateSpy).toHaveBeenCalledTimes(2);
+
+    // 4. Clear again, switch to Wordbook and back -> source-textarea must stay empty
+    await fireEvent.click(screen.getByTestId("clear-source-btn"));
+    expect(sourceInput.value).toBe("");
+
+    await fireEvent.keyDown(window, { key: "w", altKey: true });
+    const shell = screen.getByTestId("glossa-app-shell");
+    await waitFor(() => {
+      expect(shell.getAttribute("data-active-view")).toBe("wordbook");
+    });
+
+    await fireEvent.keyDown(window, { key: "q", altKey: true });
+    await waitFor(() => {
+      expect(shell.getAttribute("data-active-view")).toBe("translate");
+    });
+    const returnedTextarea = screen.getByTestId("source-textarea") as HTMLTextAreaElement;
+    expect(returnedTextarea.value).toBe("");
+    expect(translateSpy).toHaveBeenCalledTimes(2);
+  });
 });

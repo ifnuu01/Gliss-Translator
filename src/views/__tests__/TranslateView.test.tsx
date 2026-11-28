@@ -749,7 +749,8 @@ describe("TranslateView & StatusNoticeView", () => {
     fireEvent.input(textarea, { target: { value: "fail me" } });
     vi.advanceTimersByTime(300);
     await flushMicrotasks();
-    expect(getByTestId("translate-inline-error").textContent).toBe("Offline failure");
+    expect(getByTestId("translate-inline-error").textContent).toContain("Offline failure");
+    expect(getByTestId("translate-retry-btn")).toBeTruthy();
     expect(getByTestId("clear-source-btn")).toBeTruthy();
 
     fireEvent.click(getByTestId("clear-source-btn"));
@@ -758,5 +759,37 @@ describe("TranslateView & StatusNoticeView", () => {
     expect(queryByTestId("clear-source-btn")).toBeNull();
     expect(textarea.value).toBe("");
     expect(document.activeElement).toBe(textarea);
+  });
+
+  it("renders translate-retry-btn inside translate-inline-error and retries translation on click", async () => {
+    const translateSpy = vi
+      .spyOn(ipc, "translateText")
+      .mockRejectedValueOnce({
+        code: "NETWORK",
+        message: "Google Translate request timed out after 8s.",
+      })
+      .mockResolvedValueOnce({
+        reqId: 2,
+        translatedText: "Berhasil dicoba ulang.",
+      });
+
+    const { getByTestId, queryByTestId } = render(() => (
+      <TranslateView initialText="Retry this translation" />
+    ));
+    await flushMicrotasks();
+
+    const inlineError = getByTestId("translate-inline-error");
+    expect(inlineError.textContent).toContain("Google Translate request timed out after 8s.");
+
+    const retryBtn = getByTestId("translate-retry-btn");
+    expect(retryBtn.classList.contains("rc-pill-btn")).toBe(true);
+    expect(retryBtn.textContent?.trim()).toBe("Retry");
+
+    fireEvent.click(retryBtn);
+    await flushMicrotasks();
+
+    expect(translateSpy).toHaveBeenCalledTimes(2);
+    expect(queryByTestId("translate-inline-error")).toBeNull();
+    expect(getByTestId("translate-target-text").textContent).toBe("Berhasil dicoba ulang.");
   });
 });

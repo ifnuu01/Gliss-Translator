@@ -385,14 +385,17 @@ impl ShellRuntime {
         open_empty_notice: bool,
     ) {
         self.show_explicit(trigger);
-        let _ = self.app.emit(
-            EVENT_OPEN_TRANSLATE,
-            OpenTranslatePayload {
-                text,
-                direction: None,
-                open_empty_notice,
-            },
-        );
+        let app = self.app.clone();
+        self.run_on_main_window(move |_window| {
+            let _ = app.emit(
+                EVENT_OPEN_TRANSLATE,
+                OpenTranslatePayload {
+                    text,
+                    direction: None,
+                    open_empty_notice,
+                },
+            );
+        });
     }
 
     fn open_wordbook_view(&self, trigger: AnchorTrigger) {
