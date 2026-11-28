@@ -17,4 +17,4 @@ Progres proyek lengkap dan pemetaan alur kerja berada di [tickets/MAIN_PROGRESS.
 | TICKET-11 | `End-User UX Auto-Detect Tone Wordbook & Capsule Polish` | `tickets/TKT-742-11-qa-polish-auto-detect-tone-wordbook-capsule/ticket.md` | Wave 7 | Done |
 | TICKET-12 | `Pin Topmost Z-Order Hide Icon & GTX Cache Fallback` | `tickets/TKT-742-12-pin-topmost-hide-icon-gtx-cache/ticket.md` | Wave 8 | Done |
 | TICKET-13 | `Hide Window Minimize Bar Icon` | `tickets/TKT-742-13-hide-window-minimize-bar-icon/ticket.md` | Wave 9 | Done |
-| TICKET-14 | `Scroll Fade Clear Compact Default & Wordbook Infinite Scroll` | `tickets/TKT-742-14-scroll-fade-clear-compact-infinite-wb/ticket.md` | Wave 10 | Todo |
+| TICKET-14 | `Scroll Fade Clear Compact Default & Wordbook Infinite Scroll` | `tickets/TKT-742-14-scroll-fade-clear-compact-infinite-wb/ticket.md` | Wave 10 | Done |

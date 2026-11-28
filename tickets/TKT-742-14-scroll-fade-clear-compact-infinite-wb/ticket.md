@@ -1,7 +1,7 @@
 ---
 id: TKT-742-14-scroll-fade-clear-compact-infinite-wb
 title: Fix Phantom Top Scroll Fade, Add Translate Clear Button, Default Quick Actions Collapsed & Wordbook Infinite Scroll
-status: TODO
+status: DONE
 priority: P0
 assignee: AI Worker (agy)
 created_at: 2026-11-28
@@ -24,7 +24,7 @@ tags: [bugfix, scroll-fade, clear-button, compact-mode, infinite-scroll, skeleto
   - `src/views/WordbookView.tsx`
   - Unit tests: `src/views/__tests__/TranslateView.test.tsx`, `src/views/__tests__/WordbookView.test.tsx`, `src/__tests__/App.integration.test.tsx`, `src/lib/__tests__/ipc.test.ts`
   - Deliverables: `tickets/TKT-742-14-scroll-fade-clear-compact-infinite-wb/penjelasan.md`, `REVIEW_TKT-742-14.md`
-* **Status**: Todo
+* **Status**: Done
 
 # TKT-742-14: Phantom Top Scroll Fade Fix, Translate Clear Button, Default Collapsed Quick Actions & Wordbook Infinite Scroll
 
@@ -41,11 +41,11 @@ tags: [bugfix, scroll-fade, clear-button, compact-mode, infinite-scroll, skeleto
    - Replace pagination/cap in `WordbookView.tsx` with automatic scroll-triggered infinite scroll (`IntersectionObserver` on `data-testid="wb-scroll-sentinel"` with `140px` rootMargin + `onScroll` bottom threshold + keyboard `ArrowDown` near end), smooth Raycast shimmer card skeletons (`wb-initial-skeleton`, `wb-infinite-skeleton`), row entrance animation (`prefers-reduced-motion` guarded), and `content-visibility: auto; contain-intrinsic-size: auto none auto 72px` (`wb-row-deferred`) applied strictly below the initial fold (`flatIndex >= 10`).
 
 ## 2. Acceptance Criteria
-- [ ] 1. `.rc-scroll-area` has `--fade-start: 0px` at `scrollTop === 0` and only fades top content after scrolling down (`scrollTop > 2`).
-- [ ] 2. `TranslateView` renders `clear-source-btn` cleanly when non-empty, cancels pending/in-flight translation, clears both panes and errors, and refocuses the textarea.
-- [ ] 3. Quick Actions starts hidden (`compactMode = true`, `aria-pressed="true"` on `compact-mode-btn`, initial window height `340`) on first open and expands cleanly when toggled, preserving state in `App.tsx`.
-- [ ] 4. Wordbook loads `25` items initially with card skeletons, automatically loads subsequent pages on scroll (`wb-scroll-sentinel` + `wb-infinite-skeleton`) beyond `300` entries with zero pagination/Load More buttons, and applies `wb-row-deferred` only to rows below the initial fold (`flatIndex >= 10`).
-- [ ] 5. All `npm run typecheck`, `npm run test`, `npm run build`, `cargo test`, and `cargo clippy -- -D warnings` gates pass cleanly.
+- [x] 1. `.rc-scroll-area` has `--fade-start: 0px` at `scrollTop === 0` and only fades top content after scrolling down (`scrollTop > 2`).
+- [x] 2. `TranslateView` renders `clear-source-btn` cleanly when non-empty, cancels pending/in-flight translation, clears both panes and errors, and refocuses the textarea.
+- [x] 3. Quick Actions starts hidden (`compactMode = true`, `aria-pressed="true"` on `compact-mode-btn`, initial window height `340`) on first open and expands cleanly when toggled, preserving state in `App.tsx`.
+- [x] 4. Wordbook loads `25` items initially with card skeletons, automatically loads subsequent pages on scroll (`wb-scroll-sentinel` + `wb-infinite-skeleton`) beyond `300` entries with zero pagination/Load More buttons, and applies `wb-row-deferred` only to rows below the initial fold (`flatIndex >= 10`).
+- [x] 5. All `npm run typecheck`, `npm run test`, `npm run build`, `cargo test`, and `cargo clippy -- -D warnings` gates pass cleanly.
 
 ## 3. Verification Commands
 ```powershell
