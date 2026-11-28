@@ -50,8 +50,8 @@ use crate::components::{
 use crate::icons::{tinted_svg, IconKind};
 use crate::theme::{
     capsule_bar_style, divider_style, error_card_style, footer_surface_style, ghost_button_style,
-    lang_pill_badge_style, pill_button_style, tech_safe_capsule_style, tooltip_style,
-    window_shell_style, RaycastPalette,
+    header_surface_style, lang_pill_badge_style, pill_button_style, tech_safe_capsule_style,
+    tooltip_style, window_shell_style, RaycastPalette,
 };
 use crate::tts;
 use crate::views::settings::{
@@ -1646,7 +1646,9 @@ impl GlossaNativeApp {
         let footer = self.view_footer(p);
 
         let mut shell_col = column![
-            header,
+            container(header)
+                .width(Length::Fill)
+                .style(header_surface_style(p)),
             Self::divider(p),
             container(body)
                 .width(Length::Fill)

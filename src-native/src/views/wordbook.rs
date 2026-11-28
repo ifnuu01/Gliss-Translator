@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use iced::alignment::{Horizontal, Vertical};
 use iced::widget::{
     button, checkbox, column, container, horizontal_space, mouse_area, row, scrollable, stack,
-    text, text_input, tooltip, vertical_space, Column, Row,
+    text, text_input, vertical_space, Column, Row,
 };
 use iced::{Element, Length, Padding};
 
@@ -19,7 +19,7 @@ use crate::theme::{
     danger_pill_button_style, divider_style, error_card_style, ghost_button_style,
     hidden_scrollable_style, lang_pill_badge_style, modal_card_style, modal_scrim_style,
     pane_icon_button_style, pill_button_style, skeleton_bar_style, split_pane_style,
-    tooltip_style, wordbook_row_container_style, RaycastPalette,
+    wordbook_row_container_style, RaycastPalette,
 };
 use crate::views::translate::{shimmer_alpha, OutputScrollMetrics};
 
@@ -514,56 +514,34 @@ fn wordbook_entry_row<'a>(
         );
     }
 
-    let pronounce_btn = tooltip(
-        button(
-            container(tinted_svg(IconKind::Speaker, 14.0, p.text_muted))
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .align_x(Horizontal::Center)
-                .align_y(Vertical::Center),
-        )
-        .width(28)
-        .height(28)
-        .padding(0)
-        .style(pane_icon_button_style(p))
-        .on_press(Message::WordbookSpeakTerm(entry.term.clone())),
-        container(
-            text(format!("Pronounce {}", entry.term))
-                .size(11.5)
-                .color(p.text_primary),
-        )
-        .padding([4, 9])
-        .style(tooltip_style(p)),
-        tooltip::Position::Left,
+    let pronounce_btn = button(
+        container(tinted_svg(IconKind::Speaker, 14.0, p.text_muted))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_x(Horizontal::Center)
+            .align_y(Vertical::Center),
     )
-    .gap(6);
+    .width(28)
+    .height(28)
+    .padding(0)
+    .style(pane_icon_button_style(p))
+    .on_press(Message::WordbookSpeakTerm(entry.term.clone()));
 
-    let trash_btn = tooltip(
-        button(
-            container(tinted_svg(IconKind::Trash, 13.5, p.text_muted))
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .align_x(Horizontal::Center)
-                .align_y(Vertical::Center),
-        )
-        .width(28)
-        .height(28)
-        .padding(0)
-        .style(pane_icon_button_style(p))
-        .on_press(Message::WordbookPromptSingleDelete {
-            id: entry.id,
-            term: entry.term.clone(),
-        }),
-        container(
-            text(format!("Delete {}", entry.term))
-                .size(11.5)
-                .color(p.text_primary),
-        )
-        .padding([4, 9])
-        .style(tooltip_style(p)),
-        tooltip::Position::Left,
+    let trash_btn = button(
+        container(tinted_svg(IconKind::Trash, 13.5, p.text_muted))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_x(Horizontal::Center)
+            .align_y(Vertical::Center),
     )
-    .gap(6);
+    .width(28)
+    .height(28)
+    .padding(0)
+    .style(pane_icon_button_style(p))
+    .on_press(Message::WordbookPromptSingleDelete {
+        id: entry.id,
+        term: entry.term.clone(),
+    });
 
     right_actions = right_actions.push(pronounce_btn).push(trash_btn);
 

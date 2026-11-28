@@ -1,6 +1,6 @@
 //! Resolution-independent monochrome vector icons for `glossa-native`.
 //!
-//! Rasterizes all 18 vector icons at `64x64` (`4x` supersampled RGBA with `4x4` subpixel AA)
+//! Rasterizes all 18 vector icons at `32x32` (`4x4` subpixel AA)
 //! and caches them per `(IconKind, rgba32)` into `iced::widget::image::Handle`.
 //! Unlike `iced::widget::svg` and `iced::widget::canvas` in `iced_tiny_skia 0.13`,
 //! `Image::Raster` scales and translates cleanly by `scale_factor` at `144 DPI` (`150%`)
@@ -13,7 +13,7 @@ use std::sync::{OnceLock, PoisonError, RwLock};
 use iced::widget::image;
 use iced::{Color, Element};
 
-const RASTER_PX: u32 = 64;
+const RASTER_PX: u32 = 32;
 const SUBPIXELS: usize = 4;
 
 #[allow(dead_code)]
