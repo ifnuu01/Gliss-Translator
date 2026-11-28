@@ -1,7 +1,7 @@
 ---
 id: TKT-742-16-native-core-iced-shell-win32
 title: Extract Shared glossa-core & Build Standalone Native Iced Shell + Win32 Bridge
-status: IN PROGRESS
+status: DONE
 priority: P0
 assignee: AI Worker (agy)
 created_at: 2026-11-28
