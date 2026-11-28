@@ -22,4 +22,4 @@ Progres proyek lengkap dan pemetaan alur kerja berada di [tickets/MAIN_PROGRESS.
 | TICKET-16 | `Shared glossa-core & Standalone Native Iced Shell + Win32 Bridge` | `tickets/TKT-742-16-native-core-iced-shell-win32/ticket.md` | Wave 12 | Done |
 | TICKET-17 | `Native TranslateView & StatusNoticeView` | `tickets/TKT-742-17-native-translate-and-status-views/ticket.md` | Wave 13 | Done |
 | TICKET-18 | `Native WordbookView, SettingsView, Release Build & QA` | `tickets/TKT-742-18-native-wordbook-settings-release-qa/ticket.md` | Wave 14 | Done |
-| TICKET-19 | `Fix Native HiDPI Canvas Icons, Opaque Shell & Visual QA` | `tickets/TKT-742-19-native-ui-hidpi-canvas-icons-opaque-shell-qa/ticket.md` | Wave 15 | In Progress |
+| TICKET-19 | `Fix Native HiDPI Canvas Icons, Opaque Shell & Visual QA` | `tickets/TKT-742-19-native-ui-hidpi-canvas-icons-opaque-shell-qa/ticket.md` | Wave 15 | Done |

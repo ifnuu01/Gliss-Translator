@@ -1,7 +1,7 @@
 ---
 id: TKT-742-19-native-ui-hidpi-canvas-icons-opaque-shell-qa
 title: Fix Native HiDPI Double-Scaled SVG Icons, Dirty-Rect Alpha Dimming, Glyphs, Interaction Bugs & Full Visual QA
-status: IN PROGRESS
+status: DONE
 priority: P0
 assignee: AI Worker (agy)
 created_at: 2026-11-28
