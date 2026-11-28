@@ -19,3 +19,6 @@ Progres proyek lengkap dan pemetaan alur kerja berada di [tickets/MAIN_PROGRESS.
 | TICKET-13 | `Hide Window Minimize Bar Icon` | `tickets/TKT-742-13-hide-window-minimize-bar-icon/ticket.md` | Wave 9 | Done |
 | TICKET-14 | `Scroll Fade Clear Compact Default & Wordbook Infinite Scroll` | `tickets/TKT-742-14-scroll-fade-clear-compact-infinite-wb/ticket.md` | Wave 10 | Done |
 | TICKET-15 | `Re-Select Paste, GTX Timeout Resilience & Selection Capsule` | `tickets/TKT-742-15-reselect-paste-gtx-resilience/ticket.md` | Wave 11 | Done |
+| TICKET-16 | `Shared glossa-core & Standalone Native Iced Shell + Win32 Bridge` | `tickets/TKT-742-16-native-core-iced-shell-win32/ticket.md` | Wave 12 | In Progress |
+| TICKET-17 | `Native TranslateView & StatusNoticeView` | `tickets/TKT-742-17-native-translate-and-status-views/ticket.md` | Wave 13 | Todo |
+| TICKET-18 | `Native WordbookView, SettingsView, Release Build & QA` | `tickets/TKT-742-18-native-wordbook-settings-release-qa/ticket.md` | Wave 14 | Todo |
