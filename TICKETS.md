@@ -24,3 +24,4 @@ Progres proyek lengkap dan pemetaan alur kerja berada di [tickets/MAIN_PROGRESS.
 | TICKET-18 | `Native WordbookView, SettingsView, Release Build & QA` | `tickets/TKT-742-18-native-wordbook-settings-release-qa/ticket.md` | Wave 14 | Done |
 | TICKET-19 | `Fix Native HiDPI Canvas Icons, Opaque Shell & Visual QA` | `tickets/TKT-742-19-native-ui-hidpi-canvas-icons-opaque-shell-qa/ticket.md` | Wave 15 | Done |
 | TICKET-20 | `Native Opt-Level 3 tiny-skia, VSync Animations & Smooth Scroll` | `tickets/TKT-742-20-native-gpu-wgpu-vsync-smooth-scroll/ticket.md` | Wave 16 | Done |
+| TICKET-21 | `Open-Source README, MIT License & Sokudo-Inspired Landing Page` | `tickets/TKT-742-21-readme-and-sokudo-landing-page/ticket.md` | Wave 17 | Done |
