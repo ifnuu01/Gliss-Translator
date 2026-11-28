@@ -1224,13 +1224,22 @@ checksum = "e4eba85ea1d0a966a983acd07deee566e67395d2d96b6fb39e62b5a833f1eb0b"
 name = "glossa"
 version = "0.1.0"
 dependencies = [
+ "glossa-core",
+ "serde",
+ "tauri",
+ "tauri-build",
+ "tokio",
+ "windows 0.58.0",
+]
+
+[[package]]
+name = "glossa-core"
+version = "0.1.0"
+dependencies = [
  "reqwest 0.12.28",
  "rusqlite",
  "serde",
  "serde_json",
- "tauri",
- "tauri-build",
- "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "tokio-util",

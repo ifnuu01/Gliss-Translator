@@ -1,0 +1,446 @@
+//! Raycast Monochrome Smoked Glass (Dark) & Daylight Glass (Light) design tokens and widget styles.
+
+use std::f32::consts::PI;
+
+use iced::gradient::Linear;
+use iced::widget::{button, container, scrollable, text_editor, text_input};
+use iced::{Background, Border, Color, Gradient, Radians, Shadow, Theme, Vector};
+
+use glossa_core::config::ThemeMode;
+
+/// Constructs an opaque `iced::Color` from 8-bit RGB channels.
+pub const fn rgb8(r: u8, g: u8, b: u8) -> Color {
+    Color::from_rgb(r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0)
+}
+
+/// Constructs a translucent `iced::Color` from 8-bit RGB channels and alpha `[0.0..=1.0]`.
+pub const fn rgba8(r: u8, g: u8, b: u8, a: f32) -> Color {
+    Color::from_rgba(r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0, a)
+}
+
+/// Complete monochrome token palette mirroring `src/styles/app.css`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RaycastPalette {
+    pub mode: ThemeMode,
+    pub win_bg_top: Color,
+    pub win_bg_mid: Color,
+    pub win_bg_bottom: Color,
+    pub win_border: Color,
+    pub pane_bg: Color,
+    pub pane_border: Color,
+    pub divider: Color,
+    pub arrow_disc: Color,
+    pub lang_pill_bg: Color,
+    pub lang_pill_text: Color,
+    pub text_primary: Color,
+    pub text_source: Color,
+    pub text_muted: Color,
+    pub row_hover: Color,
+    pub row_active: Color,
+    pub capsule_bg: Color,
+    pub interactive_rim: Color,
+    pub keycap_bg: Color,
+    pub error_bg: Color,
+    pub error_border: Color,
+    pub error_text: Color,
+    pub focus_rim: Color,
+}
+
+pub const DARK_PALETTE: RaycastPalette = RaycastPalette {
+    mode: ThemeMode::Dark,
+    win_bg_top: rgba8(0x25, 0x25, 0x25, 0.98),
+    win_bg_mid: rgba8(0x19, 0x19, 0x19, 0.98),
+    win_bg_bottom: rgba8(0x14, 0x14, 0x14, 0.99),
+    win_border: rgba8(0xFF, 0xFF, 0xFF, 0.15),
+    pane_bg: rgba8(0xFF, 0xFF, 0xFF, 0.04),
+    pane_border: rgba8(0xFF, 0xFF, 0xFF, 0.08),
+    divider: rgba8(0xFF, 0xFF, 0xFF, 0.07),
+    arrow_disc: rgb8(0x25, 0x25, 0x25),
+    lang_pill_bg: rgb8(0x3B, 0x3B, 0x3B),
+    lang_pill_text: rgb8(0xE5, 0xE5, 0xE5),
+    text_primary: rgb8(0xF5, 0xF5, 0xF5),
+    text_source: rgb8(0xDC, 0xDC, 0xDC),
+    text_muted: rgb8(0x9E, 0x9E, 0x9E),
+    row_hover: rgba8(0xFF, 0xFF, 0xFF, 0.06),
+    row_active: rgba8(0xFF, 0xFF, 0xFF, 0.09),
+    capsule_bg: rgba8(0xFF, 0xFF, 0xFF, 0.03),
+    interactive_rim: rgb8(0x66, 0x66, 0x66),
+    keycap_bg: rgba8(0xFF, 0xFF, 0xFF, 0.06),
+    error_bg: rgb8(0x29, 0x16, 0x16),
+    error_border: rgb8(0xF8, 0x71, 0x71),
+    error_text: rgb8(0xFC, 0xA5, 0xA5),
+    focus_rim: rgba8(0xFF, 0xFF, 0xFF, 0.42),
+};
+
+pub const LIGHT_PALETTE: RaycastPalette = RaycastPalette {
+    mode: ThemeMode::Light,
+    win_bg_top: rgba8(0xFF, 0xFF, 0xFF, 0.98),
+    win_bg_mid: rgba8(0xFA, 0xFA, 0xFB, 0.98),
+    win_bg_bottom: rgba8(0xF5, 0xF5, 0xF7, 0.99),
+    win_border: rgba8(0x00, 0x00, 0x00, 0.12),
+    pane_bg: rgb8(0xFF, 0xFF, 0xFF),
+    pane_border: rgba8(0x00, 0x00, 0x00, 0.08),
+    divider: rgba8(0x00, 0x00, 0x00, 0.08),
+    arrow_disc: rgb8(0xFF, 0xFF, 0xFF),
+    lang_pill_bg: rgb8(0xEA, 0xEA, 0xEA),
+    lang_pill_text: rgb8(0x26, 0x26, 0x26),
+    text_primary: rgb8(0x17, 0x17, 0x17),
+    text_source: rgb8(0x2E, 0x2E, 0x2E),
+    text_muted: rgb8(0x59, 0x59, 0x59),
+    row_hover: rgba8(0x00, 0x00, 0x00, 0.045),
+    row_active: rgba8(0x00, 0x00, 0x00, 0.075),
+    capsule_bg: rgba8(0xFF, 0xFF, 0xFF, 0.85),
+    interactive_rim: rgb8(0x76, 0x76, 0x76),
+    keycap_bg: rgb8(0xEF, 0xEF, 0xEF),
+    error_bg: rgb8(0xFE, 0xF2, 0xF2),
+    error_border: rgb8(0xDC, 0x26, 0x26),
+    error_text: rgb8(0x99, 0x1B, 0x1B),
+    focus_rim: rgba8(0x00, 0x00, 0x00, 0.42),
+};
+
+pub const fn palette_for(mode: ThemeMode) -> RaycastPalette {
+    match mode {
+        ThemeMode::Dark => DARK_PALETTE,
+        ThemeMode::Light => LIGHT_PALETTE,
+    }
+}
+
+pub fn window_shell_style(p: RaycastPalette) -> impl Fn(&Theme) -> container::Style {
+    move |_theme| container::Style {
+        text_color: Some(p.text_primary),
+        background: Some(Background::Gradient(Gradient::Linear(
+            Linear::new(Radians(PI))
+                .add_stop(0.0, p.win_bg_top)
+                .add_stop(0.52, p.win_bg_mid)
+                .add_stop(1.0, p.win_bg_bottom),
+        ))),
+        border: Border {
+            color: p.win_border,
+            width: 1.0,
+            radius: 16.0.into(),
+        },
+        shadow: Shadow {
+            color: Color::from_rgba(0.0, 0.0, 0.0, 0.25),
+            offset: Vector::new(0.0, 4.0),
+            blur_radius: 12.0,
+        },
+    }
+}
+
+pub fn split_pane_style(p: RaycastPalette) -> impl Fn(&Theme) -> container::Style {
+    move |_theme| container::Style {
+        text_color: Some(p.text_primary),
+        background: Some(Background::Color(p.pane_bg)),
+        border: Border {
+            color: p.pane_border,
+            width: 1.0,
+            radius: 14.0.into(),
+        },
+        shadow: Shadow::default(),
+    }
+}
+
+pub fn divider_style(p: RaycastPalette) -> impl Fn(&Theme) -> container::Style {
+    move |_theme| container::Style {
+        background: Some(Background::Color(p.divider)),
+        ..container::Style::default()
+    }
+}
+
+pub fn capsule_bar_style(p: RaycastPalette) -> impl Fn(&Theme) -> container::Style {
+    move |_theme| container::Style {
+        text_color: Some(p.text_primary),
+        background: Some(Background::Color(p.capsule_bg)),
+        border: Border {
+            color: p.interactive_rim,
+            width: 1.0,
+            radius: 999.0.into(),
+        },
+        shadow: Shadow::default(),
+    }
+}
+
+pub fn keycap_style(p: RaycastPalette) -> impl Fn(&Theme) -> container::Style {
+    move |_theme| container::Style {
+        text_color: Some(p.text_muted),
+        background: Some(Background::Color(p.keycap_bg)),
+        border: Border {
+            color: p.divider,
+            width: 1.0,
+            radius: 5.0.into(),
+        },
+        shadow: Shadow::default(),
+    }
+}
+
+pub fn card_style(p: RaycastPalette) -> impl Fn(&Theme) -> container::Style {
+    move |_theme| container::Style {
+        text_color: Some(p.text_primary),
+        background: Some(Background::Color(p.capsule_bg)),
+        border: Border {
+            color: p.pane_border,
+            width: 1.0,
+            radius: 10.0.into(),
+        },
+        shadow: Shadow::default(),
+    }
+}
+
+pub fn error_card_style(p: RaycastPalette) -> impl Fn(&Theme) -> container::Style {
+    move |_theme| container::Style {
+        text_color: Some(p.error_text),
+        background: Some(Background::Color(p.error_bg)),
+        border: Border {
+            color: p.error_border,
+            width: 1.0,
+            radius: 12.0.into(),
+        },
+        shadow: Shadow::default(),
+    }
+}
+
+pub fn pill_button_style(
+    p: RaycastPalette,
+    active: bool,
+) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_theme, status| {
+        let base_bg = if active {
+            p.lang_pill_bg
+        } else {
+            p.capsule_bg
+        };
+        let bg = match status {
+            button::Status::Hovered | button::Status::Pressed => p.row_active,
+            _ => base_bg,
+        };
+        button::Style {
+            background: Some(Background::Color(bg)),
+            text_color: if active {
+                p.text_primary
+            } else {
+                p.text_muted
+            },
+            border: Border {
+                color: if active { p.focus_rim } else { p.interactive_rim },
+                width: 1.0,
+                radius: 999.0.into(),
+            },
+            shadow: Shadow::default(),
+        }
+    }
+}
+
+pub fn lang_pill_button_style(p: RaycastPalette) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_theme, status| {
+        let bg = match status {
+            button::Status::Hovered | button::Status::Pressed => p.row_active,
+            _ => p.lang_pill_bg,
+        };
+        button::Style {
+            background: Some(Background::Color(bg)),
+            text_color: p.lang_pill_text,
+            border: Border {
+                color: p.pane_border,
+                width: 1.0,
+                radius: 999.0.into(),
+            },
+            shadow: Shadow::default(),
+        }
+    }
+}
+
+pub fn circle_icon_button_style(
+    p: RaycastPalette,
+    active: bool,
+) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_theme, status| {
+        let bg = match status {
+            button::Status::Hovered | button::Status::Pressed => p.row_active,
+            _ if active => p.lang_pill_bg,
+            _ => p.capsule_bg,
+        };
+        button::Style {
+            background: Some(Background::Color(bg)),
+            text_color: if active { p.text_primary } else { p.text_muted },
+            border: Border {
+                color: p.interactive_rim,
+                width: 1.0,
+                radius: 999.0.into(),
+            },
+            shadow: Shadow::default(),
+        }
+    }
+}
+
+pub fn ghost_button_style(p: RaycastPalette) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_theme, status| {
+        let bg = match status {
+            button::Status::Hovered | button::Status::Pressed => Some(Background::Color(p.row_hover)),
+            _ => None,
+        };
+        button::Style {
+            background: bg,
+            text_color: p.text_primary,
+            border: Border {
+                color: Color::TRANSPARENT,
+                width: 0.0,
+                radius: 8.0.into(),
+            },
+            shadow: Shadow::default(),
+        }
+    }
+}
+
+pub fn command_row_button_style(
+    p: RaycastPalette,
+    selected: bool,
+) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_theme, status| {
+        let bg = match status {
+            button::Status::Hovered | button::Status::Pressed => Some(Background::Color(p.row_hover)),
+            _ if selected => Some(Background::Color(p.row_hover)),
+            _ => None,
+        };
+        button::Style {
+            background: bg,
+            text_color: p.text_primary,
+            border: Border {
+                color: Color::TRANSPARENT,
+                width: 0.0,
+                radius: 9.0.into(),
+            },
+            shadow: Shadow::default(),
+        }
+    }
+}
+
+pub fn editor_style(p: RaycastPalette) -> impl Fn(&Theme, text_editor::Status) -> text_editor::Style {
+    move |_theme, _status| text_editor::Style {
+        background: Background::Color(Color::TRANSPARENT),
+        border: Border {
+            color: Color::TRANSPARENT,
+            width: 0.0,
+            radius: 0.0.into(),
+        },
+        icon: p.text_muted,
+        placeholder: p.text_muted,
+        value: p.text_source,
+        selection: p.row_active,
+    }
+}
+
+pub fn input_style(p: RaycastPalette) -> impl Fn(&Theme, text_input::Status) -> text_input::Style {
+    move |_theme, status| text_input::Style {
+        background: Background::Color(p.capsule_bg),
+        border: Border {
+            color: match status {
+                text_input::Status::Focused => p.focus_rim,
+                _ => p.pane_border,
+            },
+            width: 1.0,
+            radius: 8.0.into(),
+        },
+        icon: p.text_muted,
+        placeholder: p.text_muted,
+        value: p.text_primary,
+        selection: p.row_active,
+    }
+}
+
+pub fn scrollable_style(p: RaycastPalette) -> impl Fn(&Theme, scrollable::Status) -> scrollable::Style {
+    move |_theme, _status| {
+        let rail = scrollable::Rail {
+            background: None,
+            border: Border::default(),
+            scroller: scrollable::Scroller {
+                color: p.divider,
+                border: Border {
+                    color: Color::TRANSPARENT,
+                    width: 0.0,
+                    radius: 4.0.into(),
+                },
+            },
+        };
+        scrollable::Style {
+            container: container::Style::default(),
+            vertical_rail: rail,
+            horizontal_rail: rail,
+            gap: None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn is_neutral(c: Color) -> bool {
+        (c.r - c.g).abs() < 1e-6 && (c.g - c.b).abs() < 1e-6
+    }
+
+    fn channel_lum(c: f32) -> f32 {
+        if c <= 0.03928 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    }
+
+    fn relative_luminance(c: Color) -> f32 {
+        0.2126 * channel_lum(c.r) + 0.7152 * channel_lum(c.g) + 0.0722 * channel_lum(c.b)
+    }
+
+    fn contrast_ratio(a: Color, b: Color) -> f32 {
+        let l1 = relative_luminance(a);
+        let l2 = relative_luminance(b);
+        let (hi, lo) = if l1 >= l2 { (l1, l2) } else { (l2, l1) };
+        (hi + 0.05) / (lo + 0.05)
+    }
+
+    #[test]
+    fn dark_monochrome_tokens_maintain_pure_neutral_rgb_equality() {
+        let neutral_colors = [
+            DARK_PALETTE.win_bg_top,
+            DARK_PALETTE.win_bg_mid,
+            DARK_PALETTE.win_bg_bottom,
+            DARK_PALETTE.win_border,
+            DARK_PALETTE.pane_bg,
+            DARK_PALETTE.pane_border,
+            DARK_PALETTE.divider,
+            DARK_PALETTE.arrow_disc,
+            DARK_PALETTE.lang_pill_bg,
+            DARK_PALETTE.lang_pill_text,
+            DARK_PALETTE.text_primary,
+            DARK_PALETTE.text_source,
+            DARK_PALETTE.text_muted,
+            DARK_PALETTE.row_hover,
+            DARK_PALETTE.row_active,
+            DARK_PALETTE.capsule_bg,
+            DARK_PALETTE.interactive_rim,
+            DARK_PALETTE.keycap_bg,
+            DARK_PALETTE.focus_rim,
+        ];
+        for color in neutral_colors {
+            assert!(is_neutral(color), "Non-neutral color found: {color:?}");
+        }
+    }
+
+    #[test]
+    fn dark_and_light_text_tokens_satisfy_wcag_aa_contrast() {
+        assert!(contrast_ratio(DARK_PALETTE.text_primary, DARK_PALETTE.win_bg_mid) >= 4.5);
+        assert!(contrast_ratio(DARK_PALETTE.text_source, DARK_PALETTE.win_bg_mid) >= 4.5);
+        assert!(contrast_ratio(DARK_PALETTE.text_muted, DARK_PALETTE.win_bg_mid) >= 4.5);
+        assert!(contrast_ratio(DARK_PALETTE.lang_pill_text, DARK_PALETTE.lang_pill_bg) >= 4.5);
+
+        assert!(contrast_ratio(LIGHT_PALETTE.text_primary, LIGHT_PALETTE.win_bg_mid) >= 4.5);
+        assert!(contrast_ratio(LIGHT_PALETTE.text_source, LIGHT_PALETTE.win_bg_mid) >= 4.5);
+        assert!(contrast_ratio(LIGHT_PALETTE.text_muted, LIGHT_PALETTE.win_bg_mid) >= 4.5);
+        assert!(contrast_ratio(LIGHT_PALETTE.lang_pill_text, LIGHT_PALETTE.lang_pill_bg) >= 4.5);
+    }
+
+    #[test]
+    fn palette_selector_returns_matching_theme_mode() {
+        assert_eq!(palette_for(ThemeMode::Dark).mode, ThemeMode::Dark);
+        assert_eq!(palette_for(ThemeMode::Light).mode, ThemeMode::Light);
+    }
+}
