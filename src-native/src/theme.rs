@@ -3,7 +3,8 @@
 use std::f32::consts::PI;
 
 use iced::gradient::Linear;
-use iced::widget::{button, container, scrollable, text_editor, text_input};
+use iced::overlay::menu;
+use iced::widget::{button, checkbox, container, pick_list, scrollable, text_editor, text_input};
 use iced::{Background, Border, Color, Gradient, Radians, Shadow, Theme, Vector};
 
 use glossa_core::config::ThemeMode;
@@ -632,26 +633,185 @@ pub fn input_style(p: RaycastPalette) -> impl Fn(&Theme, text_input::Status) -> 
     }
 }
 
-pub fn scrollable_style(p: RaycastPalette) -> impl Fn(&Theme, scrollable::Status) -> scrollable::Style {
-    move |_theme, _status| {
-        let rail = scrollable::Rail {
-            background: None,
-            border: Border::default(),
-            scroller: scrollable::Scroller {
-                color: p.divider,
-                border: Border {
-                    color: Color::TRANSPARENT,
-                    width: 0.0,
-                    radius: 4.0.into(),
-                },
-            },
+pub fn borderless_input_style(p: RaycastPalette) -> impl Fn(&Theme, text_input::Status) -> text_input::Style {
+    move |_theme, _status| text_input::Style {
+        background: Background::Color(Color::TRANSPARENT),
+        border: Border {
+            color: Color::TRANSPARENT,
+            width: 0.0,
+            radius: 0.0.into(),
+        },
+        icon: p.text_muted,
+        placeholder: p.text_muted,
+        value: p.text_primary,
+        selection: p.row_active,
+    }
+}
+
+pub fn pick_list_style(p: RaycastPalette) -> impl Fn(&Theme, pick_list::Status) -> pick_list::Style {
+    move |_theme, status| {
+        let bg = match status {
+            pick_list::Status::Hovered | pick_list::Status::Opened => p.row_active,
+            pick_list::Status::Active => p.lang_pill_bg,
         };
-        scrollable::Style {
-            container: container::Style::default(),
-            vertical_rail: rail,
-            horizontal_rail: rail,
-            gap: None,
+        let border_color = match status {
+            pick_list::Status::Opened => p.focus_rim,
+            _ => p.interactive_rim,
+        };
+        pick_list::Style {
+            text_color: p.text_primary,
+            placeholder_color: p.text_muted,
+            handle_color: p.text_muted,
+            background: Background::Color(bg),
+            border: Border {
+                color: border_color,
+                width: 1.0,
+                radius: 8.0.into(),
+            },
         }
+    }
+}
+
+pub fn pick_list_menu_style(p: RaycastPalette) -> impl Fn(&Theme) -> menu::Style {
+    move |_theme| {
+        let bg = if p.mode == ThemeMode::Dark {
+            rgb8(0x21, 0x21, 0x21)
+        } else {
+            rgb8(0xFF, 0xFF, 0xFF)
+        };
+        menu::Style {
+            background: Background::Color(bg),
+            border: Border {
+                color: p.interactive_rim,
+                width: 1.0,
+                radius: 8.0.into(),
+            },
+            text_color: p.text_primary,
+            selected_text_color: p.text_primary,
+            selected_background: Background::Color(p.lang_pill_bg),
+        }
+    }
+}
+
+pub fn modal_scrim_style(p: RaycastPalette) -> impl Fn(&Theme) -> container::Style {
+    move |_theme| {
+        let scrim = if p.mode == ThemeMode::Dark {
+            Color::from_rgba(0.0, 0.0, 0.0, 0.58)
+        } else {
+            Color::from_rgba(0.0, 0.0, 0.0, 0.32)
+        };
+        container::Style {
+            text_color: None,
+            background: Some(Background::Color(scrim)),
+            border: Border::default(),
+            shadow: Shadow::default(),
+        }
+    }
+}
+
+pub fn modal_card_style(p: RaycastPalette) -> impl Fn(&Theme) -> container::Style {
+    move |_theme| container::Style {
+        text_color: Some(p.text_primary),
+        background: Some(Background::Gradient(Gradient::Linear(
+            Linear::new(Radians(PI))
+                .add_stop(0.0, p.win_bg_top)
+                .add_stop(0.52, p.win_bg_mid)
+                .add_stop(1.0, p.win_bg_bottom),
+        ))),
+        border: Border {
+            color: p.win_border,
+            width: 1.0,
+            radius: 14.0.into(),
+        },
+        shadow: Shadow {
+            color: Color::from_rgba(0.0, 0.0, 0.0, 0.55),
+            offset: Vector::new(0.0, 12.0),
+            blur_radius: 28.0,
+        },
+    }
+}
+
+pub fn danger_pill_button_style(p: RaycastPalette) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_theme, status| {
+        let (bg, border_color, text_color) = match status {
+            button::Status::Disabled => (
+                Color { a: 0.45, ..p.error_bg },
+                Color { a: 0.45, ..p.error_border },
+                Color { a: 0.45, ..p.error_text },
+            ),
+            button::Status::Hovered | button::Status::Pressed => (
+                if p.mode == ThemeMode::Dark {
+                    rgb8(0x36, 0x1D, 0x1D)
+                } else {
+                    rgb8(0xFE, 0xE2, 0xE2)
+                },
+                p.error_border,
+                p.error_text,
+            ),
+            button::Status::Active => (p.error_bg, p.error_border, p.error_text),
+        };
+        button::Style {
+            background: Some(Background::Color(bg)),
+            text_color,
+            border: Border {
+                color: border_color,
+                width: 1.0,
+                radius: 999.0.into(),
+            },
+            shadow: Shadow::default(),
+        }
+    }
+}
+
+pub fn checkbox_style(p: RaycastPalette) -> impl Fn(&Theme, checkbox::Status) -> checkbox::Style {
+    move |_theme, status| {
+        let (is_checked, is_hovered, is_disabled) = match status {
+            checkbox::Status::Active { is_checked } => (is_checked, false, false),
+            checkbox::Status::Hovered { is_checked } => (is_checked, true, false),
+            checkbox::Status::Disabled { is_checked } => (is_checked, false, true),
+        };
+
+        let check_icon_color = if p.mode == ThemeMode::Dark {
+            rgb8(0x0D, 0x0D, 0x0D)
+        } else {
+            rgb8(0xFF, 0xFF, 0xFF)
+        };
+
+        let (bg, border_color, icon_color) = if is_checked {
+            (p.text_primary, p.text_primary, check_icon_color)
+        } else {
+            (
+                p.capsule_bg,
+                if is_hovered { p.focus_rim } else { p.interactive_rim },
+                Color::TRANSPARENT,
+            )
+        };
+
+        let alpha = if is_disabled { 0.45 } else { 1.0 };
+
+        checkbox::Style {
+            background: Background::Color(Color { a: bg.a * alpha, ..bg }),
+            icon_color,
+            border: Border {
+                color: Color { a: border_color.a * alpha, ..border_color },
+                width: 1.5,
+                radius: 5.0.into(),
+            },
+            text_color: Some(p.text_primary),
+        }
+    }
+}
+
+pub fn lang_pill_badge_style(p: RaycastPalette) -> impl Fn(&Theme) -> container::Style {
+    move |_theme| container::Style {
+        text_color: Some(p.lang_pill_text),
+        background: Some(Background::Color(p.lang_pill_bg)),
+        border: Border {
+            color: Color::TRANSPARENT,
+            width: 0.0,
+            radius: 6.0.into(),
+        },
+        shadow: Shadow::default(),
     }
 }
 
@@ -727,5 +887,32 @@ mod tests {
     fn palette_selector_returns_matching_theme_mode() {
         assert_eq!(palette_for(ThemeMode::Dark).mode, ThemeMode::Dark);
         assert_eq!(palette_for(ThemeMode::Light).mode, ThemeMode::Light);
+    }
+
+    #[test]
+    fn pick_list_and_checkbox_styles_stay_monochrome_in_dark_and_light() {
+        for mode in [ThemeMode::Dark, ThemeMode::Light] {
+            let p = palette_for(mode);
+            let menu_style = pick_list_menu_style(p)(&Theme::Dark);
+            assert!(is_neutral(menu_style.text_color));
+            assert!(is_neutral(menu_style.selected_text_color));
+            if let Background::Color(bg) = menu_style.background {
+                assert!(is_neutral(bg));
+            }
+            if let Background::Color(sel) = menu_style.selected_background {
+                assert!(is_neutral(sel));
+            }
+
+            let checked = checkbox_style(p)(
+                &Theme::Dark,
+                checkbox::Status::Active { is_checked: true },
+            );
+            assert!(is_neutral(checked.icon_color));
+            assert!(is_neutral(checked.border.color));
+
+            let danger = danger_pill_button_style(p)(&Theme::Dark, button::Status::Active);
+            assert_eq!(danger.text_color, p.error_text);
+            assert_eq!(danger.border.color, p.error_border);
+        }
     }
 }
