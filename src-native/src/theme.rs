@@ -242,9 +242,294 @@ pub fn lang_pill_button_style(p: RaycastPalette) -> impl Fn(&Theme, button::Stat
             border: Border {
                 color: p.pane_border,
                 width: 1.0,
+                radius: 6.0.into(),
+            },
+            shadow: Shadow::default(),
+        }
+    }
+}
+
+pub fn tooltip_style(p: RaycastPalette) -> impl Fn(&Theme) -> container::Style {
+    move |_theme| container::Style {
+        text_color: Some(p.text_primary),
+        background: Some(Background::Color(p.lang_pill_bg)),
+        border: Border {
+            color: p.interactive_rim,
+            width: 1.0,
+            radius: 6.0.into(),
+        },
+        shadow: Shadow {
+            color: Color::from_rgba(0.0, 0.0, 0.0, 0.35),
+            offset: Vector::new(0.0, 3.0),
+            blur_radius: 8.0,
+        },
+    }
+}
+
+pub fn switch_track_style(
+    p: RaycastPalette,
+    checked: bool,
+) -> impl Fn(&Theme) -> container::Style {
+    move |_theme| {
+        let (bg, border_color) = if checked {
+            (p.lang_pill_bg, p.interactive_rim)
+        } else if p.mode == ThemeMode::Dark {
+            (
+                rgba8(0xFF, 0xFF, 0xFF, 0.06),
+                rgba8(0xFF, 0xFF, 0xFF, 0.10),
+            )
+        } else {
+            (
+                rgba8(0x00, 0x00, 0x00, 0.07),
+                rgba8(0x00, 0x00, 0x00, 0.10),
+            )
+        };
+        container::Style {
+            text_color: None,
+            background: Some(Background::Color(bg)),
+            border: Border {
+                color: border_color,
+                width: 1.0,
                 radius: 999.0.into(),
             },
             shadow: Shadow::default(),
+        }
+    }
+}
+
+pub fn switch_thumb_style(
+    p: RaycastPalette,
+    checked: bool,
+) -> impl Fn(&Theme) -> container::Style {
+    move |_theme| container::Style {
+        text_color: None,
+        background: Some(Background::Color(if checked {
+            p.text_primary
+        } else {
+            p.text_muted
+        })),
+        border: Border {
+            color: Color::TRANSPARENT,
+            width: 0.0,
+            radius: 999.0.into(),
+        },
+        shadow: if checked {
+            Shadow {
+                color: Color::from_rgba(0.0, 0.0, 0.0, 0.35),
+                offset: Vector::new(0.0, 1.0),
+                blur_radius: 2.0,
+            }
+        } else {
+            Shadow::default()
+        },
+    }
+}
+
+pub fn segmented_outer_style(p: RaycastPalette) -> impl Fn(&Theme) -> container::Style {
+    move |_theme| container::Style {
+        text_color: Some(p.text_primary),
+        background: Some(Background::Color(p.capsule_bg)),
+        border: Border {
+            color: p.interactive_rim,
+            width: 1.0,
+            radius: 999.0.into(),
+        },
+        shadow: Shadow::default(),
+    }
+}
+
+pub fn segmented_item_style(
+    p: RaycastPalette,
+    active: bool,
+) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_theme, status| {
+        let bg = if active {
+            Some(Background::Color(p.lang_pill_bg))
+        } else if matches!(status, button::Status::Hovered | button::Status::Pressed) {
+            Some(Background::Color(p.row_hover))
+        } else {
+            None
+        };
+        button::Style {
+            background: bg,
+            text_color: if active { p.text_primary } else { p.text_muted },
+            border: Border {
+                color: Color::TRANSPARENT,
+                width: 0.0,
+                radius: 999.0.into(),
+            },
+            shadow: if active {
+                Shadow {
+                    color: Color::from_rgba(0.0, 0.0, 0.0, 0.25),
+                    offset: Vector::new(0.0, 1.0),
+                    blur_radius: 2.0,
+                }
+            } else {
+                Shadow::default()
+            },
+        }
+    }
+}
+
+pub fn tech_safe_capsule_style(p: RaycastPalette) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_theme, status| {
+        let bg = match status {
+            button::Status::Hovered | button::Status::Pressed => p.row_hover,
+            _ => p.capsule_bg,
+        };
+        button::Style {
+            background: Some(Background::Color(bg)),
+            text_color: p.text_primary,
+            border: Border {
+                color: p.interactive_rim,
+                width: 1.0,
+                radius: 999.0.into(),
+            },
+            shadow: Shadow::default(),
+        }
+    }
+}
+
+pub fn skeleton_bar_style(
+    p: RaycastPalette,
+    alpha: f32,
+) -> impl Fn(&Theme) -> container::Style {
+    let clamped = alpha.clamp(0.03, 0.30);
+    move |_theme| {
+        let color = if p.mode == ThemeMode::Dark {
+            rgba8(0xFF, 0xFF, 0xFF, clamped)
+        } else {
+            rgba8(0x00, 0x00, 0x00, clamped)
+        };
+        container::Style {
+            text_color: None,
+            background: Some(Background::Color(color)),
+            border: Border {
+                color: Color::TRANSPARENT,
+                width: 0.0,
+                radius: 999.0.into(),
+            },
+            shadow: Shadow::default(),
+        }
+    }
+}
+
+pub fn icon_box_style(p: RaycastPalette) -> impl Fn(&Theme) -> container::Style {
+    move |_theme| container::Style {
+        text_color: Some(p.text_primary),
+        background: Some(Background::Color(p.lang_pill_bg)),
+        border: Border {
+            color: Color::TRANSPARENT,
+            width: 0.0,
+            radius: 6.0.into(),
+        },
+        shadow: Shadow::default(),
+    }
+}
+
+pub fn scroll_fade_style(
+    p: RaycastPalette,
+    from_top: bool,
+) -> impl Fn(&Theme) -> container::Style {
+    move |_theme| {
+        let solid = if p.mode == ThemeMode::Dark {
+            rgb8(0x21, 0x21, 0x21)
+        } else {
+            rgb8(0xFF, 0xFF, 0xFF)
+        };
+        let clear = Color { a: 0.0, ..solid };
+        let (start_c, end_c) = if from_top {
+            (solid, clear)
+        } else {
+            (clear, solid)
+        };
+        container::Style {
+            text_color: None,
+            background: Some(Background::Gradient(Gradient::Linear(
+                Linear::new(Radians(PI))
+                    .add_stop(0.0, start_c)
+                    .add_stop(1.0, end_c),
+            ))),
+            border: Border::default(),
+            shadow: Shadow::default(),
+        }
+    }
+}
+
+pub fn swap_disc_button_style(p: RaycastPalette) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_theme, status| {
+        let bg = match status {
+            button::Status::Hovered | button::Status::Pressed => p.row_active,
+            _ => p.arrow_disc,
+        };
+        button::Style {
+            background: Some(Background::Color(bg)),
+            text_color: p.text_primary,
+            border: Border {
+                color: p.interactive_rim,
+                width: 1.0,
+                radius: 999.0.into(),
+            },
+            shadow: Shadow {
+                color: Color::from_rgba(0.0, 0.0, 0.0, 0.28),
+                offset: Vector::new(0.0, 2.0),
+                blur_radius: 8.0,
+            },
+        }
+    }
+}
+
+pub fn pane_icon_button_style(p: RaycastPalette) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_theme, status| {
+        let bg = match status {
+            button::Status::Hovered | button::Status::Pressed => Some(Background::Color(p.row_hover)),
+            _ => None,
+        };
+        button::Style {
+            background: bg,
+            text_color: p.text_muted,
+            border: Border {
+                color: Color::TRANSPARENT,
+                width: 0.0,
+                radius: 999.0.into(),
+            },
+            shadow: Shadow::default(),
+        }
+    }
+}
+
+pub fn elevated_alert_style(p: RaycastPalette) -> impl Fn(&Theme) -> container::Style {
+    move |_theme| container::Style {
+        text_color: Some(p.error_text),
+        background: Some(Background::Color(p.error_bg)),
+        border: Border {
+            color: if p.mode == ThemeMode::Dark {
+                rgba8(0xF8, 0x71, 0x71, 0.28)
+            } else {
+                p.error_border
+            },
+            width: 1.0,
+            radius: 12.0.into(),
+        },
+        shadow: Shadow::default(),
+    }
+}
+
+pub fn hidden_scrollable_style(_p: RaycastPalette) -> impl Fn(&Theme, scrollable::Status) -> scrollable::Style {
+    move |_theme, _status| {
+        let rail = scrollable::Rail {
+            background: None,
+            border: Border::default(),
+            scroller: scrollable::Scroller {
+                color: Color::TRANSPARENT,
+                border: Border::default(),
+            },
+        };
+        scrollable::Style {
+            container: container::Style::default(),
+            vertical_rail: rail,
+            horizontal_rail: rail,
+            gap: None,
         }
     }
 }
