@@ -249,10 +249,17 @@ pub fn view<'a>(p: RaycastPalette, props: TranslateViewProps<'a>) -> Element<'a,
     };
 
     let src_pill = tooltip(
-        button(text(src_label).size(12))
-            .padding([4, 14])
-            .style(lang_pill_button_style(p))
-            .on_press(Message::SwapLanguages),
+        button(
+            container(text(src_label).size(12))
+                .height(Length::Fill)
+                .padding([0, 14])
+                .align_x(Horizontal::Center)
+                .align_y(Vertical::Center),
+        )
+        .height(26)
+        .padding(0)
+        .style(lang_pill_button_style(p))
+        .on_press(Message::SwapLanguages),
         container(text("Swap languages").size(11.5).color(p.text_primary))
             .padding([4, 9])
             .style(tooltip_style(p)),
@@ -323,10 +330,17 @@ pub fn view<'a>(p: RaycastPalette, props: TranslateViewProps<'a>) -> Element<'a,
         let mut err_col = column![text(err).size(13.5).color(p.error_text)].spacing(10);
         if !props.source_text.trim().is_empty() {
             err_col = err_col.push(
-                button(text("Retry").size(12))
-                    .padding([5, 13])
-                    .style(pill_button_style(p, false))
-                    .on_press(Message::RetryTranslation),
+                button(
+                    container(text("Retry").size(12))
+                        .height(Length::Fill)
+                        .padding([0, 13])
+                        .align_x(Horizontal::Center)
+                        .align_y(Vertical::Center),
+                )
+                .height(28)
+                .padding(0)
+                .style(pill_button_style(p, false))
+                .on_press(Message::RetryTranslation),
             );
         }
         container(err_col)
@@ -452,10 +466,17 @@ pub fn view<'a>(p: RaycastPalette, props: TranslateViewProps<'a>) -> Element<'a,
     }
 
     let tgt_pill = tooltip(
-        button(text(tgt_label).size(12))
-            .padding([4, 14])
-            .style(lang_pill_button_style(p))
-            .on_press(Message::SwapLanguages),
+        button(
+            container(text(tgt_label).size(12))
+                .height(Length::Fill)
+                .padding([0, 14])
+                .align_x(Horizontal::Center)
+                .align_y(Vertical::Center),
+        )
+        .height(26)
+        .padding(0)
+        .style(lang_pill_button_style(p))
+        .on_press(Message::SwapLanguages),
         container(text("Swap languages").size(11.5).color(p.text_primary))
             .padding([4, 9])
             .style(tooltip_style(p)),

@@ -14,11 +14,6 @@ pub const fn rgb8(r: u8, g: u8, b: u8) -> Color {
     Color::from_rgb(r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0)
 }
 
-/// Constructs a translucent `iced::Color` from 8-bit RGB channels and alpha `[0.0..=1.0]`.
-pub const fn rgba8(r: u8, g: u8, b: u8, a: f32) -> Color {
-    Color::from_rgba(r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0, a)
-}
-
 /// Complete monochrome token palette mirroring `src/styles/app.css`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RaycastPalette {
@@ -49,54 +44,54 @@ pub struct RaycastPalette {
 
 pub const DARK_PALETTE: RaycastPalette = RaycastPalette {
     mode: ThemeMode::Dark,
-    win_bg_top: rgba8(0x25, 0x25, 0x25, 0.98),
-    win_bg_mid: rgba8(0x19, 0x19, 0x19, 0.98),
-    win_bg_bottom: rgba8(0x14, 0x14, 0x14, 0.99),
-    win_border: rgba8(0xFF, 0xFF, 0xFF, 0.15),
-    pane_bg: rgba8(0xFF, 0xFF, 0xFF, 0.04),
-    pane_border: rgba8(0xFF, 0xFF, 0xFF, 0.08),
-    divider: rgba8(0xFF, 0xFF, 0xFF, 0.07),
+    win_bg_top: rgb8(0x25, 0x25, 0x25),
+    win_bg_mid: rgb8(0x19, 0x19, 0x19),
+    win_bg_bottom: rgb8(0x14, 0x14, 0x14),
+    win_border: rgb8(0x38, 0x38, 0x38),
+    pane_bg: rgb8(0x21, 0x21, 0x21),
+    pane_border: rgb8(0x30, 0x30, 0x30),
+    divider: rgb8(0x2B, 0x2B, 0x2B),
     arrow_disc: rgb8(0x25, 0x25, 0x25),
     lang_pill_bg: rgb8(0x3B, 0x3B, 0x3B),
     lang_pill_text: rgb8(0xE5, 0xE5, 0xE5),
     text_primary: rgb8(0xF5, 0xF5, 0xF5),
     text_source: rgb8(0xDC, 0xDC, 0xDC),
     text_muted: rgb8(0x9E, 0x9E, 0x9E),
-    row_hover: rgba8(0xFF, 0xFF, 0xFF, 0.06),
-    row_active: rgba8(0xFF, 0xFF, 0xFF, 0.09),
-    capsule_bg: rgba8(0xFF, 0xFF, 0xFF, 0.03),
-    interactive_rim: rgb8(0x66, 0x66, 0x66),
-    keycap_bg: rgba8(0xFF, 0xFF, 0xFF, 0.06),
+    row_hover: rgb8(0x28, 0x28, 0x28),
+    row_active: rgb8(0x30, 0x30, 0x30),
+    capsule_bg: rgb8(0x1F, 0x1F, 0x1F),
+    interactive_rim: rgb8(0x5A, 0x5A, 0x5A),
+    keycap_bg: rgb8(0x2A, 0x2A, 0x2A),
     error_bg: rgb8(0x29, 0x16, 0x16),
     error_border: rgb8(0xF8, 0x71, 0x71),
     error_text: rgb8(0xFC, 0xA5, 0xA5),
-    focus_rim: rgba8(0xFF, 0xFF, 0xFF, 0.42),
+    focus_rim: rgb8(0x78, 0x78, 0x78),
 };
 
 pub const LIGHT_PALETTE: RaycastPalette = RaycastPalette {
     mode: ThemeMode::Light,
-    win_bg_top: rgba8(0xFF, 0xFF, 0xFF, 0.98),
-    win_bg_mid: rgba8(0xFA, 0xFA, 0xFB, 0.98),
-    win_bg_bottom: rgba8(0xF5, 0xF5, 0xF7, 0.99),
-    win_border: rgba8(0x00, 0x00, 0x00, 0.12),
+    win_bg_top: rgb8(0xFF, 0xFF, 0xFF),
+    win_bg_mid: rgb8(0xFA, 0xFA, 0xFB),
+    win_bg_bottom: rgb8(0xF5, 0xF5, 0xF7),
+    win_border: rgb8(0xD8, 0xD8, 0xDD),
     pane_bg: rgb8(0xFF, 0xFF, 0xFF),
-    pane_border: rgba8(0x00, 0x00, 0x00, 0.08),
-    divider: rgba8(0x00, 0x00, 0x00, 0.08),
+    pane_border: rgb8(0xE4, 0xE4, 0xE8),
+    divider: rgb8(0xE5, 0xE5, 0xEA),
     arrow_disc: rgb8(0xFF, 0xFF, 0xFF),
     lang_pill_bg: rgb8(0xEA, 0xEA, 0xEA),
     lang_pill_text: rgb8(0x26, 0x26, 0x26),
     text_primary: rgb8(0x17, 0x17, 0x17),
     text_source: rgb8(0x2E, 0x2E, 0x2E),
     text_muted: rgb8(0x59, 0x59, 0x59),
-    row_hover: rgba8(0x00, 0x00, 0x00, 0.045),
-    row_active: rgba8(0x00, 0x00, 0x00, 0.075),
-    capsule_bg: rgba8(0xFF, 0xFF, 0xFF, 0.85),
-    interactive_rim: rgb8(0x76, 0x76, 0x76),
-    keycap_bg: rgb8(0xEF, 0xEF, 0xEF),
+    row_hover: rgb8(0xEF, 0xEF, 0xF2),
+    row_active: rgb8(0xE6, 0xE6, 0xEA),
+    capsule_bg: rgb8(0xF5, 0xF5, 0xF7),
+    interactive_rim: rgb8(0x8A, 0x8A, 0x90),
+    keycap_bg: rgb8(0xEE, 0xEE, 0xF1),
     error_bg: rgb8(0xFE, 0xF2, 0xF2),
     error_border: rgb8(0xDC, 0x26, 0x26),
     error_text: rgb8(0x99, 0x1B, 0x1B),
-    focus_rim: rgba8(0x00, 0x00, 0x00, 0.42),
+    focus_rim: rgb8(0x88, 0x88, 0x90),
 };
 
 pub const fn palette_for(mode: ThemeMode) -> RaycastPalette {
@@ -118,13 +113,9 @@ pub fn window_shell_style(p: RaycastPalette) -> impl Fn(&Theme) -> container::St
         border: Border {
             color: p.win_border,
             width: 1.0,
-            radius: 16.0.into(),
+            radius: 8.0.into(),
         },
-        shadow: Shadow {
-            color: Color::from_rgba(0.0, 0.0, 0.0, 0.25),
-            offset: Vector::new(0.0, 4.0),
-            blur_radius: 12.0,
-        },
+        shadow: Shadow::default(),
     }
 }
 
@@ -145,6 +136,24 @@ pub fn divider_style(p: RaycastPalette) -> impl Fn(&Theme) -> container::Style {
     move |_theme| container::Style {
         background: Some(Background::Color(p.divider)),
         ..container::Style::default()
+    }
+}
+
+pub fn footer_surface_style(p: RaycastPalette) -> impl Fn(&Theme) -> container::Style {
+    move |_theme| container::Style {
+        text_color: Some(p.text_primary),
+        background: Some(Background::Color(p.win_bg_bottom)),
+        border: Border {
+            color: Color::TRANSPARENT,
+            width: 0.0,
+            radius: iced::border::Radius {
+                top_left: 0.0,
+                top_right: 0.0,
+                bottom_right: 8.0,
+                bottom_left: 8.0,
+            },
+        },
+        shadow: Shadow::default(),
     }
 }
 
@@ -275,15 +284,9 @@ pub fn switch_track_style(
         let (bg, border_color) = if checked {
             (p.lang_pill_bg, p.interactive_rim)
         } else if p.mode == ThemeMode::Dark {
-            (
-                rgba8(0xFF, 0xFF, 0xFF, 0.06),
-                rgba8(0xFF, 0xFF, 0xFF, 0.10),
-            )
+            (rgb8(0x2A, 0x2A, 0x2A), rgb8(0x3D, 0x3D, 0x3D))
         } else {
-            (
-                rgba8(0x00, 0x00, 0x00, 0.07),
-                rgba8(0x00, 0x00, 0x00, 0.10),
-            )
+            (rgb8(0xE8, 0xE8, 0xEC), rgb8(0xD4, 0xD4, 0xDA))
         };
         container::Style {
             text_color: None,
@@ -359,15 +362,7 @@ pub fn segmented_item_style(
                 width: 0.0,
                 radius: 999.0.into(),
             },
-            shadow: if active {
-                Shadow {
-                    color: Color::from_rgba(0.0, 0.0, 0.0, 0.25),
-                    offset: Vector::new(0.0, 1.0),
-                    blur_radius: 2.0,
-                }
-            } else {
-                Shadow::default()
-            },
+            shadow: Shadow::default(),
         }
     }
 }
@@ -395,12 +390,14 @@ pub fn skeleton_bar_style(
     p: RaycastPalette,
     alpha: f32,
 ) -> impl Fn(&Theme) -> container::Style {
-    let clamped = alpha.clamp(0.03, 0.30);
+    let t = ((alpha - 0.03) / 0.27).clamp(0.0, 1.0);
     move |_theme| {
         let color = if p.mode == ThemeMode::Dark {
-            rgba8(0xFF, 0xFF, 0xFF, clamped)
+            let c = (0x28 as f32 + t * (0x42 - 0x28) as f32).round() as u8;
+            rgb8(c, c, c)
         } else {
-            rgba8(0x00, 0x00, 0x00, clamped)
+            let c = (0xEE as f32 - t * (0xEE - 0xDC) as f32).round() as u8;
+            rgb8(c, c, c)
         };
         container::Style {
             text_color: None,
@@ -505,12 +502,36 @@ pub fn elevated_alert_style(p: RaycastPalette) -> impl Fn(&Theme) -> container::
         background: Some(Background::Color(p.error_bg)),
         border: Border {
             color: if p.mode == ThemeMode::Dark {
-                rgba8(0xF8, 0x71, 0x71, 0.28)
+                rgb8(0x6E, 0x2B, 0x2B)
             } else {
                 p.error_border
             },
             width: 1.0,
             radius: 12.0.into(),
+        },
+        shadow: Shadow::default(),
+    }
+}
+
+pub fn wordbook_row_container_style(
+    p: RaycastPalette,
+    selected: bool,
+) -> impl Fn(&Theme) -> container::Style {
+    move |_theme| container::Style {
+        text_color: Some(p.text_primary),
+        background: Some(Background::Color(if selected {
+            p.row_active
+        } else {
+            p.win_bg_mid
+        })),
+        border: Border {
+            color: if selected {
+                p.pane_border
+            } else {
+                Color::TRANSPARENT
+            },
+            width: if selected { 1.0 } else { 0.0 },
+            radius: 9.0.into(),
         },
         shadow: Shadow::default(),
     }
@@ -881,6 +902,28 @@ mod tests {
         assert!(contrast_ratio(LIGHT_PALETTE.text_source, LIGHT_PALETTE.win_bg_mid) >= 4.5);
         assert!(contrast_ratio(LIGHT_PALETTE.text_muted, LIGHT_PALETTE.win_bg_mid) >= 4.5);
         assert!(contrast_ratio(LIGHT_PALETTE.lang_pill_text, LIGHT_PALETTE.lang_pill_bg) >= 4.5);
+    }
+
+    #[test]
+    fn shell_and_surface_tokens_are_fully_opaque() {
+        for p in [DARK_PALETTE, LIGHT_PALETTE] {
+            for color in [
+                p.win_bg_top,
+                p.win_bg_mid,
+                p.win_bg_bottom,
+                p.win_border,
+                p.pane_bg,
+                p.pane_border,
+                p.divider,
+                p.arrow_disc,
+                p.capsule_bg,
+                p.row_hover,
+                p.row_active,
+                p.keycap_bg,
+            ] {
+                assert!((color.a - 1.0).abs() < 1e-6, "Non-opaque token: {color:?}");
+            }
+        }
     }
 
     #[test]

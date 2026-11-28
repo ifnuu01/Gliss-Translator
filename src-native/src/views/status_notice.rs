@@ -19,17 +19,18 @@ pub fn view<'a>(
             column![
                 text("No text selected").size(14.0).color(p.text_primary),
                 row![
-                    text("Select text in any application and press ")
+                    text("Select text in any application and press")
                         .size(13.0)
                         .color(p.text_muted),
                     keycap(p, "Alt+Q"),
-                    text(", or start typing directly in Translate.")
-                        .size(13.0)
-                        .color(p.text_muted),
                 ]
+                .spacing(6)
                 .align_y(Vertical::Center),
+                text("Or start typing directly in Translate.")
+                    .size(13.0)
+                    .color(p.text_muted),
             ]
-            .spacing(8),
+            .spacing(6),
         )
         .padding(20)
         .width(Length::Fill)
@@ -46,7 +47,8 @@ pub fn view<'a>(
                 .size(12.5)
                 .color(p.error_text),
             ]
-            .spacing(5);
+            .spacing(5)
+            .width(Length::Fill);
 
             if let Some(err) = ocr_error {
                 details = details.push(text(err).size(12.0).color(p.error_text));
@@ -59,7 +61,8 @@ pub fn view<'a>(
                     details,
                 ]
                 .spacing(12)
-                .align_y(Vertical::Top),
+                .align_y(Vertical::Top)
+                .width(Length::Fill),
             )
             .padding(16)
             .width(Length::Fill)

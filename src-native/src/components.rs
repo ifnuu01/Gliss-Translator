@@ -54,11 +54,12 @@ where
         items = items.push(
             button(
                 container(text(*label).size(12))
-                    .height(22)
+                    .height(Length::Fill)
                     .padding([0, 10])
                     .align_x(Horizontal::Center)
                     .align_y(Vertical::Center),
             )
+            .height(22)
             .padding(0)
             .style(segmented_item_style(p, active))
             .on_press(on_select(*value)),
@@ -75,16 +76,24 @@ where
 
 /// Renders a monochrome keyboard shortcut keycap badge.
 pub fn keycap<'a, Message: 'a>(p: RaycastPalette, label: &'a str) -> Element<'a, Message> {
-    container(
-        text(label)
-            .size(11)
-            .color(p.text_muted),
-    )
-    .padding([2, 6])
-    .align_x(Horizontal::Center)
-    .align_y(Vertical::Center)
-    .style(keycap_style(p))
-    .into()
+    container(text(label).size(11).color(p.text_muted))
+        .height(18)
+        .padding([0, 6])
+        .align_x(Horizontal::Center)
+        .align_y(Vertical::Center)
+        .style(keycap_style(p))
+        .into()
+}
+
+/// Renders a monochrome Return (`ReturnArrow`) keyboard shortcut keycap badge.
+pub fn return_keycap<'a, Message: 'a>(p: RaycastPalette) -> Element<'a, Message> {
+    container(tinted_svg(IconKind::ReturnArrow, 10.5, p.text_muted))
+        .height(18)
+        .padding([0, 6])
+        .align_x(Horizontal::Center)
+        .align_y(Vertical::Center)
+        .style(keycap_style(p))
+        .into()
 }
 
 /// Renders a 30x30 circular icon button wrapped in a styled monochrome tooltip.
