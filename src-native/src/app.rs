@@ -1,6 +1,7 @@
 //! Main Iced application shell (`glossa-native.exe`) with Raycast Monochrome Dark/Light UI,
 //! Win32 HWND DWM styling, deterministic `WindowCoordinator` anchoring, and `AppState` wiring.
 
+use std::collections::BTreeSet;
 use std::ffi::c_void;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
@@ -9,8 +10,8 @@ use iced::alignment::{Horizontal, Vertical};
 use iced::keyboard;
 use iced::mouse;
 use iced::widget::{
-    button, column, container, horizontal_space, mouse_area, pick_list, row, scrollable, stack,
-    text, text_editor, text_input, tooltip, vertical_space, Column, Row,
+    button, column, container, horizontal_space, mouse_area, row, stack, text, text_editor,
+    tooltip, vertical_space, Row,
 };
 use iced::window::{self, raw_window_handle::RawWindowHandle};
 use iced::{Element, Length, Size, Subscription, Task, Theme};
@@ -27,11 +28,11 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use glossa_core::config::{
-    AppConfig, Direction, DockSide, ReplyTone, ThemeMode, TranslationProvider,
+    AppConfig, Direction, DockSide, ReplyTone, ShortcutConfig, ThemeMode,
 };
 use glossa_core::ipc::{
-    AppState, DateBucket, ErrorCode, GlossaError, TranslateRequest, TranslateResponse, WordEntry,
-    WordbookFilter,
+    AppState, ErrorCode, GlossaError, TranslateRequest, TranslateResponse, WordEntry,
+    WordbookFilter, WordbookPayload,
 };
 use glossa_core::platform::window_shell::{
     apply_dwm_window_shell, compute_popup_anchor, monitor_metrics_for_point, scale_dip_px,
@@ -40,24 +41,29 @@ use glossa_core::platform::window_shell::{
 };
 
 use crate::clipboard;
-use crate::components::{circle_icon_button, circle_icon_button_sized, keycap, monochrome_switch, segmented_pill};
+use crate::components::{
+    circle_icon_button, circle_icon_button_sized, keycap, monochrome_switch, segmented_pill,
+};
 use crate::icons::{tinted_svg, IconKind};
 use crate::theme::{
-    capsule_bar_style, card_style, divider_style, error_card_style, ghost_button_style,
-    input_style, pill_button_style, scrollable_style, tech_safe_capsule_style, tooltip_style,
-    window_shell_style, RaycastPalette,
+    capsule_bar_style, divider_style, error_card_style, ghost_button_style, lang_pill_badge_style,
+    pill_button_style, tech_safe_capsule_style, tooltip_style, window_shell_style, RaycastPalette,
 };
 use crate::tts;
+use crate::views::settings::{self, is_valid_shortcut_draft, ProviderChoice, SettingsViewProps};
 use crate::views::status_notice;
 use crate::views::translate::{
     self, compute_compact_window_height, compute_scroll_fades, detect_direction_from_text,
     extract_save_term, OutputScrollMetrics, TranslateViewProps, MAX_SAVE_TERM_CHARS,
 };
+use crate::views::wordbook::{
+    self, compute_view_window_height, dedup_append_entries, should_trigger_infinite_scroll,
+    DeleteConfirmTarget, WordbookViewProps, WORDBOOK_PAGE_SIZE, WORDBOOK_SEARCH_DEBOUNCE_MS,
+};
 use crate::win32_bridge::{BridgeCommand, NativeShellEvent, Win32Bridge};
 
 pub const INITIAL_WIDTH_PX: f32 = 680.0;
 pub const COMPACT_HEIGHT_PX: f32 = 340.0;
-#[cfg_attr(not(test), allow(dead_code))]
 pub const EXPANDED_HEIGHT_PX: f32 = 488.0;
 pub const MIN_WIDTH_PX: f32 = 500.0;
 pub const MIN_HEIGHT_PX: f32 = 320.0;
@@ -99,27 +105,6 @@ pub enum ActiveView {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ProviderChoice(pub TranslationProvider);
-
-impl std::fmt::Display for ProviderChoice {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self.0 {
-            TranslationProvider::Gtx => write!(f, "Google GTX Default"),
-            TranslationProvider::OpenaiCompatible => write!(f, "OpenAI-Compatible"),
-            TranslationProvider::Gemini => write!(f, "Google Gemini"),
-            TranslationProvider::Ollama => write!(f, "Local Ollama"),
-        }
-    }
-}
-
-const PROVIDER_CHOICES: [ProviderChoice; 4] = [
-    ProviderChoice(TranslationProvider::Gtx),
-    ProviderChoice(TranslationProvider::OpenaiCompatible),
-    ProviderChoice(TranslationProvider::Gemini),
-    ProviderChoice(TranslationProvider::Ollama),
-];
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ResizeEdge {
     Top,
     Bottom,
@@ -133,6 +118,7 @@ pub enum ResizeEdge {
 
 #[derive(Debug, Clone)]
 pub enum Message {
+    Noop,
     WindowDiscovered(Option<window::Id>),
     WindowHandleAcquired(isize),
     WindowEventOccurred(window::Event),
@@ -159,13 +145,42 @@ pub enum Message {
     SpeakTarget,
     ClearFlash(FlashKind),
     WordbookSearchChanged(String),
+    WordbookSearchDebounceTick(u64),
     WordbookFilterChanged(WordbookFilter),
-    WordbookLoaded(Result<(Vec<WordEntry>, u64), GlossaError>),
-    DeleteWord(i64),
-    WordDeleted(Result<(), GlossaError>),
+    WordbookResetFilters,
+    WordbookScrolled(OutputScrollMetrics),
+    WordbookLoaded {
+        req_seq: u64,
+        append: bool,
+        result: Result<WordbookPayload, GlossaError>,
+    },
+    WordbookToggleSelectMode,
+    WordbookToggleSelectRow(i64),
+    WordbookSelectAll,
+    WordbookClearSelection,
+    WordbookSpeakTerm(String),
+    WordbookPromptSingleDelete {
+        id: i64,
+        term: String,
+    },
+    WordbookPromptBulkDelete,
+    WordbookCancelDelete,
+    WordbookConfirmDelete,
+    WordbookSingleDeleted {
+        id: i64,
+        term: String,
+        result: Result<(), GlossaError>,
+    },
+    WordbookBulkDeleted {
+        ids: Vec<i64>,
+        result: Result<u64, GlossaError>,
+    },
     TriggerSnapOcr,
     StartTypingFromNotice,
     SettingsToggleOpenAtLogin,
+    SettingsShortcutTranslateChanged(String),
+    SettingsShortcutWordbookChanged(String),
+    SettingsShortcutSnapOcrChanged(String),
     SettingsSetTheme(ThemeMode),
     SettingsToggleSelectionPill,
     SettingsToggleEdgeDockEnabled,
@@ -193,6 +208,7 @@ pub struct GlossaNativeApp {
     main_hwnd: isize,
     window_size: Size,
     config: AppConfig,
+    shortcut_drafts: ShortcutConfig,
     view: ActiveView,
     compact_mode: bool,
     direction: Direction,
@@ -217,7 +233,17 @@ pub struct GlossaNativeApp {
     wordbook_filter: WordbookFilter,
     wordbook_items: Vec<WordEntry>,
     wordbook_total: u64,
+    wordbook_has_more: bool,
+    wordbook_loading: bool,
+    wordbook_loading_more: bool,
+    wordbook_req_seq: u64,
+    wordbook_search_seq: u64,
     wordbook_error: Option<String>,
+    wordbook_select_mode: bool,
+    wordbook_selected_ids: BTreeSet<i64>,
+    wordbook_is_bulk_deleting: bool,
+    wordbook_confirm_delete: Option<DeleteConfirmTarget>,
+    wordbook_status: Option<String>,
     settings_status: Option<String>,
 }
 
@@ -246,10 +272,11 @@ impl GlossaNativeApp {
         install_bridge_receiver(rx);
 
         let config = state.config_snapshot();
+        let shortcut_drafts = config.shortcuts.clone();
         let direction = config.default_direction;
         let tone = config.default_tone;
 
-        let app = Self {
+        let mut app = Self {
             state,
             bridge,
             clock_start: Instant::now(),
@@ -258,6 +285,7 @@ impl GlossaNativeApp {
             main_hwnd: 0,
             window_size: Size::new(INITIAL_WIDTH_PX, COMPACT_HEIGHT_PX),
             config,
+            shortcut_drafts,
             view: ActiveView::Translate,
             compact_mode: true,
             direction,
@@ -282,13 +310,24 @@ impl GlossaNativeApp {
             wordbook_filter: WordbookFilter::All,
             wordbook_items: Vec::new(),
             wordbook_total: 0,
+            wordbook_has_more: false,
+            wordbook_loading: false,
+            wordbook_loading_more: false,
+            wordbook_req_seq: 0,
+            wordbook_search_seq: 0,
             wordbook_error: None,
+            wordbook_select_mode: false,
+            wordbook_selected_ids: BTreeSet::new(),
+            wordbook_is_bulk_deleting: false,
+            wordbook_confirm_delete: None,
+            wordbook_status: None,
             settings_status: None,
         };
 
+        let init_wordbook = app.load_wordbook_first_page();
         let init_task = Task::batch([
             window::get_oldest().map(Message::WindowDiscovered),
-            app.load_wordbook_task(),
+            init_wordbook,
         ]);
 
         (app, init_task)
@@ -319,7 +358,7 @@ impl GlossaNativeApp {
             Some(Message::KeyPressed(key, modifiers))
         });
         let bridge_sub = Subscription::run(bridge_event_stream).map(Message::BridgeEvent);
-        if self.is_loading {
+        if self.is_loading || self.wordbook_loading || self.wordbook_loading_more {
             let shimmer_sub =
                 iced::time::every(Duration::from_millis(SHIMMER_TICK_MS)).map(|_| Message::ShimmerTick);
             Subscription::batch([win_sub, key_sub, bridge_sub, shimmer_sub])
@@ -330,6 +369,7 @@ impl GlossaNativeApp {
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
         match message {
+            Message::Noop => {}
             Message::WindowDiscovered(Some(id)) => {
                 self.main_window_id = Some(id);
                 return window::run_with_handle(id, |handle| {
@@ -387,11 +427,7 @@ impl GlossaNativeApp {
                 self.apply_native_hide();
             }
             Message::OpenView(target) => {
-                self.view = target;
-                self.warning_notice = None;
-                if target == ActiveView::Wordbook {
-                    return self.load_wordbook_task();
-                }
+                return self.switch_view(target);
             }
             Message::ToggleTechSafe => {
                 self.config.tech_safe = !self.config.tech_safe;
@@ -524,7 +560,7 @@ impl GlossaNativeApp {
                 }
             }
             Message::ShimmerTick => {
-                if self.is_loading {
+                if self.is_loading || self.wordbook_loading || self.wordbook_loading_more {
                     self.shimmer_phase = (self.shimmer_phase + 0.045) % 1.0;
                 }
             }
@@ -577,7 +613,7 @@ impl GlossaNativeApp {
                                 self.saved_flash = true;
                                 return Task::batch([
                                     Self::flash_timer_task(FlashKind::Saved),
-                                    self.load_wordbook_task(),
+                                    self.load_wordbook_first_page(),
                                 ]);
                             }
                             Err(err) => self.error_message = Some(err.message),
@@ -598,79 +634,281 @@ impl GlossaNativeApp {
             },
             Message::WordbookSearchChanged(q) => {
                 self.wordbook_query = q;
-                return self.load_wordbook_task();
+                self.wordbook_search_seq = self.wordbook_search_seq.wrapping_add(1);
+                let seq = self.wordbook_search_seq;
+                return Task::perform(
+                    async move {
+                        tokio::time::sleep(Duration::from_millis(WORDBOOK_SEARCH_DEBOUNCE_MS)).await;
+                        seq
+                    },
+                    Message::WordbookSearchDebounceTick,
+                );
+            }
+            Message::WordbookSearchDebounceTick(seq) => {
+                if seq == self.wordbook_search_seq {
+                    return self.load_wordbook_first_page();
+                }
             }
             Message::WordbookFilterChanged(f) => {
-                self.wordbook_filter = f;
-                return self.load_wordbook_task();
+                if self.wordbook_filter != f {
+                    self.wordbook_filter = f;
+                    self.wordbook_search_seq = self.wordbook_search_seq.wrapping_add(1);
+                    return self.load_wordbook_first_page();
+                }
             }
-            Message::WordbookLoaded(res) => match res {
-                Ok((items, total)) => {
-                    self.wordbook_items = items;
-                    self.wordbook_total = total;
+            Message::WordbookResetFilters => {
+                self.wordbook_query.clear();
+                self.wordbook_filter = WordbookFilter::All;
+                self.wordbook_search_seq = self.wordbook_search_seq.wrapping_add(1);
+                return self.load_wordbook_first_page();
+            }
+            Message::WordbookScrolled(metrics) => {
+                if should_trigger_infinite_scroll(
+                    self.wordbook_has_more,
+                    self.wordbook_loading,
+                    self.wordbook_loading_more,
+                    metrics,
+                ) {
+                    return self.load_more_wordbook();
+                }
+            }
+            Message::WordbookLoaded {
+                req_seq,
+                append,
+                result,
+            } => {
+                if req_seq != self.wordbook_req_seq {
+                    return Task::none();
+                }
+                if append {
+                    self.wordbook_loading_more = false;
+                } else {
+                    self.wordbook_loading = false;
+                }
+                match result {
+                    Ok(payload) => {
+                        if append {
+                            let added = dedup_append_entries(&mut self.wordbook_items, payload.items);
+                            self.wordbook_total = payload.total_count;
+                            self.wordbook_has_more = added > 0 && payload.has_more;
+                        } else {
+                            self.wordbook_items = payload.items;
+                            self.wordbook_total = payload.total_count;
+                            self.wordbook_has_more = payload.has_more;
+                        }
+                        self.wordbook_error = None;
+                    }
+                    Err(err) => {
+                        self.wordbook_error = Some(err.message);
+                    }
+                }
+            }
+            Message::WordbookToggleSelectMode => {
+                self.wordbook_select_mode = !self.wordbook_select_mode;
+                if !self.wordbook_select_mode {
+                    self.wordbook_selected_ids.clear();
+                }
+            }
+            Message::WordbookToggleSelectRow(id) => {
+                if !self.wordbook_selected_ids.remove(&id) {
+                    self.wordbook_selected_ids.insert(id);
+                }
+            }
+            Message::WordbookSelectAll => {
+                self.wordbook_selected_ids = self.wordbook_items.iter().map(|e| e.id).collect();
+            }
+            Message::WordbookClearSelection => {
+                self.wordbook_selected_ids.clear();
+            }
+            Message::WordbookSpeakTerm(term) => {
+                let spoke = tts::speak_text(&term, "en-US");
+                self.wordbook_status = Some(if spoke {
+                    format!("Pronouncing {term}")
+                } else {
+                    "Speech playback unavailable".to_owned()
+                });
+            }
+            Message::WordbookPromptSingleDelete { id, term } => {
+                self.wordbook_confirm_delete = Some(DeleteConfirmTarget::Single { id, term });
+            }
+            Message::WordbookPromptBulkDelete => {
+                if !self.wordbook_selected_ids.is_empty() && !self.wordbook_is_bulk_deleting {
+                    let ids: Vec<i64> = self.wordbook_selected_ids.iter().copied().collect();
+                    self.wordbook_confirm_delete = Some(DeleteConfirmTarget::Bulk { ids });
+                }
+            }
+            Message::WordbookCancelDelete => {
+                self.wordbook_confirm_delete = None;
+            }
+            Message::WordbookConfirmDelete => {
+                let Some(target) = self.wordbook_confirm_delete.take() else {
+                    return Task::none();
+                };
+                let state = Arc::clone(&self.state);
+                match target {
+                    DeleteConfirmTarget::Single { id, term } => {
+                        return Task::perform(
+                            async move {
+                                let result = state.delete_word_checked(id);
+                                (id, term, result)
+                            },
+                            |(id, term, result)| Message::WordbookSingleDeleted { id, term, result },
+                        );
+                    }
+                    DeleteConfirmTarget::Bulk { ids } => {
+                        self.wordbook_is_bulk_deleting = true;
+                        return Task::perform(
+                            async move {
+                                let result = state.wordbook().delete_words(&ids);
+                                (ids, result)
+                            },
+                            |(ids, result)| Message::WordbookBulkDeleted { ids, result },
+                        );
+                    }
+                }
+            }
+            Message::WordbookSingleDeleted { id, term, result } => match result {
+                Ok(()) => {
+                    self.wordbook_selected_ids.remove(&id);
+                    self.wordbook_items.retain(|entry| entry.id != id);
+                    self.wordbook_total = self.wordbook_total.saturating_sub(1);
+                    if (self.wordbook_items.len() as u64) >= self.wordbook_total {
+                        self.wordbook_has_more = false;
+                    }
+                    self.wordbook_status = Some(format!("Deleted {term}"));
                     self.wordbook_error = None;
+                    if self.wordbook_items.len() < WORDBOOK_PAGE_SIZE && self.wordbook_has_more {
+                        return self.load_more_wordbook();
+                    }
                 }
                 Err(err) => self.wordbook_error = Some(err.message),
             },
-            Message::DeleteWord(id) => {
-                let state = Arc::clone(&self.state);
-                return Task::perform(
-                    async move { state.delete_word_checked(id) },
-                    Message::WordDeleted,
-                );
+            Message::WordbookBulkDeleted { ids, result } => {
+                self.wordbook_is_bulk_deleting = false;
+                match result {
+                    Ok(deleted_count) => {
+                        let deleted_set: BTreeSet<i64> = ids.into_iter().collect();
+                        let prev_len = self.wordbook_items.len();
+                        self.wordbook_items
+                            .retain(|entry| !deleted_set.contains(&entry.id));
+                        self.wordbook_selected_ids.clear();
+                        self.wordbook_select_mode = false;
+                        let removed = if deleted_count > 0 {
+                            deleted_count
+                        } else {
+                            prev_len.saturating_sub(self.wordbook_items.len()) as u64
+                        };
+                        self.wordbook_total = self.wordbook_total.saturating_sub(removed);
+                        if (self.wordbook_items.len() as u64) >= self.wordbook_total {
+                            self.wordbook_has_more = false;
+                        }
+                        let noun = if deleted_count == 1 { "word" } else { "words" };
+                        self.wordbook_status = Some(format!("Deleted {deleted_count} {noun}"));
+                        self.wordbook_error = None;
+                        if self.wordbook_items.len() < WORDBOOK_PAGE_SIZE && self.wordbook_has_more {
+                            return self.load_more_wordbook();
+                        }
+                    }
+                    Err(err) => self.wordbook_error = Some(err.message),
+                }
             }
-            Message::WordDeleted(res) => match res {
-                Ok(()) => return self.load_wordbook_task(),
-                Err(err) => self.wordbook_error = Some(err.message),
-            },
             Message::TriggerSnapOcr => {
                 self.bridge.send(BridgeCommand::TriggerSnapOcr);
             }
             Message::StartTypingFromNotice => {
                 self.direction = Direction::IdEn;
                 self.direction_locked = true;
-                self.view = ActiveView::Translate;
+                return self.switch_view(ActiveView::Translate);
             }
             Message::SettingsToggleOpenAtLogin => {
                 self.config.open_at_login = !self.config.open_at_login;
-                self.persist_config_with_status("Updated Open at Login");
+                let msg = if self.config.open_at_login {
+                    "Open at Login enabled"
+                } else {
+                    "Open at Login disabled"
+                };
+                self.persist_config_with_status(msg);
+            }
+            Message::SettingsShortcutTranslateChanged(val) => {
+                self.shortcut_drafts.translate_selection = val.clone();
+                if is_valid_shortcut_draft(&val) {
+                    self.config.shortcuts.translate_selection = val.trim().to_owned();
+                    self.persist_config_with_status("Shortcut updated");
+                }
+            }
+            Message::SettingsShortcutWordbookChanged(val) => {
+                self.shortcut_drafts.open_wordbook = val.clone();
+                if is_valid_shortcut_draft(&val) {
+                    self.config.shortcuts.open_wordbook = val.trim().to_owned();
+                    self.persist_config_with_status("Shortcut updated");
+                }
+            }
+            Message::SettingsShortcutSnapOcrChanged(val) => {
+                self.shortcut_drafts.snap_ocr = val.clone();
+                if is_valid_shortcut_draft(&val) {
+                    self.config.shortcuts.snap_ocr = val.trim().to_owned();
+                    self.persist_config_with_status("Shortcut updated");
+                }
             }
             Message::SettingsSetTheme(mode) => {
                 self.config.theme = mode;
                 self.apply_dwm_theme();
-                self.persist_config_with_status("Updated theme");
+                let msg = match mode {
+                    ThemeMode::Dark => "Smoked Glass Dark applied",
+                    ThemeMode::Light => "Daylight Glass Light applied",
+                };
+                self.persist_config_with_status(msg);
             }
             Message::SettingsToggleSelectionPill => {
                 self.config.selection_pill_enabled = !self.config.selection_pill_enabled;
-                self.persist_config_with_status("Updated Selection Mini-Capsule");
+                let msg = if self.config.selection_pill_enabled {
+                    "Selection Capsule enabled"
+                } else {
+                    "Selection Capsule disabled"
+                };
+                self.persist_config_with_status(msg);
             }
             Message::SettingsToggleEdgeDockEnabled => {
                 self.config.edge_dock.enabled = !self.config.edge_dock.enabled;
-                self.persist_config_with_status("Updated Edge Dock visibility");
+                let msg = if self.config.edge_dock.enabled {
+                    "Edge Dock enabled"
+                } else {
+                    "Edge Dock hidden"
+                };
+                self.persist_config_with_status(msg);
             }
             Message::SettingsSetDockSide(side) => {
                 self.config.edge_dock.side = side;
-                self.persist_config_with_status("Updated Edge Dock side");
+                let msg = match side {
+                    DockSide::Left => "Edge Dock snapped left",
+                    DockSide::Right => "Edge Dock snapped right",
+                };
+                self.persist_config_with_status(msg);
             }
             Message::SettingsToggleIdlePeek => {
                 self.config.edge_dock.idle_edge_peek = !self.config.edge_dock.idle_edge_peek;
-                self.persist_config_with_status("Updated Idle Edge Peek");
+                let msg = if self.config.edge_dock.idle_edge_peek {
+                    "Idle Edge Peek enabled"
+                } else {
+                    "Idle Edge Peek disabled"
+                };
+                self.persist_config_with_status(msg);
             }
             Message::SettingsSetProvider(choice) => {
                 self.config.ai_provider.provider = choice.0;
-                self.persist_config_with_status("Updated translation provider");
+                self.persist_config_with_status("Translation engine updated");
             }
             Message::SettingsEndpointChanged(val) => {
                 self.config.ai_provider.endpoint = val;
-                self.persist_config_quietly();
+                self.persist_config_with_status("Endpoint updated");
             }
             Message::SettingsModelChanged(val) => {
                 self.config.ai_provider.model = val;
-                self.persist_config_quietly();
+                self.persist_config_with_status("Model updated");
             }
             Message::SettingsApiKeyChanged(val) => {
                 self.config.ai_provider.api_key = val;
-                self.persist_config_quietly();
+                self.persist_config_with_status("API key updated");
             }
             Message::KeyPressed(key, modifiers) => return self.handle_key_press(key, modifiers),
         }
@@ -694,9 +932,9 @@ impl GlossaNativeApp {
                 let _ = self.coordinator.on_explicit_show();
                 self.position_and_show(trigger);
                 if open_empty_notice {
-                    self.view = ActiveView::StatusNotice(NoticeMode::Ready);
+                    return self.switch_view(ActiveView::StatusNotice(NoticeMode::Ready));
                 } else {
-                    self.view = ActiveView::Translate;
+                    let view_task = self.switch_view(ActiveView::Translate);
                     if let Some(incoming) = text {
                         self.direction_locked = false;
                         if let Some(detected) = detect_direction_from_text(&incoming) {
@@ -704,28 +942,28 @@ impl GlossaNativeApp {
                         }
                         self.source_content = text_editor::Content::with_text(&incoming);
                         self.source_text = incoming;
-                        return self.trigger_translation_now();
+                        return Task::batch([view_task, self.trigger_translation_now()]);
                     }
+                    return view_task;
                 }
             }
             NativeShellEvent::OpenWordbook(trigger) => {
                 let _ = self.coordinator.on_explicit_show();
                 self.position_and_show(trigger);
-                self.view = ActiveView::Wordbook;
-                return self.load_wordbook_task();
+                return self.switch_view(ActiveView::Wordbook);
             }
             NativeShellEvent::OpenSettings(trigger) => {
                 let _ = self.coordinator.on_explicit_show();
                 self.position_and_show(trigger);
-                self.view = ActiveView::Settings;
+                return self.switch_view(ActiveView::Settings);
             }
             NativeShellEvent::OpenElevatedNotice(trigger) => {
                 let _ = self.coordinator.on_explicit_show();
                 self.position_and_show(trigger);
-                self.view = ActiveView::StatusNotice(NoticeMode::Elevated);
+                return self.switch_view(ActiveView::StatusNotice(NoticeMode::Elevated));
             }
             NativeShellEvent::WordSavedSilently => {
-                return self.load_wordbook_task();
+                return self.load_wordbook_first_page();
             }
             NativeShellEvent::EdgeDockPositionChanged { side, y_ratio } => {
                 self.config.edge_dock.side = side;
@@ -753,11 +991,13 @@ impl GlossaNativeApp {
         use keyboard::key::Named;
         match key {
             keyboard::Key::Named(Named::Escape) => {
-                if self.is_loading {
+                if self.view == ActiveView::Wordbook && self.wordbook_confirm_delete.is_some() {
+                    self.wordbook_confirm_delete = None;
+                } else if self.is_loading {
                     self.cancel_in_flight();
                     self.is_loading = false;
                 } else if self.view != ActiveView::Translate {
-                    self.view = ActiveView::Translate;
+                    return self.switch_view(ActiveView::Translate);
                 } else {
                     self.coordinator.on_explicit_hide(self.now_ms());
                     self.apply_native_hide();
@@ -844,17 +1084,85 @@ impl GlossaNativeApp {
         )
     }
 
-    fn load_wordbook_task(&self) -> Task<Message> {
+    fn switch_view(&mut self, target: ActiveView) -> Task<Message> {
+        self.view = target;
+        self.warning_notice = None;
+        self.wordbook_confirm_delete = None;
+        if target == ActiveView::Settings {
+            self.shortcut_drafts = self.config.shortcuts.clone();
+        }
+
+        let resize_task = if let Some(next_h) = compute_view_window_height(
+            target,
+            self.window_size.height,
+            self.compact_mode,
+            MIN_HEIGHT_PX,
+            MAX_HEIGHT_PX,
+        ) {
+            self.window_size.height = next_h;
+            if let Some(id) = self.main_window_id {
+                window::resize(id, Size::new(self.window_size.width, next_h))
+            } else {
+                Task::none()
+            }
+        } else {
+            Task::none()
+        };
+
+        if target == ActiveView::Wordbook {
+            Task::batch([resize_task, self.load_wordbook_first_page()])
+        } else {
+            resize_task
+        }
+    }
+
+    fn load_wordbook_first_page(&mut self) -> Task<Message> {
+        self.wordbook_req_seq = self.wordbook_req_seq.wrapping_add(1);
+        let req_seq = self.wordbook_req_seq;
+        self.wordbook_loading = true;
+        self.wordbook_loading_more = false;
+        self.wordbook_error = None;
+
         let state = Arc::clone(&self.state);
         let query = self.wordbook_query.clone();
         let filter = self.wordbook_filter;
         Task::perform(
             async move {
-                state
-                    .query_wordbook_page(&query, filter, Some(100), Some(0))
-                    .map(|p| (p.items, p.total_count))
+                state.query_wordbook_page(&query, filter, Some(WORDBOOK_PAGE_SIZE), Some(0))
             },
-            Message::WordbookLoaded,
+            move |result| Message::WordbookLoaded {
+                req_seq,
+                append: false,
+                result,
+            },
+        )
+    }
+
+    fn load_more_wordbook(&mut self) -> Task<Message> {
+        if self.wordbook_loading || self.wordbook_loading_more || !self.wordbook_has_more {
+            return Task::none();
+        }
+        self.wordbook_loading_more = true;
+        let req_seq = self.wordbook_req_seq;
+        let offset = self.wordbook_items.len();
+        let state = Arc::clone(&self.state);
+        let query = self.wordbook_query.clone();
+        let filter = self.wordbook_filter;
+
+        Task::perform(
+            async move {
+                state.query_wordbook_page(
+                    &query,
+                    filter,
+                    Some(WORDBOOK_PAGE_SIZE),
+                    Some(offset),
+                )
+            },
+            move |result| Message::WordbookLoaded {
+                req_seq,
+                append: true,
+                result,
+            },
         )
     }
 
@@ -1154,8 +1462,28 @@ impl GlossaNativeApp {
                     wordbook_total: self.wordbook_total,
                 },
             ),
-            ActiveView::Wordbook => self.view_wordbook(p),
-            ActiveView::Settings => self.view_settings(p),
+            ActiveView::Wordbook => wordbook::view(
+                p,
+                WordbookViewProps {
+                    query: &self.wordbook_query,
+                    filter: self.wordbook_filter,
+                    items: &self.wordbook_items,
+                    loading: self.wordbook_loading,
+                    loading_more: self.wordbook_loading_more,
+                    shimmer_phase: self.shimmer_phase,
+                    error_message: self.wordbook_error.as_deref(),
+                    select_mode: self.wordbook_select_mode,
+                    selected_ids: &self.wordbook_selected_ids,
+                    is_bulk_deleting: self.wordbook_is_bulk_deleting,
+                },
+            ),
+            ActiveView::Settings => settings::view(
+                p,
+                SettingsViewProps {
+                    config: &self.config,
+                    shortcut_drafts: &self.shortcut_drafts,
+                },
+            ),
             ActiveView::StatusNotice(mode) => status_notice::view(p, mode, None),
         };
         let footer = self.view_footer(p);
@@ -1175,6 +1503,19 @@ impl GlossaNativeApp {
             .width(Length::Fill)
             .height(Length::Fill)
             .style(window_shell_style(p));
+
+        if self.view == ActiveView::Wordbook {
+            if let Some(ref target) = self.wordbook_confirm_delete {
+                return stack![
+                    shell,
+                    wordbook::view_delete_modal(p, target),
+                    self.view_resize_overlay(),
+                ]
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into();
+            }
+        }
 
         stack![shell, self.view_resize_overlay()]
             .width(Length::Fill)
@@ -1229,15 +1570,14 @@ impl GlossaNativeApp {
             .push(text(self.header_title()).size(13.5).color(p.text_primary));
 
         if self.view == ActiveView::Wordbook {
-            let word_noun = if self.wordbook_total == 1 {
-                "word"
-            } else {
-                "words"
-            };
             left_header = left_header.push(
-                text(format!("{} {}", self.wordbook_total, word_noun))
-                    .size(12.0)
-                    .color(p.text_muted),
+                container(
+                    text(self.wordbook_total.to_string())
+                        .size(11.5)
+                        .color(p.text_muted),
+                )
+                .padding([2, 8])
+                .style(lang_pill_badge_style(p)),
             );
         }
 
@@ -1335,7 +1675,28 @@ impl GlossaNativeApp {
                 );
                 right_controls = right_controls.push(pin_btn);
             }
-            ActiveView::Wordbook | ActiveView::Settings => {}
+            ActiveView::Wordbook => {
+                let select_label = if self.wordbook_select_mode {
+                    "Done"
+                } else {
+                    "Select"
+                };
+                let select_btn = button(text(select_label).size(12))
+                    .height(28)
+                    .padding([0, 11])
+                    .style(pill_button_style(p, self.wordbook_select_mode))
+                    .on_press(Message::WordbookToggleSelectMode);
+
+                let filter_seg = segmented_pill(
+                    p,
+                    &wordbook::WORDBOOK_FILTER_OPTIONS,
+                    self.wordbook_filter,
+                    Message::WordbookFilterChanged,
+                );
+
+                right_controls = right_controls.push(select_btn).push(filter_seg);
+            }
+            ActiveView::Settings => {}
         }
 
         row![drag_title, right_controls]
@@ -1346,264 +1707,8 @@ impl GlossaNativeApp {
             .into()
     }
 
-    fn view_wordbook(&self, p: RaycastPalette) -> Element<'_, Message> {
-        let search = text_input("Search saved words...", &self.wordbook_query)
-            .padding([7, 10])
-            .size(13)
-            .style(input_style(p))
-            .on_input(Message::WordbookSearchChanged);
-
-        let all_btn = button(text("All").size(12))
-            .padding([5, 11])
-            .style(pill_button_style(p, self.wordbook_filter == WordbookFilter::All))
-            .on_press(Message::WordbookFilterChanged(WordbookFilter::All));
-        let today_btn = button(text("Today").size(12))
-            .padding([5, 11])
-            .style(pill_button_style(p, self.wordbook_filter == WordbookFilter::Today))
-            .on_press(Message::WordbookFilterChanged(WordbookFilter::Today));
-
-        let toolbar = row![
-            tinted_svg(IconKind::Search, 14.0, p.text_muted),
-            search,
-            all_btn,
-            today_btn,
-            text(format!("{} words", self.wordbook_total))
-                .size(12)
-                .color(p.text_muted),
-        ]
-        .spacing(8)
-        .align_y(Vertical::Center);
-
-        let list_body: Element<'_, Message> = if let Some(ref err) = self.wordbook_error {
-            text(err).size(13).color(p.error_text).into()
-        } else if self.wordbook_items.is_empty() {
-            container(
-                text("No saved words yet. Press Ctrl+S in Translate to save vocabulary.")
-                    .size(13)
-                    .color(p.text_muted),
-            )
-            .padding([20, 4])
-            .into()
-        } else {
-            let mut list_col = Column::new().spacing(8);
-            let mut last_bucket: Option<DateBucket> = None;
-            for entry in &self.wordbook_items {
-                if last_bucket != Some(entry.group) {
-                    last_bucket = Some(entry.group);
-                    let bucket_title = match entry.group {
-                        DateBucket::Today => "Today",
-                        DateBucket::Yesterday => "Yesterday",
-                        DateBucket::Earlier => "Earlier",
-                    };
-                    list_col = list_col.push(text(bucket_title).size(11.5).color(p.text_muted));
-                }
-                let card = container(
-                    row![
-                        column![
-                            row![
-                                text(&entry.term).size(13.5).color(p.text_primary),
-                                text(&entry.phonetic).size(12).color(p.text_muted),
-                                text(&entry.pos).size(11.5).color(p.text_muted),
-                            ]
-                            .spacing(8),
-                            text(&entry.meaning).size(13).color(p.text_source),
-                        ]
-                        .spacing(4)
-                        .width(Length::Fill),
-                        button(tinted_svg(IconKind::Trash, 13.0, p.text_muted))
-                            .padding(6)
-                            .style(ghost_button_style(p))
-                            .on_press(Message::DeleteWord(entry.id)),
-                    ]
-                    .spacing(8)
-                    .align_y(Vertical::Center),
-                )
-                .padding([10, 12])
-                .width(Length::Fill)
-                .style(card_style(p));
-                list_col = list_col.push(card);
-            }
-            list_col.into()
-        };
-
-        column![
-            toolbar,
-            scrollable(list_body)
-                .height(Length::Fill)
-                .style(scrollable_style(p)),
-        ]
-        .spacing(10)
-        .padding([12, 16])
-        .height(Length::Fill)
-        .into()
-    }
-
-    fn view_settings(&self, p: RaycastPalette) -> Element<'_, Message> {
-        let startup_row = self.settings_toggle_row(
-            p,
-            "Open at Login",
-            "Start Glossa automatically when signing into Windows",
-            self.config.open_at_login,
-            Message::SettingsToggleOpenAtLogin,
-        );
-
-        let theme_row = row![
-            column![
-                text("Appearance").size(13).color(p.text_primary),
-                text("Raycast Monochrome Smoked Glass").size(11.5).color(p.text_muted),
-            ]
-            .spacing(2)
-            .width(Length::Fill),
-            button(text("Dark").size(12))
-                .padding([5, 11])
-                .style(pill_button_style(p, self.config.theme == ThemeMode::Dark))
-                .on_press(Message::SettingsSetTheme(ThemeMode::Dark)),
-            button(text("Light").size(12))
-                .padding([5, 11])
-                .style(pill_button_style(p, self.config.theme == ThemeMode::Light))
-                .on_press(Message::SettingsSetTheme(ThemeMode::Light)),
-        ]
-        .spacing(8)
-        .align_y(Vertical::Center);
-
-        let pill_row = self.settings_toggle_row(
-            p,
-            "Selection Mini-Capsule",
-            "Show floating Translate / Save pill near text selection",
-            self.config.selection_pill_enabled,
-            Message::SettingsToggleSelectionPill,
-        );
-
-        let dock_enabled_row = self.settings_toggle_row(
-            p,
-            "Magnetic Edge Dock",
-            "Keep 44x44 floating G handle docked to screen edge",
-            self.config.edge_dock.enabled,
-            Message::SettingsToggleEdgeDockEnabled,
-        );
-
-        let dock_side_row = row![
-            text("Dock Side").size(13).color(p.text_primary),
-            horizontal_space().width(Length::Fill),
-            button(text("Dock Left").size(12))
-                .padding([5, 11])
-                .style(pill_button_style(
-                    p,
-                    self.config.edge_dock.side == DockSide::Left
-                ))
-                .on_press(Message::SettingsSetDockSide(DockSide::Left)),
-            button(text("Dock Right").size(12))
-                .padding([5, 11])
-                .style(pill_button_style(
-                    p,
-                    self.config.edge_dock.side == DockSide::Right
-                ))
-                .on_press(Message::SettingsSetDockSide(DockSide::Right)),
-        ]
-        .spacing(8)
-        .align_y(Vertical::Center);
-
-        let peek_row = self.settings_toggle_row(
-            p,
-            "Idle Edge Peek",
-            "Tuck Edge Dock 6px toward the screen border when idle",
-            self.config.edge_dock.idle_edge_peek,
-            Message::SettingsToggleIdlePeek,
-        );
-
-        let provider_picker = pick_list(
-            &PROVIDER_CHOICES[..],
-            Some(ProviderChoice(self.config.ai_provider.provider)),
-            Message::SettingsSetProvider,
-        )
-        .padding([6, 10])
-        .text_size(12.5);
-
-        let provider_row = row![
-            text("Translation Engine").size(13).color(p.text_primary),
-            horizontal_space().width(Length::Fill),
-            provider_picker,
-        ]
-        .spacing(8)
-        .align_y(Vertical::Center);
-
-        let mut settings_col = Column::new()
-            .spacing(12)
-            .push(startup_row)
-            .push(theme_row)
-            .push(pill_row)
-            .push(dock_enabled_row)
-            .push(dock_side_row)
-            .push(peek_row)
-            .push(provider_row);
-
-        if self.config.ai_provider.provider != TranslationProvider::Gtx {
-            settings_col = settings_col
-                .push(
-                    text_input("Endpoint URL", &self.config.ai_provider.endpoint)
-                        .padding([7, 10])
-                        .size(12.5)
-                        .style(input_style(p))
-                        .on_input(Message::SettingsEndpointChanged),
-                )
-                .push(
-                    text_input("Model name", &self.config.ai_provider.model)
-                        .padding([7, 10])
-                        .size(12.5)
-                        .style(input_style(p))
-                        .on_input(Message::SettingsModelChanged),
-                )
-                .push(
-                    text_input("API key (optional for Ollama)", &self.config.ai_provider.api_key)
-                        .secure(true)
-                        .padding([7, 10])
-                        .size(12.5)
-                        .style(input_style(p))
-                        .on_input(Message::SettingsApiKeyChanged),
-                );
-        }
-
-        if let Some(ref status) = self.settings_status {
-            settings_col = settings_col.push(text(status).size(12).color(p.text_muted));
-        }
-
-        container(
-            scrollable(settings_col)
-                .height(Length::Fill)
-                .style(scrollable_style(p)),
-        )
-        .padding([12, 16])
-        .height(Length::Fill)
-        .into()
-    }
-
-    fn settings_toggle_row<'a>(
-        &self,
-        p: RaycastPalette,
-        label: &'a str,
-        subtitle: &'a str,
-        checked: bool,
-        on_press: Message,
-    ) -> Element<'a, Message> {
-        row![
-            column![
-                text(label).size(13).color(p.text_primary),
-                text(subtitle).size(11.5).color(p.text_muted),
-            ]
-            .spacing(2)
-            .width(Length::Fill),
-            button(text(if checked { "Enabled" } else { "Disabled" }).size(12))
-                .padding([5, 11])
-                .style(pill_button_style(p, checked))
-                .on_press(on_press),
-        ]
-        .spacing(8)
-        .align_y(Vertical::Center)
-        .into()
-    }
-
     fn view_footer(&self, p: RaycastPalette) -> Element<'_, Message> {
-        let mut left_btns = Row::new().spacing(6).align_y(Vertical::Center);
+        let mut left_btns = Row::new().spacing(10).align_y(Vertical::Center);
 
         if self.view != ActiveView::Translate {
             left_btns = left_btns.push(circle_icon_button(
@@ -1615,6 +1720,14 @@ impl GlossaNativeApp {
                 tooltip::Position::Top,
                 Message::OpenView(ActiveView::Translate),
             ));
+            let status_msg = match self.view {
+                ActiveView::Wordbook => self.wordbook_status.as_deref(),
+                ActiveView::Settings => self.settings_status.as_deref(),
+                _ => None,
+            };
+            if let Some(status) = status_msg {
+                left_btns = left_btns.push(text(status).size(12.0).color(p.text_muted));
+            }
         } else {
             let compact_tip = if self.compact_mode {
                 "Show Quick Actions"
@@ -1853,7 +1966,10 @@ mod tests {
 
     #[test]
     fn provider_choices_cover_all_variants_without_edition_switcher() {
-        let labels: Vec<String> = PROVIDER_CHOICES.iter().map(ToString::to_string).collect();
+        let labels: Vec<String> = settings::PROVIDER_CHOICES
+            .iter()
+            .map(ToString::to_string)
+            .collect();
         assert_eq!(
             labels,
             vec![
