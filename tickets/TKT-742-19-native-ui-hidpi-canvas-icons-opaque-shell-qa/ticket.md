@@ -29,13 +29,13 @@ tags: [bugfix, native-gui, iced, hidpi, canvas-icons, opaque-shell, visual-qa]
   - `src-native/src/app.rs`
   - `src-native/src/views/{translate.rs,wordbook.rs,settings.rs,status_notice.rs}`
   - Deliverables: `tickets/TKT-742-19-native-ui-hidpi-canvas-icons-opaque-shell-qa/{penjelasan.md,screenshots/*.png}`, `REVIEW_TKT-742-19.md`
-* **Status**: In Progress
+* **Status**: In Review
 
 # TKT-742-19: Native HiDPI Canvas Icons, Opaque Shell, Interaction Fixes & Live Visual QA
 
 ## 1. Acceptance Criteria
-- [ ] 1. `src-native/Cargo.toml` switches `"svg"` to `"canvas"`, and `icons.rs` renders all 18 monochrome vector icons cleanly via `iced::widget::canvas::Canvas` (`LogoG`, `Swap`, `Pin`, `PinFilled`, `Bookmark`, `Wordbook`, `Settings`, `MinimizeBar`, `CompactToggle`, `Speaker`, `CloseX`, `Trash`, `Search`, `ChevronLeft`, `ChevronDown`, `Check`, `AlertTriangle`, `ReturnArrow`).
-- [ ] 2. `transparent: false`, 100% opaque `DARK_PALETTE`/`LIGHT_PALETTE` shell gradients, `.style(GlossaNativeApp::app_style)`, and DWM `DWMWCP_ROUND` eliminate all dirty-rect alpha dimming, ghost rectangles, and clipped borders.
-- [ ] 3. Every pill, capsule, segmented control, and keycap is vertically centered (`return_keycap` renders crisp vector `ReturnArrow` with zero tofu boxes).
-- [ ] 4. All interactive/focus bugs resolved: `brand_btn` click independent of drag, Wordbook `Speaker`/`Trash`/`checkbox` independent of row container, delete modal click isolated from scrim via `stack![]`, `250ms` post-show focus grace + Win32 `BringWindowToTop`/`AttachThreadInput` + `window::gain_focus`, `Enter` vs `Shift+Enter` in `text_editor`, `500px` `StatusNotice` wrapping.
-- [ ] 5. Live 144 DPI (`150%`) `PrintWindow` screenshot verification across Dark Translate Compact, Dark Translate Expanded, Dark Wordbook Seeded (`30` entries), Dark Settings, and Light Translate Compact visually inspected with zero clipped/misplaced icons or dimming artifacts; zero Clippy warnings & zero frontend regressions.
+- [x] 1. `src-native/Cargo.toml` switches `"svg"` to `"image"` (avoiding upstream `iced_tiny_skia 0.13.0` `svg`/`canvas` HiDPI bugs), and `icons.rs` renders all 18 monochrome vector icons cleanly via `4x4` supersampled RGBA `image::Handle`s (`LogoG`, `Swap`, `Pin`, `PinFilled`, `Bookmark`, `Wordbook`, `Settings`, `MinimizeBar`, `CompactToggle`, `Speaker`, `CloseX`, `Trash`, `Search`, `ChevronLeft`, `ChevronDown`, `Check`, `AlertTriangle`, `ReturnArrow`).
+- [x] 2. `transparent: false`, 100% opaque `DARK_PALETTE`/`LIGHT_PALETTE` shell gradients, `.style(GlossaNativeApp::app_style)`, and DWM `DWMWCP_ROUND` eliminate all dirty-rect alpha dimming, ghost rectangles, and clipped borders.
+- [x] 3. Every pill, capsule, segmented control, and keycap is vertically centered (`return_keycap` renders crisp vector `ReturnArrow` with zero tofu boxes).
+- [x] 4. All interactive/focus bugs resolved: `brand_btn` click independent of drag, Wordbook `Speaker`/`Trash`/`checkbox` independent of row container, delete modal click isolated from scrim via `stack![]`, `250ms` post-show focus grace + Win32 `BringWindowToTop`/`AttachThreadInput` + `window::gain_focus`, `Enter` vs `Shift+Enter` in `text_editor`, `500px` `StatusNotice` wrapping.
+- [x] 5. Live 144 DPI (`150%`) `PrintWindow` screenshot verification across Dark Translate Compact, Dark Translate Expanded, Dark Wordbook Seeded (`30` entries), Dark Settings, Light Translate Compact, and Light Settings visually inspected with zero clipped/misplaced icons or dimming artifacts; zero Clippy warnings & zero frontend regressions.

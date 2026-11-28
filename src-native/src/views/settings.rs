@@ -312,9 +312,9 @@ pub fn view<'a>(p: RaycastPalette, props: SettingsViewProps<'a>) -> Element<'a, 
         appearance_section,
         engine_section,
     ]
-    .spacing(16)
+    .spacing(12)
     .padding(Padding {
-        top: 14.0,
+        top: 12.0,
         right: 16.0,
         bottom: 16.0,
         left: 16.0,

@@ -7,7 +7,7 @@ publish = false
 
 [dependencies]
 glossa-core = { path = "../crates/glossa-core" }
-iced = { version = "0.13", default-features = false, features = ["tiny-skia", "tokio", "svg", "advanced"] }
+iced = { version = "0.13", default-features = false, features = ["tiny-skia", "tokio", "image", "advanced"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

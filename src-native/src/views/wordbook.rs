@@ -4,8 +4,8 @@ use std::collections::BTreeSet;
 
 use iced::alignment::{Horizontal, Vertical};
 use iced::widget::{
-    button, checkbox, column, container, horizontal_space, mouse_area, row, scrollable, text,
-    text_input, tooltip, vertical_space, Column, Row,
+    button, checkbox, column, container, horizontal_space, mouse_area, row, scrollable, stack,
+    text, text_input, tooltip, vertical_space, Column, Row,
 };
 use iced::{Element, Length, Padding};
 
@@ -19,7 +19,7 @@ use crate::theme::{
     danger_pill_button_style, divider_style, error_card_style, ghost_button_style,
     hidden_scrollable_style, lang_pill_badge_style, modal_card_style, modal_scrim_style,
     pane_icon_button_style, pill_button_style, skeleton_bar_style, split_pane_style,
-    tooltip_style, RaycastPalette,
+    tooltip_style, wordbook_row_container_style, RaycastPalette,
 };
 use crate::views::translate::{shimmer_alpha, OutputScrollMetrics};
 
@@ -232,10 +232,16 @@ pub fn view<'a>(p: RaycastPalette, props: WordbookViewProps<'a>) -> Element<'a, 
     // 2. Multi-select bulk action bar shown only when select_mode is active.
     if props.select_mode {
         let selected_count = props.selected_ids.len();
-        let mut select_all_btn = button(text("Select All").size(12))
-            .height(28)
-            .padding([0, 11])
-            .style(pill_button_style(p, false));
+        let mut select_all_btn = button(
+            container(text("Select All").size(12))
+                .height(Length::Fill)
+                .padding([0, 11])
+                .align_x(Horizontal::Center)
+                .align_y(Vertical::Center),
+        )
+        .height(28)
+        .padding(0)
+        .style(pill_button_style(p, false));
         if !props.items.is_empty() {
             select_all_btn = select_all_btn.on_press(Message::WordbookSelectAll);
         }
@@ -247,11 +253,17 @@ pub fn view<'a>(p: RaycastPalette, props: WordbookViewProps<'a>) -> Element<'a, 
 
         if selected_count > 0 {
             left_bulk = left_bulk.push(
-                button(text("Clear").size(12))
-                    .height(28)
-                    .padding([0, 11])
-                    .style(pill_button_style(p, false))
-                    .on_press(Message::WordbookClearSelection),
+                button(
+                    container(text("Clear").size(12))
+                        .height(Length::Fill)
+                        .padding([0, 11])
+                        .align_x(Horizontal::Center)
+                        .align_y(Vertical::Center),
+                )
+                .height(28)
+                .padding(0)
+                .style(pill_button_style(p, false))
+                .on_press(Message::WordbookClearSelection),
             );
         }
 
@@ -261,19 +273,31 @@ pub fn view<'a>(p: RaycastPalette, props: WordbookViewProps<'a>) -> Element<'a, 
                 .color(p.text_muted),
         );
 
-        let mut delete_selected_btn = button(text("Delete Selected").size(12))
-            .height(28)
-            .padding([0, 11])
-            .style(danger_pill_button_style(p));
+        let mut delete_selected_btn = button(
+            container(text("Delete Selected").size(12))
+                .height(Length::Fill)
+                .padding([0, 11])
+                .align_x(Horizontal::Center)
+                .align_y(Vertical::Center),
+        )
+        .height(28)
+        .padding(0)
+        .style(danger_pill_button_style(p));
         if selected_count > 0 && !props.is_bulk_deleting {
             delete_selected_btn = delete_selected_btn.on_press(Message::WordbookPromptBulkDelete);
         }
 
-        let done_btn = button(text("Done").size(12))
-            .height(28)
-            .padding([0, 11])
-            .style(pill_button_style(p, false))
-            .on_press(Message::WordbookToggleSelectMode);
+        let done_btn = button(
+            container(text("Done").size(12))
+                .height(Length::Fill)
+                .padding([0, 11])
+                .align_x(Horizontal::Center)
+                .align_y(Vertical::Center),
+        )
+        .height(28)
+        .padding(0)
+        .style(pill_button_style(p, false))
+        .on_press(Message::WordbookToggleSelectMode);
 
         let bulk_bar = container(
             row![
@@ -339,11 +363,17 @@ pub fn view<'a>(p: RaycastPalette, props: WordbookViewProps<'a>) -> Element<'a, 
             if has_active_filter {
                 empty_col = empty_col.push(
                     container(
-                        button(text("Show All Words").size(12.0).color(p.text_primary))
-                            .height(28)
-                            .padding([0, 14])
-                            .style(pill_button_style(p, false))
-                            .on_press(Message::WordbookResetFilters),
+                        button(
+                            container(text("Show All Words").size(12.0).color(p.text_primary))
+                                .height(Length::Fill)
+                                .padding([0, 14])
+                                .align_x(Horizontal::Center)
+                                .align_y(Vertical::Center),
+                        )
+                        .height(28)
+                        .padding(0)
+                        .style(pill_button_style(p, false))
+                        .on_press(Message::WordbookResetFilters),
                     )
                     .padding(Padding {
                         top: 6.0,
@@ -544,22 +574,21 @@ fn wordbook_entry_row<'a>(
                 left: 0.0,
             }),
         );
+        let text_select_btn = button(text_block)
+            .padding(0)
+            .width(Length::Fill)
+            .style(command_row_button_style(p, false))
+            .on_press(Message::WordbookToggleSelectRow(entry_id));
+        row_content = row_content.push(text_select_btn).push(right_actions);
+    } else {
+        row_content = row_content.push(text_block).push(right_actions);
     }
 
-    row_content = row_content.push(text_block).push(right_actions);
-
-    let row_btn = button(row_content)
+    container(row_content)
         .padding([9, 12])
         .width(Length::Fill)
-        .style(command_row_button_style(p, select_mode && is_checked));
-
-    if select_mode {
-        row_btn
-            .on_press(Message::WordbookToggleSelectRow(entry.id))
-            .into()
-    } else {
-        row_btn.on_press(Message::Noop).into()
-    }
+        .style(wordbook_row_container_style(p, select_mode && is_checked))
+        .into()
 }
 
 pub fn view_delete_modal<'a>(
@@ -584,18 +613,24 @@ pub fn view_delete_modal<'a>(
     };
 
     let cancel_btn = button(
-        row![text("Cancel").size(12), keycap(p, "Esc")]
-            .spacing(6)
-            .align_y(Vertical::Center),
+        container(
+            row![text("Cancel").size(12), keycap(p, "Esc")]
+                .spacing(6)
+                .align_y(Vertical::Center),
+        )
+        .height(Length::Fill)
+        .padding([0, 11])
+        .align_x(Horizontal::Center)
+        .align_y(Vertical::Center),
     )
     .height(28)
-    .padding([0, 11])
+    .padding(0)
     .style(pill_button_style(p, false))
     .on_press(Message::WordbookCancelDelete);
 
     let delete_btn = button(
         container(text("Delete").size(12))
-            .height(28)
+            .height(Length::Fill)
             .padding([0, 12])
             .align_x(Horizontal::Center)
             .align_y(Vertical::Center),
@@ -604,6 +639,14 @@ pub fn view_delete_modal<'a>(
     .padding(0)
     .style(danger_pill_button_style(p))
     .on_press(Message::WordbookConfirmDelete);
+
+    let backdrop = mouse_area(
+        container(horizontal_space().width(Length::Fill).height(Length::Fill))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .style(modal_scrim_style(p)),
+    )
+    .on_press(Message::WordbookCancelDelete);
 
     let card = mouse_area(
         container(
@@ -629,17 +672,17 @@ pub fn view_delete_modal<'a>(
     )
     .on_press(Message::Noop);
 
-    mouse_area(
-        container(card)
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .padding(16)
-            .align_x(Horizontal::Center)
-            .align_y(Vertical::Center)
-            .style(modal_scrim_style(p)),
-    )
-    .on_press(Message::WordbookCancelDelete)
-    .into()
+    let centered_card = container(card)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .padding(16)
+        .align_x(Horizontal::Center)
+        .align_y(Vertical::Center);
+
+    stack![backdrop, centered_card]
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into()
 }
 
 fn hairline_divider<'a>(p: RaycastPalette) -> Element<'a, Message> {

@@ -24,12 +24,13 @@ fn main() -> iced::Result {
     )
     .subscription(GlossaNativeApp::subscription)
     .theme(GlossaNativeApp::theme)
+    .style(GlossaNativeApp::app_style)
     .window(window::Settings {
         size: Size::new(INITIAL_WIDTH_PX, COMPACT_HEIGHT_PX),
         min_size: Some(Size::new(MIN_WIDTH_PX, MIN_HEIGHT_PX)),
         max_size: Some(Size::new(MAX_WIDTH_PX, MAX_HEIGHT_PX)),
         decorations: false,
-        transparent: true,
+        transparent: false,
         resizable: true,
         visible: false,
         exit_on_close_request: false,
