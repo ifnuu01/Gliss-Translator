@@ -316,60 +316,185 @@
           <p>Native Win32 overlays, deterministic anchoring, and zero low-level global hooks.</p>
         </div>
 
-        <div class="features-grid">
-          <article class="feature-card">
-            <svg class="feature-icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <rect x="3" y="7" width="18" height="10" rx="5"></rect>
-              <line x1="9" y1="12" x2="15" y2="12"></line>
-            </svg>
-            <h3>Selection Mini-Capsule</h3>
-            <p>A non-activating 34px Win32 Direct2D capsule appears beneath highlighted text via UIAutomation and out-of-context SetWinEventHook.</p>
-          </article>
+        <div class="bento-stack">
+          <!-- Row 1: 3fr / 2fr -->
+          <div class="bento-row bento-row--3-2">
+            <article class="bento-card">
+              <div class="bento-copy">
+                <h3>Selection Mini-Capsule</h3>
+                <p>Highlight text in any Windows 11 app and a non-activating 34px capsule surfaces right beneath your cursor.</p>
+              </div>
+              <div class="bento-stage bento-stage--tl" aria-hidden="true">
+                <div class="mini-editor">
+                  <div class="mini-editor-bar">
+                    <span class="mini-dot"></span>
+                    <span class="mini-dot"></span>
+                    <span class="mini-dot"></span>
+                    <span class="mini-editor-file">extractor.rs</span>
+                  </div>
+                  <div class="mini-editor-body">
+                    <span>Win32 selection uses </span><mark class="mini-highlight">out-of-context</mark><span> SetWinEventHook + UIAutomation.</span>
+                  </div>
+                  <div class="mini-capsule-float">
+                    <span class="mini-capsule-g">
+                      <svg width="12" height="12" viewBox="2.5 3 17.5 18" fill="none">
+                        <path fill="currentColor" fill-rule="evenodd" clip-rule="evenodd" d="M6.5 3H19.5L16.7 6.2H7.8L5.8 8.5V15.5L7.8 17.8H16.2V13.6H11.6L13.8 10.6H19.5V19.2L17.2 21H6.5L2.8 16.8V7.2L6.5 3Z"/>
+                      </svg>
+                    </span>
+                    <span class="mini-capsule-item mini-capsule-item--primary">Translate</span>
+                    <span class="mini-capsule-key">Alt+Q</span>
+                    <span class="mini-capsule-sep"></span>
+                    <span class="mini-capsule-item">Save Word</span>
+                  </div>
+                </div>
+              </div>
+            </article>
 
-          <article class="feature-card">
-            <svg class="feature-icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <rect x="3" y="4" width="18" height="16" rx="2"></rect>
-              <path d="M15 9h6v6h-6a3 3 0 0 1 0-6z"></path>
-            </svg>
-            <h3>Magnetic Edge Dock</h3>
-            <p>Always-on-top 44x44 tab snapped quietly inside the left or right monitor work area with a 6px idle edge peek.</p>
-          </article>
+            <article class="bento-card">
+              <div class="bento-copy">
+                <h3>Magnetic Edge Dock</h3>
+                <p>An always-on-top 44x44 Win32 Direct2D tab snapped quietly inside your monitor edge.</p>
+              </div>
+              <div class="bento-stage bento-stage--tr" aria-hidden="true">
+                <div class="mini-desktop-wall">
+                  <div class="mini-dock-cluster">
+                    <span class="mini-dock-tooltip">Click to open &middot; Alt+Q</span>
+                    <span class="mini-edge-dock">
+                      <svg width="16" height="16" viewBox="2.5 3 17.5 18" fill="none">
+                        <path fill="#F5F5F5" fill-rule="evenodd" clip-rule="evenodd" d="M6.5 3H19.5L16.7 6.2H7.8L5.8 8.5V15.5L7.8 17.8H16.2V13.6H11.6L13.8 10.6H19.5V19.2L17.2 21H6.5L2.8 16.8V7.2L6.5 3Z"/>
+                      </svg>
+                    </span>
+                  </div>
+                  <div class="mini-wall-meta">rcWork clamped &middot; 6px idle peek</div>
+                </div>
+              </div>
+            </article>
+          </div>
 
-          <article class="feature-card">
-            <svg class="feature-icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <polyline points="16 18 22 12 16 6"></polyline>
-              <polyline points="8 6 2 12 8 18"></polyline>
-            </svg>
-            <h3>Tech-Safe Code Shield</h3>
-            <p>Keeps inline backticks, camelCase, snake_case, CLI flags, file paths, and URLs untouched while translating surrounding prose.</p>
-          </article>
+          <!-- Row 2: 1fr / 1fr -->
+          <div class="bento-row bento-row--1-1">
+            <article class="bento-card">
+              <div class="bento-copy">
+                <h3>Local SQLite Wordbook</h3>
+                <p>Save words or highlighted sub-phrases to %APPDATA%\Glossa\wordbook.db and search them offline.</p>
+              </div>
+              <div class="bento-stage bento-stage--tl" aria-hidden="true">
+                <div class="mini-wb-shell">
+                  <div class="mini-wb-search">
+                    <span>Search saved words...</span>
+                    <span class="mini-wb-seg">
+                      <span class="mini-wb-seg-active">All</span>
+                      <span>Today</span>
+                    </span>
+                  </div>
+                  <div class="mini-wb-bucket">Today</div>
+                  <div class="mini-wb-list">
+                    <div class="mini-wb-row mini-wb-row--active">
+                      <span class="mini-wb-term">out-of-context hook</span>
+                      <span class="mini-wb-def">hook di luar konteks proses</span>
+                    </div>
+                    <div class="mini-wb-row">
+                      <span class="mini-wb-term">snapped inside rcWork</span>
+                      <span class="mini-wb-def">menempel di area kerja monitor</span>
+                    </div>
+                    <div class="mini-wb-row">
+                      <span class="mini-wb-term">idle suspension</span>
+                      <span class="mini-wb-def">penangguhan saat diam</span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </article>
 
-          <article class="feature-card">
-            <svg class="feature-icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="M4 7V4h3M20 7V4h-3M4 17v3h3M20 17v3h-3"></path>
-              <rect x="8" y="9" width="8" height="6" rx="1"></rect>
-            </svg>
-            <h3>Offline Snap OCR</h3>
-            <p>Press Alt+Shift+Q to select any region across images, dialogs, or locked PDFs and extract text offline via Windows.Media.Ocr.</p>
-          </article>
+            <article class="bento-card">
+              <div class="bento-copy">
+                <h3>Tech-Safe Code Shield</h3>
+                <p>Keeps inline code, camelCase, snake_case, CLI flags, and URLs untouched across translations.</p>
+              </div>
+              <div class="bento-stage bento-stage--tr" aria-hidden="true">
+                <div class="mini-shield-shell">
+                  <div class="mini-shield-top">
+                    <span class="mini-shield-dir">EN -&gt; ID</span>
+                    <span class="rc-header-capsule">
+                      <span>Tech-Safe</span>
+                      <span class="rc-switch-track" data-checked="true">
+                        <span class="rc-switch-thumb"></span>
+                      </span>
+                    </span>
+                  </div>
+                  <div class="mini-shield-lines">
+                    <div class="mini-shield-line">
+                      <span class="mini-shield-tag">SRC</span>
+                      <span>Run <code class="mini-code">cargo clippy</code> with <code class="mini-code">--manifest-path</code> first.</span>
+                    </div>
+                    <div class="mini-shield-line">
+                      <span class="mini-shield-tag">OUT</span>
+                      <span>Jalankan <code class="mini-code">cargo clippy</code> dengan <code class="mini-code">--manifest-path</code> dulu.</span>
+                    </div>
+                  </div>
+                  <div class="mini-shield-foot">Protected tokens restored verbatim</div>
+                </div>
+              </div>
+            </article>
+          </div>
 
-          <article class="feature-card">
-            <svg class="feature-icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <ellipse cx="12" cy="5" rx="8" ry="3"></ellipse>
-              <path d="M4 5v14c0 1.66 3.58 3 8 3s8-1.34 8-3V5"></path>
-              <path d="M4 12c0 1.66 3.58 3 8 3s8-1.34 8-3"></path>
-            </svg>
-            <h3>Local SQLite Wordbook</h3>
-            <p>Search saved vocabulary from %APPDATA%\Glossa\wordbook.db across Today, Yesterday, and Earlier buckets with plain JSON export.</p>
-          </article>
+          <!-- Row 3: 2fr / 3fr -->
+          <div class="bento-row bento-row--2-3">
+            <article class="bento-card">
+              <div class="bento-copy">
+                <h3>Offline Snap OCR</h3>
+                <p>Press Alt+Shift+Q to drag across images, dialogs, or locked PDFs with offline Windows.Media.Ocr.</p>
+              </div>
+              <div class="bento-stage bento-stage--tr" aria-hidden="true">
+                <div class="mini-ocr-backdrop">
+                  <div class="mini-ocr-rect">
+                    <span class="mini-ocr-handle mini-ocr-handle--tl"></span>
+                    <span class="mini-ocr-handle mini-ocr-handle--tr"></span>
+                    <span class="mini-ocr-handle mini-ocr-handle--bl"></span>
+                    <span class="mini-ocr-handle mini-ocr-handle--br"></span>
+                    <span class="mini-ocr-sample">ERR_CONNECTION_REFUSED: port 1420</span>
+                  </div>
+                  <div class="mini-ocr-pill">Windows.Media.Ocr &middot; Offline</div>
+                </div>
+              </div>
+            </article>
 
-          <article class="feature-card">
-            <svg class="feature-icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path>
-            </svg>
-            <h3>Private &amp; Lightweight</h3>
-            <p>Zero global keyloggers, zero foreground app tracking, copy-only output, 2.64 MiB installer, and automatic idle WebView2 suspend.</p>
-          </article>
+            <article class="bento-card">
+              <div class="bento-copy">
+                <h3>Private &amp; Lightweight</h3>
+                <p>Engineered in Rust and Win32 with zero global keyloggers, zero app tracking, and copy-only output.</p>
+              </div>
+              <div class="bento-stage bento-stage--tl" aria-hidden="true">
+                <div class="mini-specs-shell">
+                  <div class="mini-specs-grid">
+                    <div class="mini-spec-cell">
+                      <span class="mini-spec-val">2.64 MiB</span>
+                      <span class="mini-spec-lbl">NSIS Installer</span>
+                    </div>
+                    <div class="mini-spec-cell">
+                      <span class="mini-spec-val">7.35 MiB</span>
+                      <span class="mini-spec-lbl">Portable .exe</span>
+                    </div>
+                    <div class="mini-spec-cell">
+                      <span class="mini-spec-val">0 Hooks</span>
+                      <span class="mini-spec-lbl">No WH_*_LL</span>
+                    </div>
+                    <div class="mini-spec-cell">
+                      <span class="mini-spec-val">TrySuspend</span>
+                      <span class="mini-spec-lbl">Idle WebView2 Sleep</span>
+                    </div>
+                  </div>
+                  <div class="mini-shortcuts-strip">
+                    <span class="mini-sc"><span class="raycast-keycap">Alt</span><span class="raycast-keycap">Q</span></span>
+                    <span class="mini-sc"><span class="raycast-keycap">Alt</span><span class="raycast-keycap">W</span></span>
+                    <span class="mini-sc"><span class="raycast-keycap">Alt</span><span class="raycast-keycap">Shift</span><span class="raycast-keycap">Q</span></span>
+                    <span class="mini-sc"><span class="raycast-keycap">Ctrl</span><span class="raycast-keycap">S</span></span>
+                    <span class="mini-sc"><span class="raycast-keycap">&#8629;</span></span>
+                  </div>
+                </div>
+              </div>
+            </article>
+          </div>
         </div>
       </div>
     </section>
