@@ -16,14 +16,17 @@ use std::collections::{HashMap, VecDeque};
 use std::future::Future;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use tokio_util::sync::CancellationToken;
 
 use crate::config::{
-    normalize_language_code, AiProviderConfig, Direction, ReplyTone, TranslationProvider,
-    DEFAULT_SECONDARY_TARGET_LANG,
+    normalize_language_code, AiProviderConfig, Direction, GlossaryRule, ReplyTone,
+    TranslationProvider, DEFAULT_SECONDARY_TARGET_LANG,
 };
-use crate::ipc::{ErrorCode, GlossaError, LexiconInfo, TranslateRequest, TranslateResponse};
+use crate::ipc::{
+    ErrorCode, GlossaError, InspectWordResponse, LexiconInfo, TranslateRequest, TranslateResponse,
+};
 use crate::translator::gtx_client::{GtxClient, GtxOutput};
 use crate::translator::llm_client::LlmClient;
 
@@ -357,16 +360,36 @@ impl TranslatorService {
         direction_locked_by_user: bool,
         secondary_target_lang: &str,
     ) -> Result<TranslateResponse, GlossaError> {
+        self.translate_with_glossary(
+            req,
+            ai_config,
+            direction_locked_by_user,
+            secondary_target_lang,
+            &[],
+        )
+        .await
+    }
+
+    /// Runs the full multi-language translation pipeline with user `custom_glossary` rules.
+    pub async fn translate_with_glossary(
+        &self,
+        req: TranslateRequest,
+        ai_config: &AiProviderConfig,
+        direction_locked_by_user: bool,
+        secondary_target_lang: &str,
+        custom_glossary: &[GlossaryRule],
+    ) -> Result<TranslateResponse, GlossaError> {
         let gtx = self.gtx.clone();
         let llm = self.llm.clone();
         let cfg = ai_config.clone();
         let preserve_placeholders = req.tech_safe;
 
-        self.translate_with_langs_runner(
+        self.translate_with_langs_and_glossary_runner(
             req,
             ai_config,
             direction_locked_by_user,
             secondary_target_lang,
+            custom_glossary,
             move |payload, src, tgt, tone| {
                 let gtx = gtx.clone();
                 let llm = llm.clone();
@@ -402,6 +425,124 @@ impl TranslatorService {
             },
         )
         .await
+    }
+
+    /// Inspects a single clicked word cleanly WITHOUT cancelling an in-flight main translation.
+    pub async fn inspect_single_word(
+        &self,
+        word: &str,
+        source_lang: &str,
+        target_lang: &str,
+        ai_config: &AiProviderConfig,
+    ) -> Result<InspectWordResponse, GlossaError> {
+        let gtx = self.gtx.clone();
+        let llm = self.llm.clone();
+        let cfg = ai_config.clone();
+
+        self.inspect_single_word_with_runner(
+            word,
+            source_lang,
+            target_lang,
+            ai_config,
+            move |payload, src, tgt| {
+                let gtx = gtx.clone();
+                let llm = llm.clone();
+                let cfg = cfg.clone();
+                async move {
+                    match cfg.provider {
+                        TranslationProvider::Gtx => {
+                            Ok(gtx.translate_langs(&payload, &src, &tgt).await?.into())
+                        }
+                        TranslationProvider::OpenaiCompatible
+                        | TranslationProvider::Gemini
+                        | TranslationProvider::Ollama => {
+                            let translated_text = llm
+                                .translate_with_tone_langs(
+                                    &payload,
+                                    &src,
+                                    &tgt,
+                                    ReplyTone::Casual,
+                                    &cfg,
+                                    false,
+                                )
+                                .await?;
+                            Ok(ProviderTranslation {
+                                translated_text,
+                                phonetic: None,
+                                part_of_speech: None,
+                                detected_source_lang: (src != "auto").then_some(src),
+                                lexicon: None,
+                            })
+                        }
+                    }
+                }
+            },
+        )
+        .await
+    }
+
+    /// Inspects a single word using an injected runner and independent timeout, bypassing
+    /// [`CancellationRegistry`] so active main translations stay intact.
+    pub async fn inspect_single_word_with_runner<F, Fut>(
+        &self,
+        word: &str,
+        source_lang: &str,
+        target_lang: &str,
+        ai_config: &AiProviderConfig,
+        runner: F,
+    ) -> Result<InspectWordResponse, GlossaError>
+    where
+        F: Fn(String, String, String) -> Fut,
+        Fut: Future<Output = Result<ProviderTranslation, GlossaError>>,
+    {
+        let cleaned = sanitizer::clean_source_text(word);
+        let clean_word = cleaned.trim();
+        if clean_word.is_empty() {
+            return Err(GlossaError::new(
+                ErrorCode::EmptyInput,
+                "Word to inspect cannot be empty.",
+            ));
+        }
+
+        let norm_src = normalize_language_code(source_lang, true).unwrap_or_else(|| "auto".to_owned());
+        let norm_tgt = normalize_language_code(target_lang, false).unwrap_or_else(|| "en".to_owned());
+        let cache_key = TranslationCacheKey::for_langs(
+            ai_config,
+            &norm_src,
+            &norm_tgt,
+            false,
+            clean_word,
+            ReplyTone::Casual,
+        );
+        let raw_output = match self.cache_get(&cache_key) {
+            Some(cached) => cached,
+            None => {
+                let fetched = tokio::time::timeout(
+                    Duration::from_secs(10),
+                    runner(clean_word.to_owned(), norm_src.clone(), norm_tgt.clone()),
+                )
+                .await
+                .map_err(|_| {
+                    GlossaError::new(
+                        ErrorCode::Network,
+                        "Word inspect timed out. Please try again.",
+                    )
+                })??;
+                self.cache_insert(cache_key, fetched.clone());
+                fetched
+            }
+        };
+
+        Ok(InspectWordResponse {
+            word: clean_word.to_owned(),
+            translated_text: raw_output.translated_text,
+            phonetic: raw_output.phonetic,
+            part_of_speech: raw_output.part_of_speech,
+            detected_source_lang: raw_output
+                .detected_source_lang
+                .or_else(|| (norm_src != "auto").then_some(norm_src)),
+            effective_target_lang: Some(norm_tgt),
+        })
     }
 
     /// Executes the deterministic pipeline with an injected async provider runner using default
@@ -465,6 +606,31 @@ impl TranslatorService {
         F: Fn(String, String, String, ReplyTone) -> Fut,
         Fut: Future<Output = Result<ProviderTranslation, GlossaError>>,
     {
+        self.translate_with_langs_and_glossary_runner(
+            req,
+            ai_config,
+            direction_locked_by_user,
+            secondary_target_lang,
+            &[],
+            runner,
+        )
+        .await
+    }
+
+    /// Executes the full multi-language pipeline with custom glossary protection.
+    pub async fn translate_with_langs_and_glossary_runner<F, Fut>(
+        &self,
+        req: TranslateRequest,
+        ai_config: &AiProviderConfig,
+        direction_locked_by_user: bool,
+        secondary_target_lang: &str,
+        custom_glossary: &[GlossaryRule],
+        runner: F,
+    ) -> Result<TranslateResponse, GlossaError>
+    where
+        F: Fn(String, String, String, ReplyTone) -> Fut,
+        Fut: Future<Output = Result<ProviderTranslation, GlossaError>>,
+    {
         if req.text.trim().is_empty() {
             return Err(GlossaError::new(
                 ErrorCode::EmptyInput,
@@ -481,7 +647,7 @@ impl TranslatorService {
         }
 
         let protected = if req.tech_safe {
-            Some(tech_shield::protect_tokens(&cleaned))
+            Some(tech_shield::protect_tokens_with_glossary(&cleaned, custom_glossary))
         } else {
             None
         };
@@ -1333,5 +1499,70 @@ mod tests {
         assert_eq!(resp_id.effective_target_lang.as_deref(), Some("en"));
         assert_eq!(resp_id.detected_direction, Some(Direction::IdEn));
         assert_eq!(resp_id.translated_text, "Hey, I can't check the logs now.");
+    }
+
+    #[tokio::test]
+    async fn inspect_single_word_does_not_cancel_inflight_translation_and_custom_glossary_applies() {
+        let service = TranslatorService::new().expect("service");
+        let cfg = AiProviderConfig::default();
+
+        let started = Arc::new(tokio::sync::Notify::new());
+        let started_signal = Arc::clone(&started);
+        let release = Arc::new(tokio::sync::Notify::new());
+        let release_signal = Arc::clone(&release);
+
+        let rules = vec![GlossaryRule {
+            term: "retry handler".to_owned(),
+            replacement: "Handler Ulang".to_owned(),
+        }];
+        let service_clone = service.clone();
+        let cfg_clone = cfg.clone();
+        let main_task = tokio::spawn(async move {
+            service_clone
+                .translate_with_langs_and_glossary_runner(
+                    sample_req(700, "Check the retry handler first."),
+                    &cfg_clone,
+                    true,
+                    "en",
+                    &rules,
+                    move |masked, _, _, _| {
+                        let s = Arc::clone(&started_signal);
+                        let r = Arc::clone(&release_signal);
+                        async move {
+                            s.notify_one();
+                            r.notified().await;
+                            Ok(ProviderTranslation {
+                                translated_text: masked.replace("Check the", "Periksa"),
+                                ..Default::default()
+                            })
+                        }
+                    },
+                )
+                .await
+        });
+
+        started.notified().await;
+        assert_eq!(service.registry().active_req_id(), Some(700));
+
+        // Inspecting a clicked word concurrently MUST NOT cancel active_req_id 700.
+        let inspected = service
+            .inspect_single_word_with_runner("Periksa", "id", "en", &cfg, |word, _, _| async move {
+                Ok(ProviderTranslation {
+                    translated_text: format!("Check ({word})"),
+                    phonetic: Some("/pə.rik.sa/".to_owned()),
+                    part_of_speech: Some("verb".to_owned()),
+                    detected_source_lang: Some("id".to_owned()),
+                    ..Default::default()
+                })
+            })
+            .await
+            .expect("inspect succeeds");
+        assert_eq!(inspected.word, "Periksa");
+        assert_eq!(inspected.translated_text, "Check (Periksa)");
+        assert_eq!(service.registry().active_req_id(), Some(700));
+
+        release.notify_one();
+        let main_resp = main_task.await.expect("join").expect("main succeeds");
+        assert!(main_resp.translated_text.contains("Handler Ulang"));
     }
 }

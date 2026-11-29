@@ -22,6 +22,16 @@ pub const DEFAULT_TARGET_LANG: &str = "id";
 pub const DEFAULT_SECONDARY_TARGET_LANG: &str = "en";
 pub const DEFAULT_OCR_LANGUAGE: &str = "auto";
 pub const MAX_RECENT_LANGUAGES: usize = 6;
+pub const MAX_CUSTOM_GLOSSARY_RULES: usize = 200;
+
+/// User-defined Tech-Safe glossary rule protecting `term` verbatim or normalizing it to `replacement`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GlossaryRule {
+    pub term: String,
+    #[serde(default)]
+    pub replacement: String,
+}
 
 /// Metadata for a curated translation language supported by Glossa.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -486,6 +496,8 @@ pub struct AppConfig {
     pub edge_dock: EdgeDockConfig,
     pub shortcuts: ShortcutConfig,
     pub ai_provider: AiProviderConfig,
+    #[serde(default)]
+    pub custom_glossary: Vec<GlossaryRule>,
 }
 
 impl Default for AppConfig {
@@ -505,6 +517,7 @@ impl Default for AppConfig {
             edge_dock: EdgeDockConfig::default(),
             shortcuts: ShortcutConfig::default(),
             ai_provider: AiProviderConfig::default(),
+            custom_glossary: Vec::new(),
         }
     }
 }
@@ -559,6 +572,26 @@ impl AppConfig {
             trimmed_ocr.to_owned()
         };
 
+        let mut custom_glossary = Vec::new();
+        let mut seen_terms = std::collections::HashSet::new();
+        for rule in &self.custom_glossary {
+            let clean_term = rule.term.split_whitespace().collect::<Vec<_>>().join(" ");
+            if clean_term.is_empty() {
+                continue;
+            }
+            let key = clean_term.to_lowercase();
+            if !seen_terms.insert(key) {
+                continue;
+            }
+            custom_glossary.push(GlossaryRule {
+                term: clean_term,
+                replacement: rule.replacement.trim().to_owned(),
+            });
+            if custom_glossary.len() >= MAX_CUSTOM_GLOSSARY_RULES {
+                break;
+            }
+        }
+
         Self {
             edge_dock: self.edge_dock.sanitized(),
             default_direction,
@@ -567,6 +600,7 @@ impl AppConfig {
             secondary_target_lang,
             recent_languages,
             ocr_language,
+            custom_glossary,
             ..self.clone()
         }
     }
@@ -925,5 +959,40 @@ mod tests {
         assert_eq!(cfg.secondary_target_lang, "zh-CN");
         assert_eq!(cfg.ocr_language, "auto");
         assert_eq!(cfg.recent_languages, vec!["ja", "en", "fr", "es", "de", "ko"]);
+        assert!(cfg.custom_glossary.is_empty());
+    }
+
+    #[test]
+    fn custom_glossary_sanitizes_deduplicates_and_caps_at_200_rules() {
+        let mut raw_rules = vec![
+            GlossaryRule {
+                term: "  Glossa   Engine  ".to_owned(),
+                replacement: " Glossa Core ".to_owned(),
+            },
+            GlossaryRule {
+                term: "glossa engine".to_owned(),
+                replacement: "DuplicateIgnored".to_owned(),
+            },
+            GlossaryRule {
+                term: "   ".to_owned(),
+                replacement: "ignored".to_owned(),
+            },
+        ];
+        for i in 0..250 {
+            raw_rules.push(GlossaryRule {
+                term: format!("Term{i}"),
+                replacement: String::new(),
+            });
+        }
+
+        let cfg = AppConfig {
+            custom_glossary: raw_rules,
+            ..AppConfig::default()
+        }
+        .sanitized();
+
+        assert_eq!(cfg.custom_glossary.len(), MAX_CUSTOM_GLOSSARY_RULES);
+        assert_eq!(cfg.custom_glossary[0].term, "Glossa Engine");
+        assert_eq!(cfg.custom_glossary[0].replacement, "Glossa Core");
     }
 }

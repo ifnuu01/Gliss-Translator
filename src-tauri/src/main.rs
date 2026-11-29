@@ -1313,6 +1313,7 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             ipc::translate_text,
+            ipc::inspect_word,
             ipc::cancel_translation,
             ipc::copy_clean_text,
             ipc::save_word,

@@ -15,6 +15,7 @@ import { ScrollMaskArea } from "../components/ScrollMaskArea";
 import {
   cancelTranslation,
   copyCleanText,
+  inspectWord,
   minimizeToEdgeDock,
   normalizeGlossaError,
   saveWord,
@@ -33,6 +34,7 @@ import { matchesShortcutEvent } from "../lib/shortcuts";
 import type {
   AppConfig,
   Direction,
+  InspectWordResponse,
   LexiconInfo,
   ReplyTone,
   TranslatePreferencePatch,
@@ -375,6 +377,50 @@ function truncateCodepoints(input: string, maxChars: number): string {
   return chars.slice(0, maxChars).join("");
 }
 
+function extractWordFromTargetEvent(
+  container: HTMLElement | undefined,
+  event: MouseEvent,
+): string {
+  const sel = typeof window !== "undefined" ? window.getSelection() : null;
+  if (sel && sel.rangeCount > 0 && container) {
+    const selectedText = sel.toString().trim();
+    const anchor = sel.anchorNode;
+    if (
+      selectedText.length > 0 &&
+      !/\s/.test(selectedText) &&
+      anchor !== null &&
+      container.contains(anchor)
+    ) {
+      return selectedText.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, "");
+    }
+  }
+
+  if (
+    typeof document !== "undefined" &&
+    typeof document.caretRangeFromPoint === "function" &&
+    container
+  ) {
+    const range = document.caretRangeFromPoint(event.clientX, event.clientY);
+    const node = range?.startContainer;
+    if (node && node.nodeType === Node.TEXT_NODE && container.contains(node)) {
+      const content = node.textContent ?? "";
+      let start = Math.max(0, Math.min(range.startOffset, content.length));
+      let end = start;
+      const isWordChar = (ch: string): boolean => /[\p{L}\p{N}'-]/u.test(ch);
+      while (start > 0 && isWordChar(content[start - 1] ?? "")) {
+        start -= 1;
+      }
+      while (end < content.length && isWordChar(content[end] ?? "")) {
+        end += 1;
+      }
+      return content
+        .slice(start, end)
+        .replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, "");
+    }
+  }
+  return "";
+}
+
 function prefersReducedMotion(): boolean {
   return (
     typeof window !== "undefined" &&
@@ -475,6 +521,13 @@ export const TranslateView: Component<TranslateViewProps> = (props) => {
   const [lastPos, setLastPos] = createSignal<string | undefined>(undefined);
   const [lastLexicon, setLastLexicon] = createSignal<LexiconInfo | undefined>(undefined);
   const [lexiconExpanded, setLexiconExpanded] = createSignal<boolean>(false);
+  const [inspectState, setInspectState] = createSignal<{
+    word: string;
+    loading: boolean;
+    result?: InspectWordResponse;
+    error?: string;
+    saved?: boolean;
+  } | null>(null);
 
   const [isLoading, setIsLoading] = createSignal<boolean>(false);
   const [activeReqId, setActiveReqId] = createSignal<number | null>(null);
@@ -490,6 +543,7 @@ export const TranslateView: Component<TranslateViewProps> = (props) => {
   let windowRef: HTMLDivElement | undefined;
   let textareaRef: HTMLTextAreaElement | undefined;
   let currentReqId = 0;
+  let inspectReqSeq = 0;
   let debounceTimer: ReturnType<typeof setTimeout> | undefined;
   let swapTimer: ReturnType<typeof setTimeout> | undefined;
   let copyTimer: ReturnType<typeof setTimeout> | undefined;
@@ -708,6 +762,8 @@ export const TranslateView: Component<TranslateViewProps> = (props) => {
     setLastPos(undefined);
     setLastLexicon(undefined);
     setLexiconExpanded(false);
+    inspectReqSeq += 1;
+    setInspectState(null);
     setDetectedSourceLang(undefined);
     setEffectiveTargetLang(undefined);
     setErrorMessage(null);
@@ -776,6 +832,8 @@ export const TranslateView: Component<TranslateViewProps> = (props) => {
       setLastPos(undefined);
       setLastLexicon(undefined);
       setLexiconExpanded(false);
+      inspectReqSeq += 1;
+      setInspectState(null);
       setDetectedSourceLang(undefined);
       setEffectiveTargetLang(undefined);
       setErrorMessage(null);
@@ -1091,6 +1149,81 @@ export const TranslateView: Component<TranslateViewProps> = (props) => {
     }
   };
 
+  const closeInspectPopover = (): void => {
+    inspectReqSeq += 1;
+    setInspectState(null);
+  };
+
+  const handleInspectWord = async (rawWord: string): Promise<void> => {
+    const cleanWord = rawWord.trim();
+    if (cleanWord.length === 0) {
+      return;
+    }
+    const reqSeq = ++inspectReqSeq;
+    const inspectSrc = resolvedEffectiveTarget();
+    const fallbackTarget = resolvedSourceForSave();
+    const inspectTgt =
+      fallbackTarget === inspectSrc
+        ? inspectSrc === "en"
+          ? "id"
+          : "en"
+        : fallbackTarget;
+
+    setInspectState({ word: cleanWord, loading: true });
+
+    try {
+      const result = await inspectWord(cleanWord, inspectSrc, inspectTgt);
+      if (reqSeq !== inspectReqSeq) {
+        return;
+      }
+      setInspectState({ word: cleanWord, loading: false, result });
+    } catch (err: unknown) {
+      if (reqSeq !== inspectReqSeq) {
+        return;
+      }
+      setInspectState({
+        word: cleanWord,
+        loading: false,
+        error: normalizeGlossaError(err).message,
+      });
+    }
+  };
+
+  const handleSaveInspectedWord = async (): Promise<void> => {
+    const cur = inspectState();
+    if (!cur || !cur.result) {
+      return;
+    }
+    const inspectSrc = resolvedEffectiveTarget();
+    const fallbackTarget = resolvedSourceForSave();
+    const inspectTgt =
+      fallbackTarget === inspectSrc
+        ? inspectSrc === "en"
+          ? "id"
+          : "en"
+        : fallbackTarget;
+
+    try {
+      await saveWord(
+        cur.word,
+        cur.result.translatedText,
+        cur.result.phonetic,
+        cur.result.partOfSpeech,
+        cur.result.detectedSourceLang ?? inspectSrc,
+        cur.result.effectiveTargetLang ?? inspectTgt,
+      );
+      if (props.onWordSaved) {
+        props.onWordSaved();
+      } else {
+        setLocalSavedDelta((count) => count + 1);
+      }
+      setInspectState((prev) => (prev ? { ...prev, saved: true } : prev));
+      announce(`Saved "${cur.word}" to Wordbook`);
+    } catch (err: unknown) {
+      announce(normalizeGlossaError(err).message);
+    }
+  };
+
   const handleSpeakTarget = (): void => {
     const text = translatedText().trim();
     if (text.length === 0) {
@@ -1264,6 +1397,13 @@ export const TranslateView: Component<TranslateViewProps> = (props) => {
         return;
       }
 
+      if (inspectState() !== null && event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        closeInspectPopover();
+        return;
+      }
+
       if ((event.ctrlKey || event.metaKey) && lowerKey === "s") {
         event.preventDefault();
         void handleSaveWord();
@@ -1329,6 +1469,19 @@ export const TranslateView: Component<TranslateViewProps> = (props) => {
     <div
       ref={(el) => {
         windowRef = el;
+      }}
+      onMouseDown={(event) => {
+        if (inspectState() === null) {
+          return;
+        }
+        const target = event.target instanceof Element ? event.target : null;
+        if (
+          target?.closest('[data-testid="word-inspect-popover"]') ||
+          target?.closest('[data-testid="translate-target-text"]')
+        ) {
+          return;
+        }
+        closeInspectPopover();
       }}
       class="raycast-window w-full h-full flex flex-col overflow-hidden text-left"
     >
@@ -1538,7 +1691,33 @@ export const TranslateView: Component<TranslateViewProps> = (props) => {
                         <p
                           data-testid="translate-target-text"
                           dir="auto"
-                          class="rc-swap-fade whitespace-pre-wrap text-left text-[15px] leading-[1.62] font-normal tracking-[-0.008em]"
+                          title="Double-click or Alt+Click any word to inspect"
+                          onDblClick={(event) => {
+                            if (translatedText().length === 0) {
+                              return;
+                            }
+                            const picked = extractWordFromTargetEvent(
+                              event.currentTarget,
+                              event,
+                            );
+                            if (picked.length > 0) {
+                              void handleInspectWord(picked);
+                            }
+                          }}
+                          onClick={(event) => {
+                            if (!event.altKey || translatedText().length === 0) {
+                              return;
+                            }
+                            const picked = extractWordFromTargetEvent(
+                              event.currentTarget,
+                              event,
+                            );
+                            if (picked.length > 0) {
+                              event.preventDefault();
+                              void handleInspectWord(picked);
+                            }
+                          }}
+                          class="rc-swap-fade whitespace-pre-wrap text-left text-[15px] leading-[1.62] font-normal tracking-[-0.008em] cursor-text"
                           style={{
                             color: translatedText()
                               ? "var(--text-primary)"
@@ -1638,6 +1817,88 @@ export const TranslateView: Component<TranslateViewProps> = (props) => {
             </div>
           </div>
         </div>
+
+        <Show when={!isShortWindow() ? inspectState() : undefined}>
+          {(inspected) => (
+            <div
+              data-testid="word-inspect-popover"
+              role="dialog"
+              aria-label={`Inspect ${inspected().word}`}
+              class="raycast-split-pane px-3.5 py-2.5 mt-2.5 shrink-0 flex items-center justify-between gap-3"
+            >
+              <div class="min-w-0 flex-1 space-y-0.5">
+                <div class="flex items-center gap-1.5 flex-wrap">
+                  <span
+                    data-testid="inspect-word-term"
+                    class="text-[12.5px] font-medium"
+                    style={{ color: "var(--text-primary)" }}
+                  >
+                    {inspected().word}
+                  </span>
+                  <Show when={(inspected().result?.phonetic ?? "").trim().length > 0}>
+                    <span
+                      class="text-[11px] font-mono"
+                      style={{ color: "var(--text-muted)" }}
+                    >
+                      {inspected().result?.phonetic}
+                    </span>
+                  </Show>
+                  <Show when={(inspected().result?.partOfSpeech ?? "").trim().length > 0}>
+                    <span class="raycast-lang-pill">
+                      {inspected().result?.partOfSpeech}
+                    </span>
+                  </Show>
+                </div>
+                <Show when={!inspected().loading} fallback={<p class="text-xs" style={{ color: "var(--text-muted)" }}>Inspecting word...</p>}>
+                  <Show
+                    when={inspected().error}
+                    fallback={
+                      <p
+                        data-testid="inspect-word-meaning"
+                        dir="auto"
+                        class="text-xs leading-relaxed break-words"
+                        style={{ color: "var(--text-muted)" }}
+                      >
+                        {inspected().result?.translatedText}
+                      </p>
+                    }
+                  >
+                    {(errMsg) => (
+                      <p class="text-xs" style={{ color: "var(--error-text)" }}>
+                        {errMsg()}
+                      </p>
+                    )}
+                  </Show>
+                </Show>
+              </div>
+
+              <div class="flex items-center gap-1.5 shrink-0">
+                <Show when={inspected().result}>
+                  <button
+                    type="button"
+                    data-testid="inspect-save-word-btn"
+                    onClick={() => {
+                      void handleSaveInspectedWord();
+                    }}
+                    class="rc-pill-btn"
+                    data-active={String(Boolean(inspected().saved))}
+                  >
+                    {inspected().saved ? "Saved" : "Save Word"}
+                  </button>
+                </Show>
+                <button
+                  type="button"
+                  data-testid="inspect-close-btn"
+                  aria-label="Close word inspect"
+                  onClick={closeInspectPopover}
+                  class="rc-pill-btn"
+                >
+                  Close
+                </button>
+              </div>
+            </div>
+          )}
+        </Show>
 
         <Show
           when={!isLoading() && !isShortWindow() ? lastLexicon() : undefined}

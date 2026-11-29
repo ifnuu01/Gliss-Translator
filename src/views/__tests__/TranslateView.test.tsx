@@ -984,4 +984,66 @@ describe("TranslateView & StatusNoticeView", () => {
       "id",
     );
   });
+
+  it("inspects clicked word inline without disturbing main text or cancelling Escape isolation, and saves inspected word", async () => {
+    vi.spyOn(ipc, "translateText").mockImplementation(async (req) => ({
+      reqId: req.reqId,
+      translatedText: "Halo dunia besar.",
+      detectedDirection: "en-id",
+      detectedSourceLang: "en",
+      effectiveTargetLang: "id",
+    }));
+    const inspectSpy = vi.spyOn(ipc, "inspectWord").mockResolvedValue({
+      word: "dunia",
+      translatedText: "world",
+      phonetic: "/du.ni.a/",
+      partOfSpeech: "noun",
+      detectedSourceLang: "id",
+      effectiveTargetLang: "en",
+    });
+    const saveSpy = vi.spyOn(ipc, "saveWord");
+
+    const { getByTestId, queryByTestId } = render(() => (
+      <TranslateView initialText="Hello big world." />
+    ));
+    await flushMicrotasks();
+
+    const targetEl = getByTestId("translate-target-text");
+    const textNode = targetEl.firstChild as Text;
+    expect(textNode).toBeTruthy();
+
+    // Select word `"dunia"` inside target text (mirrors browser Double-Click selection)
+    const range = document.createRange();
+    range.setStart(textNode, 5);
+    range.setEnd(textNode, 10);
+    const sel = window.getSelection();
+    sel?.removeAllRanges();
+    sel?.addRange(range);
+
+    fireEvent.dblClick(targetEl);
+    await flushMicrotasks();
+
+    expect(inspectSpy).toHaveBeenCalledWith("dunia", "id", "en");
+    expect(getByTestId("word-inspect-popover")).toBeTruthy();
+    expect(getByTestId("inspect-word-term").textContent).toBe("dunia");
+    expect(getByTestId("inspect-word-meaning").textContent).toBe("world");
+    expect(targetEl.textContent).toBe("Halo dunia besar.");
+
+    // Save Word from popover persists the inspected word
+    fireEvent.click(getByTestId("inspect-save-word-btn"));
+    await flushMicrotasks();
+    expect(saveSpy).toHaveBeenCalledWith(
+      "dunia",
+      "world",
+      "/du.ni.a/",
+      "noun",
+      "id",
+      "en",
+    );
+
+    // Escape closes ONLY the inspect popover without clearing source/target text
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(queryByTestId("word-inspect-popover")).toBeNull();
+    expect(targetEl.textContent).toBe("Halo dunia besar.");
+  });
 });

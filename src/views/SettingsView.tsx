@@ -32,6 +32,7 @@ import {
   type AppConfig,
   type DockSide,
   type EdgeDockConfig,
+  type GlossaryRule,
   type OcrLanguageInfo,
   type ShortcutConfig,
   type ThemeMode,
@@ -75,6 +76,7 @@ function cloneConfig(cfg: AppConfig): AppConfig {
     edgeDock: { ...cfg.edgeDock },
     shortcuts: { ...cfg.shortcuts },
     aiProvider: { ...cfg.aiProvider },
+    customGlossary: (cfg.customGlossary ?? []).map((rule) => ({ ...rule })),
   };
 }
 
@@ -92,6 +94,9 @@ export const SettingsView: Component<SettingsViewProps> = (props) => {
   const [statusMessage, setStatusMessage] = createSignal("");
   const [errorMessage, setErrorMessage] = createSignal<string | null>(null);
   const [ocrLanguages, setOcrLanguages] = createSignal<OcrLanguageInfo[]>([]);
+  const [glossaryTerm, setGlossaryTerm] = createSignal("");
+  const [glossaryReplacement, setGlossaryReplacement] = createSignal("");
+  const [glossaryError, setGlossaryError] = createSignal<string | null>(null);
 
   let isDisposed = false;
   let userMutatedBeforeLoad = false;
@@ -172,6 +177,50 @@ export const SettingsView: Component<SettingsViewProps> = (props) => {
     if (dockErr && !isDisposed) {
       setErrorMessage(dockErr);
     }
+  };
+
+  const handleAddGlossaryRule = (): void => {
+    const normalizedTerm = glossaryTerm().trim().replace(/\s+/g, " ");
+    const normalizedReplacement = glossaryReplacement().trim();
+    if (normalizedTerm.length === 0) {
+      setGlossaryError("Glossary term cannot be empty.");
+      return;
+    }
+
+    const existing = config().customGlossary ?? [];
+    if (existing.length >= 200) {
+      setGlossaryError("Glossary limit of 200 rules reached.");
+      return;
+    }
+
+    const lowerTerm = normalizedTerm.toLowerCase();
+    if (existing.some((rule) => rule.term.toLowerCase() === lowerTerm)) {
+      setGlossaryError(`Rule for "${normalizedTerm}" already exists.`);
+      return;
+    }
+
+    setGlossaryError(null);
+    setGlossaryTerm("");
+    setGlossaryReplacement("");
+    const nextRules: GlossaryRule[] = [
+      ...existing,
+      { term: normalizedTerm, replacement: normalizedReplacement },
+    ];
+    void persistConfig(
+      { ...config(), customGlossary: nextRules },
+      `Added glossary rule "${normalizedTerm}"`,
+    );
+  };
+
+  const handleRemoveGlossaryRule = (idx: number): void => {
+    const existing = config().customGlossary ?? [];
+    const removed = existing[idx];
+    const nextRules = existing.filter((_, i) => i !== idx);
+    setGlossaryError(null);
+    void persistConfig(
+      { ...config(), customGlossary: nextRules },
+      removed ? `Removed glossary rule "${removed.term}"` : "Glossary updated",
+    );
   };
 
   const updateShortcut = (
@@ -737,7 +786,7 @@ export const SettingsView: Component<SettingsViewProps> = (props) => {
           </div>
         </div>
 
-        {/* Translation Engine / Optional AI Provider */}
+        {/* Languages & OCR */}
         <div class="space-y-1.5">
           <div
             class="px-2 text-[11.5px] font-medium"
@@ -841,6 +890,119 @@ export const SettingsView: Component<SettingsViewProps> = (props) => {
                 </For>
               </select>
             </div>
+          </div>
+        </div>
+
+        {/* Custom Tech-Safe Glossary */}
+        <div class="space-y-1.5">
+          <div
+            class="px-2 text-[11.5px] font-medium"
+            style={{ color: "var(--text-muted)" }}
+          >
+            Custom Glossary
+          </div>
+          <div class="raycast-split-pane p-3 space-y-2.5">
+            <p class="text-xs" style={{ color: "var(--text-muted)" }}>
+              Protect domain terms verbatim or map them to preferred replacements when Tech-Safe is on
+            </p>
+            <div class="flex items-center gap-2 flex-wrap">
+              <input
+                type="text"
+                data-testid="settings-glossary-term"
+                aria-label="Glossary term"
+                value={glossaryTerm()}
+                placeholder="Term to protect (e.g. Glossa Core)"
+                onInput={(event) => {
+                  setGlossaryTerm(event.currentTarget.value);
+                  setGlossaryError(null);
+                }}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter") {
+                    event.preventDefault();
+                    handleAddGlossaryRule();
+                  }
+                }}
+                class="rc-clean-input flex-1 min-w-[140px] h-8 px-2.5 rounded-[8px] border text-xs focus:outline-none"
+                style={{
+                  "background-color": "var(--lang-pill-bg)",
+                  "border-color": "var(--interactive-rim)",
+                  color: "var(--text-primary)",
+                }}
+              />
+              <input
+                type="text"
+                data-testid="settings-glossary-replacement"
+                aria-label="Preferred replacement"
+                value={glossaryReplacement()}
+                placeholder="Preferred translation (optional)"
+                onInput={(event) => setGlossaryReplacement(event.currentTarget.value)}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter") {
+                    event.preventDefault();
+                    handleAddGlossaryRule();
+                  }
+                }}
+                class="rc-clean-input flex-1 min-w-[140px] h-8 px-2.5 rounded-[8px] border text-xs focus:outline-none"
+                style={{
+                  "background-color": "var(--lang-pill-bg)",
+                  "border-color": "var(--interactive-rim)",
+                  color: "var(--text-primary)",
+                }}
+              />
+              <button
+                type="button"
+                data-testid="settings-glossary-add-btn"
+                onClick={handleAddGlossaryRule}
+                class="rc-pill-btn shrink-0"
+              >
+                Add Rule
+              </button>
+            </div>
+
+            <Show when={glossaryError()}>
+              {(errMsg) => (
+                <p
+                  role="alert"
+                  data-testid="settings-glossary-error"
+                  class="text-xs"
+                  style={{ color: "var(--error-text)" }}
+                >
+                  {errMsg()}
+                </p>
+              )}
+            </Show>
+
+            <Show when={(config().customGlossary ?? []).length > 0}>
+              <div
+                data-testid="settings-glossary-list"
+                class="pt-2 border-t space-y-1.5"
+                style={{ "border-color": "var(--divider)" }}
+              >
+                <For each={config().customGlossary ?? []}>
+                  {(rule, idx) => (
+                    <div class="flex items-center justify-between gap-2 text-xs">
+                      <div class="flex items-center gap-1.5 min-w-0">
+                        <span class="raycast-lang-pill truncate">{rule.term}</span>
+                        <span style={{ color: "var(--text-muted)" }}>
+                          {rule.replacement.trim().length > 0
+                            ? `-> ${rule.replacement}`
+                            : "Keep original"}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        data-testid={`settings-glossary-remove-${idx()}`}
+                        aria-label={`Remove glossary rule ${rule.term}`}
+                        onClick={() => handleRemoveGlossaryRule(idx())}
+                        class="rc-pill-btn shrink-0"
+                      >
+                        Remove
+                      </button>
+                    </div>
+                  )}
+                </For>
+              </div>
+            </Show>
           </div>
         </div>
 

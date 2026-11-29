@@ -4,6 +4,8 @@
 //! (`camelCase`, `PascalCase`, `snake_case`, `SCREAMING_SNAKE`), and curated software engineering
 //! glossary phrases using dynamically disambiguated placeholders (`<__GL_0__>`, `<__GL_1__>`, ...).
 
+use crate::config::GlossaryRule;
+
 const DEFAULT_PREFIX: &str = "__GL_";
 
 /// Curated software engineering glossary terms ordered longest-first for greedy matching.
@@ -52,7 +54,108 @@ impl ProtectedText {
 /// Scans `text` in a single linear pass and replaces technical tokens with collision-free
 /// indexed placeholders such as `<__GL_0__>`.
 pub fn protect_tokens(text: &str) -> ProtectedText {
+    protect_tokens_with_glossary(text, &[])
+}
+
+#[derive(Debug, Clone)]
+struct PreparedCustomRule {
+    term_lower: String,
+    term_chars: usize,
+    replacement: String,
+    starts_alnum: bool,
+    ends_alnum: bool,
+}
+
+fn prepare_custom_rules(custom_glossary: &[GlossaryRule]) -> Vec<PreparedCustomRule> {
+    let mut prepared: Vec<PreparedCustomRule> = custom_glossary
+        .iter()
+        .filter_map(|rule| {
+            let normalized = rule.term.split_whitespace().collect::<Vec<_>>().join(" ");
+            if normalized.is_empty() {
+                return None;
+            }
+            let first = normalized.chars().next()?;
+            let last = normalized.chars().last()?;
+            let term_chars = normalized.chars().count();
+            Some(PreparedCustomRule {
+                term_lower: normalized.to_lowercase(),
+                term_chars,
+                replacement: rule.replacement.trim().to_owned(),
+                starts_alnum: first.is_alphanumeric(),
+                ends_alnum: last.is_alphanumeric(),
+            })
+        })
+        .collect();
+    prepared.sort_by(|a, b| {
+        b.term_chars
+            .cmp(&a.term_chars)
+            .then_with(|| b.term_lower.len().cmp(&a.term_lower.len()))
+    });
+    prepared
+}
+
+fn scan_custom_glossary_term(
+    text: &str,
+    start: usize,
+    prev: Option<char>,
+    rules: &[PreparedCustomRule],
+) -> Option<(usize, String)> {
+    if rules.is_empty() {
+        return None;
+    }
+    let rest = &text[start..];
+    for rule in rules {
+        if rule.starts_alnum {
+            if !is_word_boundary(prev) {
+                continue;
+            }
+        } else if !is_token_boundary(prev) {
+            continue;
+        }
+
+        let mut iter = rest.char_indices();
+        let mut end_rel = None;
+        for count in 1..=rule.term_chars {
+            match iter.next() {
+                Some((idx, ch)) => {
+                    if count == rule.term_chars {
+                        end_rel = Some(idx + ch.len_utf8());
+                    }
+                }
+                None => break,
+            }
+        }
+        let Some(end) = end_rel else {
+            continue;
+        };
+
+        let candidate = &rest[..end];
+        if candidate.to_lowercase() != rule.term_lower {
+            continue;
+        }
+
+        if rule.ends_alnum {
+            let next = rest[end..].chars().next();
+            if !(is_word_end_boundary(next) && next != Some('-')) {
+                continue;
+            }
+        }
+
+        let restored = if rule.replacement.is_empty() {
+            candidate.to_owned()
+        } else {
+            rule.replacement.clone()
+        };
+        return Some((start + end, restored));
+    }
+    None
+}
+
+/// Scans `text` in a single linear pass, applying user `custom_glossary` rules before built-in
+/// glossary rules, and replaces protected tokens with collision-free placeholders.
+pub fn protect_tokens_with_glossary(text: &str, custom_glossary: &[GlossaryRule]) -> ProtectedText {
     let prefix = choose_safe_prefix(text);
+    let prepared_rules = prepare_custom_rules(custom_glossary);
     let mut masked = String::with_capacity(text.len());
     let mut tokens = Vec::new();
     let bytes = text.as_bytes();
@@ -105,7 +208,16 @@ pub fn protect_tokens(text: &str) -> ProtectedText {
             }
         }
 
-        // 6. Curated developer glossary phrases (case-insensitive, whole-word).
+        // 6a. User custom glossary rules (longest-first, overrides built-in glossary).
+        if let Some((end, replacement)) =
+            scan_custom_glossary_term(text, i, prev, &prepared_rules)
+        {
+            push_placeholder(&mut masked, &mut tokens, &prefix, &replacement);
+            i = end;
+            continue;
+        }
+
+        // 6b. Curated developer glossary phrases (case-insensitive, whole-word).
         if is_word_boundary(prev) {
             if let Some(end) = scan_glossary_term(text, i) {
                 push_placeholder(&mut masked, &mut tokens, &prefix, &text[i..end]);
@@ -757,5 +869,38 @@ mod tests {
             let protected = protect_tokens(sample);
             assert_eq!(restore_tokens(&protected.masked_text, &protected), sample);
         }
+    }
+
+    #[test]
+    fn custom_glossary_supports_longest_first_overrides_replacements_and_utf8() {
+        let rules = vec![
+            GlossaryRule {
+                term: "Glossa".to_owned(),
+                replacement: String::new(),
+            },
+            GlossaryRule {
+                term: "Glossa Core".to_owned(),
+                replacement: "Inti Glossa".to_owned(),
+            },
+            GlossaryRule {
+                term: "retry handler".to_owned(),
+                replacement: "penangan retry khusus".to_owned(),
+            },
+            GlossaryRule {
+                term: "Café Latte".to_owned(),
+                replacement: "Kopi Susu".to_owned(),
+            },
+        ];
+
+        let input = "Glossa Core handles retry handler and café latte with Glossa!";
+        let protected = protect_tokens_with_glossary(input, &rules);
+        assert_eq!(
+            protected.tokens,
+            vec!["Inti Glossa", "penangan retry khusus", "Kopi Susu", "Glossa"]
+        );
+        assert_eq!(
+            restore_tokens(&protected.masked_text, &protected),
+            "Inti Glossa handles penangan retry khusus and Kopi Susu with Glossa!"
+        );
     }
 }

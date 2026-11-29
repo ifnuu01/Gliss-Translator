@@ -15,6 +15,18 @@ pub async fn translate_text(
 }
 
 #[tauri::command]
+pub async fn inspect_word(
+    state: State<'_, AppState>,
+    word: String,
+    source_lang: Option<String>,
+    target_lang: Option<String>,
+) -> Result<InspectWordResponse, GlossaError> {
+    state
+        .inspect_word(&word, source_lang.as_deref(), target_lang.as_deref())
+        .await
+}
+
+#[tauri::command]
 pub fn cancel_translation(state: State<'_, AppState>, req_id: u64) {
     let _ = state.translator().cancel(req_id);
 }

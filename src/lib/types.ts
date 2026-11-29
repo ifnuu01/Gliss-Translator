@@ -119,6 +119,20 @@ export interface AiProviderConfig {
   apiKey: string;
 }
 
+export interface GlossaryRule {
+  term: string;
+  replacement: string;
+}
+
+export interface InspectWordResponse {
+  word: string;
+  translatedText: string;
+  phonetic?: string;
+  partOfSpeech?: string;
+  detectedSourceLang?: string;
+  effectiveTargetLang?: string;
+}
+
 export interface AppConfig {
   openAtLogin: boolean;
   theme: ThemeMode;
@@ -134,6 +148,7 @@ export interface AppConfig {
   edgeDock: EdgeDockConfig;
   shortcuts: ShortcutConfig;
   aiProvider: AiProviderConfig;
+  customGlossary?: GlossaryRule[];
 }
 
 export type GlossaErrorCode =
@@ -184,6 +199,7 @@ export function createDefaultConfig(): AppConfig {
       model: "llama3.2",
       apiKey: "",
     },
+    customGlossary: [],
   };
 }
 

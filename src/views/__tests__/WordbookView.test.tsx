@@ -912,4 +912,41 @@ describe("SettingsView", () => {
       expect(importSpy).toHaveBeenCalledWith(payloadJson);
     });
   });
+
+  it("adds, deduplicates, persists, and removes Custom Glossary rules in SettingsView", async () => {
+    const saveConfigSpy = vi.spyOn(ipc, "saveConfig");
+    render(() => <SettingsView config={createDefaultConfig()} onBack={vi.fn()} />);
+
+    const termInput = screen.getByTestId("settings-glossary-term") as HTMLInputElement;
+    const replInput = screen.getByTestId("settings-glossary-replacement") as HTMLInputElement;
+    const addBtn = screen.getByTestId("settings-glossary-add-btn");
+
+    fireEvent.input(termInput, { target: { value: "Glossa Core" } });
+    fireEvent.input(replInput, { target: { value: "Inti Glossa" } });
+    fireEvent.click(addBtn);
+
+    await waitFor(() => {
+      expect(saveConfigSpy).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          customGlossary: [{ term: "Glossa Core", replacement: "Inti Glossa" }],
+        }),
+      );
+      expect(screen.getByTestId("settings-glossary-list")).toBeTruthy();
+    });
+
+    // Reject case-insensitive duplicate cleanly
+    fireEvent.input(termInput, { target: { value: "glossa core" } });
+    fireEvent.click(addBtn);
+    expect((await screen.findByTestId("settings-glossary-error")).textContent).toContain(
+      "already exists",
+    );
+
+    // Remove rule persists empty customGlossary
+    fireEvent.click(screen.getByTestId("settings-glossary-remove-0"));
+    await waitFor(() => {
+      expect(saveConfigSpy).toHaveBeenLastCalledWith(
+        expect.objectContaining({ customGlossary: [] }),
+      );
+    });
+  });
 });

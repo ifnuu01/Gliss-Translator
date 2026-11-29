@@ -172,6 +172,21 @@ pub struct ImportWordbookResult {
     pub updated: usize,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InspectWordResponse {
+    pub word: String,
+    pub translated_text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub phonetic: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub part_of_speech: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detected_source_lang: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effective_target_lang: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DueReviewPayload {
@@ -552,12 +567,39 @@ impl AppState {
         let snapshot = self.config_snapshot();
         let direction_locked = req.direction_locked;
         self.translator()
-            .translate_with_secondary(
+            .translate_with_glossary(
                 req,
                 &snapshot.ai_provider,
                 direction_locked,
                 &snapshot.secondary_target_lang,
+                &snapshot.custom_glossary,
             )
+            .await
+    }
+
+    pub async fn inspect_word(
+        &self,
+        word: &str,
+        source_lang: Option<&str>,
+        target_lang: Option<&str>,
+    ) -> Result<InspectWordResponse, GlossaError> {
+        require_text(word, "Word")?;
+        let snapshot = self.config_snapshot();
+        let src = source_lang
+            .and_then(|s| normalize_language_code(s, true))
+            .unwrap_or_else(|| "auto".to_owned());
+        let mut tgt = target_lang
+            .and_then(|t| normalize_language_code(t, false))
+            .unwrap_or_else(|| snapshot.secondary_target_lang.clone());
+        if src != "auto" && src == tgt {
+            tgt = if tgt == "en" {
+                "id".to_owned()
+            } else {
+                "en".to_owned()
+            };
+        }
+        self.translator()
+            .inspect_single_word(word, &src, &tgt, &snapshot.ai_provider)
             .await
     }
 

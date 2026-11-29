@@ -8,6 +8,7 @@ import {
   type GlossaError,
   type GlossaErrorCode,
   type ImportWordbookResult,
+  type InspectWordResponse,
   type MasteryFilter,
   type OcrLanguageInfo,
   type ReviewRating,
@@ -757,6 +758,41 @@ export async function translateText(req: TranslateRequest): Promise<TranslateRes
     return buildMockTranslation(req);
   }
   return runIpc<TranslateResponse>("translate_text", { req });
+}
+
+export async function inspectWord(
+  word: string,
+  sourceLang?: string,
+  targetLang?: string,
+): Promise<InspectWordResponse> {
+  if (!isTauriRuntime()) {
+    const clean = word.trim();
+    if (clean.length === 0) {
+      const err: GlossaError = {
+        code: "EMPTY_INPUT",
+        message: "Word cannot be empty.",
+      };
+      throw err;
+    }
+    const src = normalizeLanguageCode(sourceLang, true) ?? "auto";
+    const tgt = normalizeLanguageCode(targetLang, false) ?? "id";
+    const matched = mockState.words.find(
+      (entry) => entry.term.toLowerCase() === clean.toLowerCase(),
+    );
+    return {
+      word: clean,
+      translatedText: matched ? matched.meaning : `[${tgt.toUpperCase()}]: ${clean}`,
+      phonetic: matched?.phonetic,
+      partOfSpeech: matched?.pos,
+      detectedSourceLang: src === "auto" ? "en" : src,
+      effectiveTargetLang: tgt,
+    };
+  }
+  return runIpc<InspectWordResponse>("inspect_word", {
+    word,
+    sourceLang: sourceLang ?? null,
+    targetLang: targetLang ?? null,
+  });
 }
 
 export async function cancelTranslation(reqId: number): Promise<void> {
