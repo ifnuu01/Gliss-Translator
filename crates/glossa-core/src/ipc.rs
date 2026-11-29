@@ -45,6 +45,14 @@ pub enum DateBucket {
     Earlier,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ReviewRating {
+    Again,
+    Good,
+    Easy,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TranslateRequest {
@@ -100,6 +108,21 @@ pub struct WordEntry {
     pub source_lang: String,
     #[serde(default = "default_word_target_lang")]
     pub target_lang: String,
+    #[serde(default)]
+    pub review_count: u32,
+    #[serde(default)]
+    pub ease_level: u8,
+    #[serde(default)]
+    pub next_review_date: String,
+    #[serde(default)]
+    pub last_reviewed_epoch: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DueReviewPayload {
+    pub items: Vec<WordEntry>,
+    pub due_count: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -545,6 +568,19 @@ impl AppState {
         self.wordbook().delete_word(id)
     }
 
+    pub fn get_due_review_cards(&self, limit: Option<usize>) -> Result<DueReviewPayload, GlossaError> {
+        let clamped_limit = limit.unwrap_or(20).clamp(1, WORDBOOK_QUERY_LIMIT);
+        self.wordbook().get_due_review_cards(clamped_limit)
+    }
+
+    pub fn submit_word_review(
+        &self,
+        id: i64,
+        rating: ReviewRating,
+    ) -> Result<WordEntry, GlossaError> {
+        self.wordbook().submit_word_review(id, rating)
+    }
+
     pub fn save_config_with_sync(&self, config: &AppConfig) -> Result<AppConfig, GlossaError> {
         self.save_config_with_registry_sync(config, |enabled| {
             sync_open_at_login_registry(enabled, None)
@@ -805,6 +841,10 @@ mod tests {
                 date_label: "Yesterday".to_owned(),
                 source_lang: "en".to_owned(),
                 target_lang: "id".to_owned(),
+                review_count: 0,
+                ease_level: 0,
+                next_review_date: String::new(),
+                last_reviewed_epoch: 0,
             }],
             total_count: 10,
             has_more: true,

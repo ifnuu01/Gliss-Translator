@@ -8,6 +8,8 @@ export type WordbookFilter = "all" | "today";
 
 export type DateBucket = "Today" | "Yesterday" | "Earlier";
 
+export type ReviewRating = "again" | "good" | "easy";
+
 export type ThemeMode = "dark" | "light";
 
 export type TranslationProvider = "gtx" | "openai-compatible" | "gemini" | "ollama";
@@ -43,6 +45,15 @@ export interface WordEntry {
   dateLabel: string;
   sourceLang?: string;
   targetLang?: string;
+  reviewCount?: number;
+  easeLevel?: number;
+  nextReviewDate?: string;
+  lastReviewedEpoch?: number;
+}
+
+export interface DueReviewPayload {
+  items: WordEntry[];
+  dueCount: number;
 }
 
 export interface OcrLanguageInfo {

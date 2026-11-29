@@ -3,10 +3,12 @@ import { normalizeLanguageCode } from "./languages";
 import {
   createDefaultConfig,
   type AppConfig,
+  type DueReviewPayload,
   type EdgeDockConfig,
   type GlossaError,
   type GlossaErrorCode,
   type OcrLanguageInfo,
+  type ReviewRating,
   type TranslatePreferencePatch,
   type TranslateRequest,
   type TranslateResponse,
@@ -361,6 +363,10 @@ function mockSaveWord(
       dateLabel: "Today",
       sourceLang: resolvedSrc,
       targetLang: resolvedTgt,
+      reviewCount: existing.reviewCount ?? 0,
+      easeLevel: existing.easeLevel ?? 0,
+      nextReviewDate: existing.nextReviewDate ?? "",
+      lastReviewedEpoch: existing.lastReviewedEpoch ?? 0,
     };
     mockState.words.splice(existingIdx, 1);
     mockState.words.unshift(updated);
@@ -377,9 +383,80 @@ function mockSaveWord(
     dateLabel: "Today",
     sourceLang: resolvedSrc,
     targetLang: resolvedTgt,
+    reviewCount: 0,
+    easeLevel: 0,
+    nextReviewDate: "",
+    lastReviewedEpoch: 0,
   };
   mockState.words.unshift(created);
   return { ...created };
+}
+
+const SRS_INTERVALS_DAYS = [1, 3, 7, 14, 30, 60] as const;
+
+function localIsoDateOffset(daysAhead: number): string {
+  const now = new Date();
+  const target = new Date(
+    now.getFullYear(),
+    now.getMonth(),
+    now.getDate() + Math.max(0, daysAhead),
+  );
+  const y = target.getFullYear();
+  const m = String(target.getMonth() + 1).padStart(2, "0");
+  const d = String(target.getDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
+}
+
+function mockGetDueReviewCards(limit = 20): DueReviewPayload {
+  const today = localIsoDateOffset(0);
+  const due = mockState.words.filter((entry) => {
+    const nextDate = entry.nextReviewDate ?? "";
+    return nextDate === "" || nextDate <= today;
+  });
+  const clamped = Math.max(1, Math.min(MAX_WORDBOOK_PAGE_SIZE, Math.floor(limit)));
+  return {
+    items: due.slice(0, clamped).map((entry) => ({ ...entry })),
+    dueCount: due.length,
+  };
+}
+
+function mockSubmitWordReview(id: number, rating: ReviewRating): WordEntry {
+  if (!Number.isInteger(id) || id <= 0) {
+    const err: GlossaError = {
+      code: "INVALID_INPUT",
+      message: `Word id ${id} is not valid.`,
+    };
+    throw err;
+  }
+  const idx = mockState.words.findIndex((entry) => entry.id === id);
+  if (idx < 0) {
+    const err: GlossaError = {
+      code: "NOT_FOUND",
+      message: `Word entry ${id} was not found.`,
+    };
+    throw err;
+  }
+  const current = mockState.words[idx];
+  const curEase = Math.max(0, Math.min(5, current.easeLevel ?? 0));
+  let nextEase = 0;
+  let daysAhead = 0;
+  if (rating === "good") {
+    nextEase = Math.min(5, curEase + 1);
+    daysAhead = curEase >= 5 ? 60 : SRS_INTERVALS_DAYS[curEase];
+  } else if (rating === "easy") {
+    nextEase = Math.min(5, curEase + 2);
+    daysAhead = SRS_INTERVALS_DAYS[nextEase];
+  }
+
+  const updated: WordEntry = {
+    ...current,
+    reviewCount: (current.reviewCount ?? 0) + 1,
+    easeLevel: nextEase,
+    nextReviewDate: localIsoDateOffset(daysAhead),
+    lastReviewedEpoch: Math.floor(Date.now() / 1000),
+  };
+  mockState.words[idx] = updated;
+  return { ...updated };
 }
 
 function mockQueryWordbook(
@@ -548,6 +625,23 @@ export async function bulkDeleteWords(ids: number[]): Promise<number> {
     return mockBulkDeleteWords(ids);
   }
   return runIpc<number>("bulk_delete_words", { ids });
+}
+
+export async function getDueReviewCards(limit = 20): Promise<DueReviewPayload> {
+  if (!isTauriRuntime()) {
+    return mockGetDueReviewCards(limit);
+  }
+  return runIpc<DueReviewPayload>("get_due_review_cards", { limit });
+}
+
+export async function submitWordReview(
+  id: number,
+  rating: ReviewRating,
+): Promise<WordEntry> {
+  if (!isTauriRuntime()) {
+    return mockSubmitWordReview(id, rating);
+  }
+  return runIpc<WordEntry>("submit_word_review", { id, rating });
 }
 
 export async function getEdgeDockState(): Promise<EdgeDockConfig> {

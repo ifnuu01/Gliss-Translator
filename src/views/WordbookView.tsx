@@ -14,9 +14,11 @@ import {
   type SegmentedOption,
 } from "../components/GlidingSegmented";
 import { ScrollMaskArea } from "../components/ScrollMaskArea";
+import { WordbookReviewPanel } from "../components/WordbookReviewPanel";
 import {
   bulkDeleteWords,
   deleteWord,
+  getDueReviewCards,
   normalizeGlossaError,
   queryWordbook,
 } from "../lib/ipc";
@@ -123,6 +125,8 @@ export const WordbookView: Component<WordbookViewProps> = (props) => {
   const [selectedIds, setSelectedIds] = createSignal<ReadonlySet<number>>(new Set());
   const [isBulkDeleting, setIsBulkDeleting] = createSignal(false);
   const [confirmDelete, setConfirmDelete] = createSignal<DeleteConfirmTarget | null>(null);
+  const [reviewMode, setReviewMode] = createSignal(false);
+  const [dueCount, setDueCount] = createSignal(0);
   const [statusMessage, setStatusMessage] = createSignal("");
   const [scrollContainerEl, setScrollContainerEl] = createSignal<HTMLDivElement | undefined>(
     undefined,
@@ -520,13 +524,36 @@ export const WordbookView: Component<WordbookViewProps> = (props) => {
     }
   };
 
+  const refreshDueCount = async (): Promise<void> => {
+    try {
+      const payload = await getDueReviewCards(1);
+      if (!isDisposed) {
+        setDueCount(payload.dueCount);
+      }
+    } catch {
+      // Non-fatal: keep previous due count when offline/empty.
+    }
+  };
+
   onMount(() => {
     searchInputRef?.focus();
     void runQuery(query(), filter());
+    void refreshDueCount();
 
     const handleGlobalKeyDown = (event: KeyboardEvent): void => {
+      if (event.altKey && !event.ctrlKey && !event.metaKey && event.key.toLowerCase() === "r") {
+        event.preventDefault();
+        setReviewMode((prev) => !prev);
+        return;
+      }
+
       if (event.key === "Escape") {
         event.preventDefault();
+        if (reviewMode()) {
+          setReviewMode(false);
+          void refreshDueCount();
+          return;
+        }
         if (confirmDelete() !== null) {
           setConfirmDelete(null);
           return;
@@ -579,25 +606,45 @@ export const WordbookView: Component<WordbookViewProps> = (props) => {
           <div class="flex items-center gap-2 shrink-0">
             <button
               type="button"
-              data-testid="wb-select-mode-btn"
-              aria-pressed={selectMode()}
-              data-active={String(selectMode())}
-              onClick={toggleSelectMode}
+              data-testid="wb-review-btn"
+              aria-pressed={reviewMode()}
+              data-active={String(reviewMode())}
+              title="Practice flashcards (Alt+R)"
+              onClick={() => {
+                const next = !reviewMode();
+                setReviewMode(next);
+                if (!next) {
+                  void refreshDueCount();
+                }
+              }}
               class="rc-pill-btn"
             >
-              Select
+              {dueCount() > 0 ? `Review (${dueCount()})` : "Review"}
             </button>
-            <GlidingSegmented
-              id="wb-filter-seg"
-              ariaLabel="Filter wordbook by date"
-              options={FILTER_OPTIONS}
-              value={filter()}
-              onChange={handleFilterChange}
-            />
+            <Show when={!reviewMode()}>
+              <button
+                type="button"
+                data-testid="wb-select-mode-btn"
+                aria-pressed={selectMode()}
+                data-active={String(selectMode())}
+                onClick={toggleSelectMode}
+                class="rc-pill-btn"
+              >
+                Select
+              </button>
+              <GlidingSegmented
+                id="wb-filter-seg"
+                ariaLabel="Filter wordbook by date"
+                options={FILTER_OPTIONS}
+                value={filter()}
+                onChange={handleFilterChange}
+              />
+            </Show>
           </div>
         </div>
 
-        <div class="rc-header-pad rc-search-bar flex items-center gap-2.5 px-5 py-2.5">
+        <Show when={!reviewMode()}>
+          <div class="rc-header-pad rc-search-bar flex items-center gap-2.5 px-5 py-2.5">
           <svg
             aria-hidden="true"
             width="14"
@@ -642,9 +689,10 @@ export const WordbookView: Component<WordbookViewProps> = (props) => {
               <span class="raycast-keycap">Clear</span>
             </button>
           </Show>
-        </div>
+          </div>
+        </Show>
 
-        <Show when={selectMode()}>
+        <Show when={!reviewMode() && selectMode()}>
           <div
             data-testid="wb-bulk-action-bar"
             class="rc-header-pad flex items-center justify-between gap-2 px-5 py-2 border-t"
@@ -725,6 +773,20 @@ export const WordbookView: Component<WordbookViewProps> = (props) => {
         )}
       </Show>
 
+      <Show
+        when={!reviewMode()}
+        fallback={
+          <WordbookReviewPanel
+            onClose={() => {
+              setReviewMode(false);
+              void refreshDueCount();
+            }}
+            onReviewed={() => {
+              void refreshDueCount();
+            }}
+          />
+        }
+      >
       <ScrollMaskArea
         id="wb-rows-container"
         role="region"
@@ -997,6 +1059,7 @@ export const WordbookView: Component<WordbookViewProps> = (props) => {
           </Show>
         </Show>
       </ScrollMaskArea>
+      </Show>
 
       <footer
         class="rc-footer-pad flex items-center justify-between gap-2 px-4 py-3 border-t shrink-0"

@@ -701,6 +701,10 @@ mod tests {
             date_label: "Today".to_owned(),
             source_lang: "en".to_owned(),
             target_lang: "id".to_owned(),
+            review_count: 0,
+            ease_level: 0,
+            next_review_date: String::new(),
+            last_reviewed_epoch: 0,
         }
     }
 

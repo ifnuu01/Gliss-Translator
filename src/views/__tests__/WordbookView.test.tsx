@@ -725,4 +725,50 @@ describe("SettingsView", () => {
       );
     });
   });
+
+  it("drives Wordbook Review Mode with SM-2 Lite ratings, Space reveal, Alt+R, and Esc isolation", async () => {
+    const onBack = vi.fn();
+    render(() => <WordbookView onBack={onBack} />);
+
+    const reviewBtn = await screen.findByTestId("wb-review-btn");
+    await waitFor(() => {
+      expect(reviewBtn.textContent).toContain("Review (6)");
+    });
+
+    // Open Review Mode via Alt+R
+    fireEvent.keyDown(window, { key: "r", altKey: true });
+    expect(await screen.findByTestId("wb-review-panel")).toBeTruthy();
+
+    // Reveal first card via Space key
+    expect(screen.queryByTestId("review-meaning-text")).toBeNull();
+    fireEvent.keyDown(window, { key: " " });
+    expect(await screen.findByTestId("review-meaning-text")).toBeTruthy();
+
+    // Submit `again` (1) -> card moves to end of queue without shrinking count
+    const firstTerm = screen.getByTestId("review-card-term").textContent;
+    fireEvent.keyDown(window, { key: "1" });
+    await waitFor(() => {
+      expect(screen.getByTestId("review-card-term").textContent).not.toBe(firstTerm);
+    });
+    expect(screen.getByTestId("review-progress-label").textContent).toBe("1 of 6 remaining");
+
+    // Reveal & rate `good` (2) -> advances queue
+    fireEvent.click(screen.getByTestId("review-show-meaning-btn"));
+    fireEvent.click(screen.getByTestId("review-rate-good"));
+    await waitFor(() => {
+      expect(screen.getByTestId("review-progress-label").textContent).toBe("1 of 5 remaining");
+    });
+
+    // Escape closes Review Mode cleanly WITHOUT navigating away from Wordbook
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() => {
+      expect(screen.queryByTestId("wb-review-panel")).toBeNull();
+    });
+    expect(onBack).not.toHaveBeenCalled();
+
+    // Verify empty review state ("All caught up for today")
+    vi.spyOn(ipc, "getDueReviewCards").mockResolvedValue({ items: [], dueCount: 0 });
+    fireEvent.click(screen.getByTestId("wb-review-btn"));
+    expect(await screen.findByText("All caught up for today")).toBeTruthy();
+  });
 });

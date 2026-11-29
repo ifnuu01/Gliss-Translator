@@ -66,6 +66,23 @@ pub fn bulk_delete_words(state: State<'_, AppState>, ids: Vec<i64>) -> Result<u6
 }
 
 #[tauri::command]
+pub fn get_due_review_cards(
+    state: State<'_, AppState>,
+    limit: Option<usize>,
+) -> Result<DueReviewPayload, GlossaError> {
+    state.get_due_review_cards(limit)
+}
+
+#[tauri::command]
+pub fn submit_word_review(
+    state: State<'_, AppState>,
+    id: i64,
+    rating: ReviewRating,
+) -> Result<WordEntry, GlossaError> {
+    state.submit_word_review(id, rating)
+}
+
+#[tauri::command]
 pub fn get_edge_dock_state(state: State<'_, AppState>) -> EdgeDockConfig {
     state.config_snapshot().edge_dock
 }

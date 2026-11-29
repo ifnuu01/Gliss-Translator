@@ -1319,6 +1319,8 @@ fn main() {
             ipc::query_wordbook,
             ipc::delete_word,
             ipc::bulk_delete_words,
+            ipc::get_due_review_cards,
+            ipc::submit_word_review,
             ipc::get_edge_dock_state,
             ipc::set_edge_dock_state,
             ipc::set_window_pinned,

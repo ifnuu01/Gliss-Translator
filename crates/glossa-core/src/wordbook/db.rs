@@ -7,30 +7,38 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use rusqlite::{params, Connection, Row};
 
 use crate::config::CONFIG_DIR_NAME;
-use crate::ipc::{DateBucket, ErrorCode, GlossaError, WordEntry, WordbookFilter, WordbookPayload};
+use crate::ipc::{
+    DateBucket, DueReviewPayload, ErrorCode, GlossaError, ReviewRating, WordEntry, WordbookFilter,
+    WordbookPayload,
+};
 
 pub const WORDBOOK_FILE_NAME: &str = "wordbook.db";
 pub const MAX_TERM_CHARS: usize = 240;
 pub const DEFAULT_WORDBOOK_PAGE_SIZE: usize = 25;
 pub const WORDBOOK_QUERY_LIMIT: usize = 300;
+pub const SRS_INTERVALS_DAYS: [i64; 6] = [1, 3, 7, 14, 30, 60];
 
 const SCHEMA_SQL: &str = r#"
 CREATE TABLE IF NOT EXISTS saved_words (
-    id              INTEGER PRIMARY KEY AUTOINCREMENT,
-    term            TEXT NOT NULL,
-    term_lower      TEXT NOT NULL,
-    phonetic        TEXT NOT NULL DEFAULT '',
-    part_of_speech  TEXT NOT NULL DEFAULT '',
-    meaning         TEXT NOT NULL,
-    saved_date      TEXT NOT NULL,
-    saved_at_epoch  INTEGER NOT NULL,
-    source_lang     TEXT NOT NULL DEFAULT 'en',
-    target_lang     TEXT NOT NULL DEFAULT 'id',
+    id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+    term                TEXT NOT NULL,
+    term_lower          TEXT NOT NULL,
+    phonetic            TEXT NOT NULL DEFAULT '',
+    part_of_speech      TEXT NOT NULL DEFAULT '',
+    meaning             TEXT NOT NULL,
+    saved_date          TEXT NOT NULL,
+    saved_at_epoch      INTEGER NOT NULL,
+    source_lang         TEXT NOT NULL DEFAULT 'en',
+    target_lang         TEXT NOT NULL DEFAULT 'id',
+    review_count        INTEGER NOT NULL DEFAULT 0,
+    ease_level          INTEGER NOT NULL DEFAULT 0,
+    next_review_date    TEXT NOT NULL DEFAULT '',
+    last_reviewed_epoch INTEGER NOT NULL DEFAULT 0,
     UNIQUE(term_lower, source_lang, target_lang)
 );
 
-CREATE INDEX IF NOT EXISTS idx_saved_words_date  ON saved_words(saved_date, saved_at_epoch DESC);
-CREATE INDEX IF NOT EXISTS idx_saved_words_epoch ON saved_words(saved_at_epoch DESC);
+CREATE INDEX IF NOT EXISTS idx_saved_words_date        ON saved_words(saved_date, saved_at_epoch DESC);
+CREATE INDEX IF NOT EXISTS idx_saved_words_epoch       ON saved_words(saved_at_epoch DESC);
 "#;
 
 const FILE_PRAGMAS_SQL: &str = r#"
@@ -163,59 +171,117 @@ fn map_word_row(row: &Row<'_>, today: &str, yesterday: &str) -> rusqlite::Result
         date_label,
         source_lang: row.get(6)?,
         target_lang: row.get(7)?,
+        review_count: row.get(8)?,
+        ease_level: row.get(9)?,
+        next_review_date: row.get(10)?,
+        last_reviewed_epoch: row.get(11)?,
     })
 }
 
+/// Computes `(next_ease_level, interval_days)` cleanly using SM-2 Lite rules.
+pub fn compute_next_srs_state(current_ease: u8, rating: ReviewRating) -> (u8, i64) {
+    let clamped = current_ease.min(5);
+    match rating {
+        ReviewRating::Again => (0, 0),
+        ReviewRating::Good => {
+            let next_ease = clamped.saturating_add(1).min(5);
+            let days = if clamped >= 5 {
+                60
+            } else {
+                SRS_INTERVALS_DAYS[clamped as usize]
+            };
+            (next_ease, days)
+        }
+        ReviewRating::Easy => {
+            let next_ease = clamped.saturating_add(2).min(5);
+            let days = SRS_INTERVALS_DAYS[next_ease as usize];
+            (next_ease, days)
+        }
+    }
+}
+
+fn read_table_columns(conn: &Connection) -> Result<Vec<String>, GlossaError> {
+    let mut stmt = conn
+        .prepare("PRAGMA table_info(saved_words)")
+        .map_err(db_error)?;
+    let rows = stmt
+        .query_map([], |row| row.get::<_, String>(1))
+        .map_err(db_error)?;
+    let mut cols = Vec::new();
+    for col in rows {
+        cols.push(col.map_err(db_error)?);
+    }
+    Ok(cols)
+}
+
 fn migrate_saved_words_if_needed(conn: &mut Connection) -> Result<(), GlossaError> {
-    let mut has_source_lang = false;
-    {
-        let mut stmt = conn
-            .prepare("PRAGMA table_info(saved_words)")
-            .map_err(db_error)?;
-        let cols = stmt
-            .query_map([], |row| row.get::<_, String>(1))
-            .map_err(db_error)?;
-        for col in cols {
-            if col.map_err(db_error)? == "source_lang" {
-                has_source_lang = true;
-                break;
-            }
+    let mut cols = read_table_columns(conn)?;
+
+    if !cols.iter().any(|c| c == "source_lang") {
+        let tx = conn.transaction().map_err(db_error)?;
+        tx.execute_batch(
+            r#"
+            CREATE TABLE saved_words_v2 (
+                id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+                term                TEXT NOT NULL,
+                term_lower          TEXT NOT NULL,
+                phonetic            TEXT NOT NULL DEFAULT '',
+                part_of_speech      TEXT NOT NULL DEFAULT '',
+                meaning             TEXT NOT NULL,
+                saved_date          TEXT NOT NULL,
+                saved_at_epoch      INTEGER NOT NULL,
+                source_lang         TEXT NOT NULL DEFAULT 'en',
+                target_lang         TEXT NOT NULL DEFAULT 'id',
+                review_count        INTEGER NOT NULL DEFAULT 0,
+                ease_level          INTEGER NOT NULL DEFAULT 0,
+                next_review_date    TEXT NOT NULL DEFAULT '',
+                last_reviewed_epoch INTEGER NOT NULL DEFAULT 0,
+                UNIQUE(term_lower, source_lang, target_lang)
+            );
+            INSERT INTO saved_words_v2 (
+                id, term, term_lower, phonetic, part_of_speech, meaning, saved_date, saved_at_epoch, source_lang, target_lang
+            )
+            SELECT id, term, term_lower, phonetic, part_of_speech, meaning, saved_date, saved_at_epoch, 'en', 'id'
+            FROM saved_words;
+            DROP TABLE saved_words;
+            ALTER TABLE saved_words_v2 RENAME TO saved_words;
+            CREATE INDEX IF NOT EXISTS idx_saved_words_date  ON saved_words(saved_date, saved_at_epoch DESC);
+            CREATE INDEX IF NOT EXISTS idx_saved_words_epoch ON saved_words(saved_at_epoch DESC);
+            "#,
+        )
+        .map_err(db_error)?;
+        tx.commit().map_err(db_error)?;
+        cols = read_table_columns(conn)?;
+    }
+
+    for (col_name, ddl) in [
+        (
+            "review_count",
+            "ALTER TABLE saved_words ADD COLUMN review_count INTEGER NOT NULL DEFAULT 0",
+        ),
+        (
+            "ease_level",
+            "ALTER TABLE saved_words ADD COLUMN ease_level INTEGER NOT NULL DEFAULT 0",
+        ),
+        (
+            "next_review_date",
+            "ALTER TABLE saved_words ADD COLUMN next_review_date TEXT NOT NULL DEFAULT ''",
+        ),
+        (
+            "last_reviewed_epoch",
+            "ALTER TABLE saved_words ADD COLUMN last_reviewed_epoch INTEGER NOT NULL DEFAULT 0",
+        ),
+    ] {
+        if !cols.iter().any(|c| c == col_name) {
+            conn.execute(ddl, []).map_err(db_error)?;
         }
     }
 
-    if has_source_lang {
-        return Ok(());
-    }
-
-    let tx = conn.transaction().map_err(db_error)?;
-    tx.execute_batch(
-        r#"
-        CREATE TABLE saved_words_v2 (
-            id              INTEGER PRIMARY KEY AUTOINCREMENT,
-            term            TEXT NOT NULL,
-            term_lower      TEXT NOT NULL,
-            phonetic        TEXT NOT NULL DEFAULT '',
-            part_of_speech  TEXT NOT NULL DEFAULT '',
-            meaning         TEXT NOT NULL,
-            saved_date      TEXT NOT NULL,
-            saved_at_epoch  INTEGER NOT NULL,
-            source_lang     TEXT NOT NULL DEFAULT 'en',
-            target_lang     TEXT NOT NULL DEFAULT 'id',
-            UNIQUE(term_lower, source_lang, target_lang)
-        );
-        INSERT INTO saved_words_v2 (
-            id, term, term_lower, phonetic, part_of_speech, meaning, saved_date, saved_at_epoch, source_lang, target_lang
-        )
-        SELECT id, term, term_lower, phonetic, part_of_speech, meaning, saved_date, saved_at_epoch, 'en', 'id'
-        FROM saved_words;
-        DROP TABLE saved_words;
-        ALTER TABLE saved_words_v2 RENAME TO saved_words;
-        CREATE INDEX IF NOT EXISTS idx_saved_words_date  ON saved_words(saved_date, saved_at_epoch DESC);
-        CREATE INDEX IF NOT EXISTS idx_saved_words_epoch ON saved_words(saved_at_epoch DESC);
-        "#,
+    conn.execute_batch(
+        "CREATE INDEX IF NOT EXISTS idx_saved_words_next_review ON saved_words(next_review_date, ease_level, saved_at_epoch DESC);",
     )
     .map_err(db_error)?;
-    tx.commit().map_err(db_error)?;
+
     Ok(())
 }
 
@@ -393,7 +459,7 @@ impl WordbookDb {
                 END,
                 saved_date = excluded.saved_date,
                 saved_at_epoch = excluded.saved_at_epoch
-            RETURNING id, term, phonetic, part_of_speech, meaning, saved_date, source_lang, target_lang
+            RETURNING id, term, phonetic, part_of_speech, meaning, saved_date, source_lang, target_lang, review_count, ease_level, next_review_date, last_reviewed_epoch
             "#,
             params![
                 clean_term,
@@ -457,7 +523,7 @@ impl WordbookDb {
                 let mut stmt = conn
                     .prepare(
                         r#"
-                        SELECT id, term, phonetic, part_of_speech, meaning, saved_date, source_lang, target_lang
+                        SELECT id, term, phonetic, part_of_speech, meaning, saved_date, source_lang, target_lang, review_count, ease_level, next_review_date, last_reviewed_epoch
                         FROM saved_words
                         ORDER BY saved_at_epoch DESC, id DESC
                         LIMIT ?1 OFFSET ?2
@@ -483,7 +549,7 @@ impl WordbookDb {
                 let mut stmt = conn
                     .prepare(
                         r#"
-                        SELECT id, term, phonetic, part_of_speech, meaning, saved_date, source_lang, target_lang
+                        SELECT id, term, phonetic, part_of_speech, meaning, saved_date, source_lang, target_lang, review_count, ease_level, next_review_date, last_reviewed_epoch
                         FROM saved_words
                         WHERE saved_date = ?1
                         ORDER BY saved_at_epoch DESC, id DESC
@@ -515,7 +581,7 @@ impl WordbookDb {
                 let mut stmt = conn
                     .prepare(
                         r#"
-                        SELECT id, term, phonetic, part_of_speech, meaning, saved_date, source_lang, target_lang
+                        SELECT id, term, phonetic, part_of_speech, meaning, saved_date, source_lang, target_lang, review_count, ease_level, next_review_date, last_reviewed_epoch
                         FROM saved_words
                         WHERE term_lower LIKE ?1 ESCAPE '\' OR LOWER(meaning) LIKE ?1 ESCAPE '\'
                         ORDER BY saved_at_epoch DESC, id DESC
@@ -548,7 +614,7 @@ impl WordbookDb {
                 let mut stmt = conn
                     .prepare(
                         r#"
-                        SELECT id, term, phonetic, part_of_speech, meaning, saved_date, source_lang, target_lang
+                        SELECT id, term, phonetic, part_of_speech, meaning, saved_date, source_lang, target_lang, review_count, ease_level, next_review_date, last_reviewed_epoch
                         FROM saved_words
                         WHERE saved_date = ?1
                           AND (term_lower LIKE ?2 ESCAPE '\' OR LOWER(meaning) LIKE ?2 ESCAPE '\')
@@ -635,6 +701,109 @@ impl WordbookDb {
         tx.commit().map_err(db_error)?;
         Ok(deleted)
     }
+
+    /// Returns cards due for spaced-repetition review (`next_review_date = '' OR <= today`),
+    /// prioritizing never-reviewed cards first, then earliest due date and lowest ease level.
+    pub fn get_due_review_cards(&self, limit: usize) -> Result<DueReviewPayload, GlossaError> {
+        let conn = self.lock_conn();
+        let (today, yesterday, _) = query_local_clock(&conn)?;
+        let clamped_limit = limit.clamp(1, WORDBOOK_QUERY_LIMIT) as i64;
+
+        let due_count_i64: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM saved_words WHERE next_review_date = '' OR next_review_date <= ?1",
+                params![&today],
+                |row| row.get(0),
+            )
+            .map_err(db_error)?;
+
+        let mut stmt = conn
+            .prepare(
+                r#"
+                SELECT id, term, phonetic, part_of_speech, meaning, saved_date, source_lang, target_lang, review_count, ease_level, next_review_date, last_reviewed_epoch
+                FROM saved_words
+                WHERE next_review_date = '' OR next_review_date <= ?1
+                ORDER BY
+                    CASE WHEN next_review_date = '' THEN 0 ELSE 1 END ASC,
+                    next_review_date ASC,
+                    ease_level ASC,
+                    saved_at_epoch DESC,
+                    id DESC
+                LIMIT ?2
+                "#,
+            )
+            .map_err(db_error)?;
+        let rows = stmt
+            .query_map(params![&today, clamped_limit], |row| {
+                map_word_row(row, &today, &yesterday)
+            })
+            .map_err(db_error)?;
+        let items = collect_rows(rows)?;
+
+        Ok(DueReviewPayload {
+            items,
+            due_count: u64::try_from(due_count_i64).unwrap_or(0),
+        })
+    }
+
+    /// Updates SM-2 Lite spacing interval and ease level for card `id` after a review rating.
+    pub fn submit_word_review(
+        &self,
+        id: i64,
+        rating: ReviewRating,
+    ) -> Result<WordEntry, GlossaError> {
+        if id <= 0 {
+            return Err(GlossaError::new(
+                ErrorCode::InvalidInput,
+                format!("Word id {id} is not valid."),
+            ));
+        }
+
+        let conn = self.lock_conn();
+        let (today, yesterday, epoch) = query_local_clock(&conn)?;
+
+        let current_ease: u8 = conn
+            .query_row(
+                "SELECT ease_level FROM saved_words WHERE id = ?1",
+                params![id],
+                |row| row.get(0),
+            )
+            .map_err(|err| match err {
+                rusqlite::Error::QueryReturnedNoRows => GlossaError::new(
+                    ErrorCode::NotFound,
+                    format!("Word id {id} was not found."),
+                ),
+                other => db_error(other),
+            })?;
+
+        let (next_ease, interval_days) = compute_next_srs_state(current_ease, rating);
+        let next_review_date: String = if interval_days <= 0 {
+            today.clone()
+        } else {
+            let modifier = format!("+{interval_days} days");
+            conn.query_row(
+                "SELECT date(?1, ?2)",
+                params![&today, modifier],
+                |row| row.get(0),
+            )
+            .map_err(db_error)?
+        };
+
+        conn.query_row(
+            r#"
+            UPDATE saved_words
+            SET review_count = review_count + 1,
+                ease_level = ?2,
+                next_review_date = ?3,
+                last_reviewed_epoch = ?4
+            WHERE id = ?1
+            RETURNING id, term, phonetic, part_of_speech, meaning, saved_date, source_lang, target_lang, review_count, ease_level, next_review_date, last_reviewed_epoch
+            "#,
+            params![id, next_ease, next_review_date, epoch],
+            |row| map_word_row(row, &today, &yesterday),
+        )
+        .map_err(db_error)
+    }
 }
 
 fn collect_rows(
@@ -715,6 +884,10 @@ mod tests {
                 "saved_at_epoch",
                 "source_lang",
                 "target_lang",
+                "review_count",
+                "ease_level",
+                "next_review_date",
+                "last_reviewed_epoch",
             ]
         );
         assert!(!cols.iter().any(|c| c == "source_app" || c == "mastered"));
@@ -732,6 +905,7 @@ mod tests {
 
         assert!(indexes.iter().any(|n| n == "idx_saved_words_date"));
         assert!(indexes.iter().any(|n| n == "idx_saved_words_epoch"));
+        assert!(indexes.iter().any(|n| n == "idx_saved_words_next_review"));
     }
 
     #[test]
@@ -1400,5 +1574,52 @@ mod tests {
         assert_eq!(updated_fr.id, french_pain.id);
         assert_eq!(updated_fr.meaning, "Roti hangat");
         assert_eq!(db.query_wordbook("pain", WordbookFilter::All).unwrap().total_count, 2);
+    }
+
+    #[test]
+    fn sm2_lite_scheduler_computes_deterministic_intervals_and_updates_due_queue() {
+        assert_eq!(compute_next_srs_state(0, ReviewRating::Again), (0, 0));
+        assert_eq!(compute_next_srs_state(4, ReviewRating::Again), (0, 0));
+        assert_eq!(compute_next_srs_state(0, ReviewRating::Good), (1, 1));
+        assert_eq!(compute_next_srs_state(1, ReviewRating::Good), (2, 3));
+        assert_eq!(compute_next_srs_state(5, ReviewRating::Good), (5, 60));
+        assert_eq!(compute_next_srs_state(0, ReviewRating::Easy), (2, 7));
+
+        let db = WordbookDb::open_in_memory().expect("open");
+        assert_eq!(
+            db.submit_word_review(0, ReviewRating::Good)
+                .expect_err("id 0 rejected")
+                .code,
+            ErrorCode::InvalidInput
+        );
+        assert_eq!(
+            db.submit_word_review(999, ReviewRating::Good)
+                .expect_err("missing id rejected")
+                .code,
+            ErrorCode::NotFound
+        );
+
+        let a = db.save_word("caveat", "peringatan", None, None).expect("save a");
+        let b = db.save_word("ephemeral", "sementara", None, None).expect("save b");
+
+        let due = db.get_due_review_cards(20).expect("due");
+        assert_eq!(due.due_count, 2);
+        assert_eq!(due.items.len(), 2);
+
+        let reviewed_a = db.submit_word_review(a.id, ReviewRating::Good).expect("good");
+        assert_eq!(reviewed_a.review_count, 1);
+        assert_eq!(reviewed_a.ease_level, 1);
+        assert!(reviewed_a.last_reviewed_epoch > 0);
+        assert!(!reviewed_a.next_review_date.is_empty());
+
+        // After Good, `a` is scheduled tomorrow so only `b` remains due today.
+        let due_after = db.get_due_review_cards(20).expect("due after");
+        assert_eq!(due_after.due_count, 1);
+        assert_eq!(due_after.items[0].id, b.id);
+
+        // `Again` keeps `b` due today (ease reset to 0).
+        let again_b = db.submit_word_review(b.id, ReviewRating::Again).expect("again");
+        assert_eq!(again_b.ease_level, 0);
+        assert_eq!(db.get_due_review_cards(20).unwrap().due_count, 1);
     }
 }
