@@ -5,13 +5,13 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use rusqlite::{params, params_from_iter, types::Value, Connection, Row};
+use rusqlite::{functions::FunctionFlags, params, params_from_iter, types::Value, Connection, Row};
 use serde::{Deserialize, Serialize};
 
 use crate::config::CONFIG_DIR_NAME;
 use crate::ipc::{
-    DateBucket, DueReviewPayload, ErrorCode, GlissError, ImportWordbookResult, MasteryFilter,
-    ReviewRating, StudyPulse, WordEntry, WordbookFilter, WordbookPayload,
+    DateBucket, DueReviewPayload, EntryKindFilter, ErrorCode, GlissError, ImportWordbookResult,
+    MasteryFilter, ReviewRating, StudyPulse, WordEntry, WordbookFilter, WordbookPayload,
 };
 
 pub const MAX_IMPORT_JSON_BYTES: usize = 5 * 1024 * 1024;
@@ -63,6 +63,46 @@ PRAGMA foreign_keys = ON;
 const MONTH_ABBRS: [&str; 12] = [
     "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
 ];
+
+/// Returns `true` when `term` looks like a single vocabulary word or short 1-3 word phrase
+/// rather than a multi-word sentence.
+pub fn is_word_term(term: &str) -> bool {
+    let t = term.trim();
+    if t.is_empty()
+        || t.contains('\n')
+        || t.ends_with(['.', '!', '?', '。', '！', '？'])
+        || t.chars().count() > 40
+    {
+        return false;
+    }
+    let word_count = t.split_whitespace().count();
+    if word_count == 0 || word_count > 3 {
+        return false;
+    }
+    if word_count == 1
+        && t.chars().any(|c| {
+            ('\u{3040}'..='\u{30FF}').contains(&c)
+                || ('\u{4E00}'..='\u{9FFF}').contains(&c)
+                || ('\u{AC00}'..='\u{D7AF}').contains(&c)
+        })
+    {
+        return t.chars().count() <= 12;
+    }
+    true
+}
+
+fn register_wordbook_functions(conn: &Connection) -> Result<(), GlissError> {
+    conn.create_scalar_function(
+        "gliss_is_word",
+        1,
+        FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC,
+        |ctx| {
+            let text = ctx.get_raw(0).as_str().unwrap_or("");
+            Ok(i64::from(is_word_term(text)))
+        },
+    )
+    .map_err(db_error)
+}
 
 /// Resolves `%APPDATA%\Gliss\wordbook.db`.
 pub fn default_db_path() -> Result<PathBuf, GlissError> {
@@ -327,10 +367,82 @@ pub struct WordbookDb {
 }
 
 impl WordbookDb {
-    /// Opens `%APPDATA%\Gliss\wordbook.db`, creating the folder and schema if missing.
+    /// Opens `%APPDATA%\Gliss\wordbook.db`, creating the folder and schema if missing and
+    /// migrating legacy `%APPDATA%\Glossa\wordbook.db` entries once if the new file does not exist.
     pub fn from_env() -> Result<Self, GlissError> {
         let path = default_db_path()?;
-        Self::open(path)
+        let needs_legacy_migration = !path.exists();
+        let db = Self::open(&path)?;
+        if needs_legacy_migration {
+            if let Some(app_data) = std::env::var_os("APPDATA") {
+                let legacy_path = PathBuf::from(app_data)
+                    .join("Glossa")
+                    .join(WORDBOOK_FILE_NAME);
+                if legacy_path.is_file() {
+                    let _ = db.import_from_legacy_db(&legacy_path);
+                }
+            }
+        }
+        Ok(db)
+    }
+
+    fn import_from_legacy_db(&self, legacy_path: &Path) -> Result<(), GlissError> {
+        let legacy = Self::open(legacy_path)?;
+        let legacy_conn = legacy.lock_conn();
+        let mut stmt = legacy_conn
+            .prepare(
+                "SELECT term, term_lower, phonetic, part_of_speech, meaning, saved_date, saved_at_epoch, source_lang, target_lang, review_count, ease_level, next_review_date, last_reviewed_epoch, example_sentence, notes, tags FROM saved_words",
+            )
+            .map_err(db_error)?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, String>(4)?,
+                    row.get::<_, String>(5)?,
+                    row.get::<_, i64>(6)?,
+                    row.get::<_, String>(7)?,
+                    row.get::<_, String>(8)?,
+                    row.get::<_, u32>(9)?,
+                    row.get::<_, u8>(10)?,
+                    row.get::<_, String>(11)?,
+                    row.get::<_, i64>(12)?,
+                    row.get::<_, String>(13)?,
+                    row.get::<_, String>(14)?,
+                    row.get::<_, String>(15)?,
+                ))
+            })
+            .map_err(db_error)?;
+
+        let mut target_conn = self.lock_conn();
+        let tx = target_conn.transaction().map_err(db_error)?;
+        {
+            let mut ins = tx
+                .prepare(
+                    r#"
+                    INSERT OR IGNORE INTO saved_words (
+                        term, term_lower, phonetic, part_of_speech, meaning,
+                        saved_date, saved_at_epoch, source_lang, target_lang,
+                        review_count, ease_level, next_review_date, last_reviewed_epoch,
+                        example_sentence, notes, tags
+                    )
+                    VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
+                    "#,
+                )
+                .map_err(db_error)?;
+            for row in rows {
+                let r = row.map_err(db_error)?;
+                let _ = ins.execute(params![
+                    r.0, r.1, r.2, r.3, r.4, r.5, r.6, r.7, r.8, r.9, r.10, r.11, r.12, r.13, r.14,
+                    r.15
+                ]);
+            }
+        }
+        tx.commit().map_err(db_error)?;
+        Ok(())
     }
 
     /// Opens a file-backed SQLite wordbook at `path` with WAL mode enabled.
@@ -354,6 +466,7 @@ impl WordbookDb {
         conn.execute_batch(FILE_PRAGMAS_SQL).map_err(db_error)?;
         conn.execute_batch(SCHEMA_SQL).map_err(db_error)?;
         migrate_saved_words_if_needed(&mut conn)?;
+        register_wordbook_functions(&conn)?;
 
         Ok(Self {
             conn: Mutex::new(conn),
@@ -367,6 +480,7 @@ impl WordbookDb {
         conn.execute_batch(MEMORY_PRAGMAS_SQL).map_err(db_error)?;
         conn.execute_batch(SCHEMA_SQL).map_err(db_error)?;
         migrate_saved_words_if_needed(&mut conn)?;
+        register_wordbook_functions(&conn)?;
 
         Ok(Self {
             conn: Mutex::new(conn),
@@ -550,6 +664,23 @@ impl WordbookDb {
         self.query_wordbook_filtered(query, filter, limit, offset, None, MasteryFilter::All)
     }
 
+    /// Returns `true` if a matching `(term_lower, source_lang, target_lang)` row already exists.
+    pub fn has_word_entry(&self, term: &str, source_lang: &str, target_lang: &str) -> bool {
+        let clean = truncate_term(term, MAX_TERM_CHARS);
+        if clean.is_empty() {
+            return false;
+        }
+        let norm_src = normalize_word_lang(source_lang, "en");
+        let norm_tgt = normalize_word_lang(target_lang, "id");
+        let conn = self.lock_conn();
+        conn.query_row(
+            "SELECT 1 FROM saved_words WHERE term_lower = ?1 AND source_lang = ?2 AND target_lang = ?3 LIMIT 1",
+            params![clean.to_lowercase(), norm_src, norm_tgt],
+            |_row| Ok(true),
+        )
+        .unwrap_or(false)
+    }
+
     /// Queries a single page of saved words with optional source-language and mastery filters.
     pub fn query_wordbook_filtered(
         &self,
@@ -559,6 +690,29 @@ impl WordbookDb {
         offset: usize,
         lang_filter: Option<&str>,
         mastery_filter: MasteryFilter,
+    ) -> Result<WordbookPayload, GlissError> {
+        self.query_wordbook_with_kind(
+            query,
+            filter,
+            limit,
+            offset,
+            lang_filter,
+            mastery_filter,
+            EntryKindFilter::All,
+        )
+    }
+
+    /// Queries a single page of saved words with optional source-language, mastery, and word/sentence kind filters.
+    #[allow(clippy::too_many_arguments)]
+    pub fn query_wordbook_with_kind(
+        &self,
+        query: &str,
+        filter: WordbookFilter,
+        limit: usize,
+        offset: usize,
+        lang_filter: Option<&str>,
+        mastery_filter: MasteryFilter,
+        kind_filter: EntryKindFilter,
     ) -> Result<WordbookPayload, GlissError> {
         let conn = self.lock_conn();
         let (today, yesterday, _) = query_local_clock(&conn)?;
@@ -572,6 +726,7 @@ impl WordbookDb {
             offset,
             lang_filter,
             mastery_filter,
+            kind_filter,
         )
     }
 
@@ -595,6 +750,7 @@ impl WordbookDb {
             offset,
             None,
             MasteryFilter::All,
+            EntryKindFilter::All,
         )
     }
 
@@ -609,6 +765,7 @@ impl WordbookDb {
         offset: usize,
         lang_filter: Option<&str>,
         mastery_filter: MasteryFilter,
+        kind_filter: EntryKindFilter,
     ) -> Result<WordbookPayload, GlissError> {
         let trimmed_query = query.trim();
         let clamped_limit = limit.clamp(1, WORDBOOK_QUERY_LIMIT) as i64;
@@ -650,6 +807,16 @@ impl WordbookDb {
                     "(next_review_date = '' OR next_review_date <= ?{})",
                     sql_params.len()
                 ));
+            }
+        }
+
+        match kind_filter {
+            EntryKindFilter::All => {}
+            EntryKindFilter::Words => {
+                clauses.push("gliss_is_word(term) = 1".to_owned());
+            }
+            EntryKindFilter::Sentences => {
+                clauses.push("gliss_is_word(term) = 0".to_owned());
             }
         }
 
@@ -2288,6 +2455,65 @@ mod tests {
                 .expect_err("empty term")
                 .code,
             ErrorCode::InvalidInput
+        );
+    }
+
+    #[test]
+    fn classifies_words_vs_sentences_and_filters_sql_queries() {
+        assert!(is_word_term("serendipity"));
+        assert!(is_word_term("look up"));
+        assert!(is_word_term("out of context"));
+        assert!(is_word_term("開発"));
+        assert!(!is_word_term("If this is your first time."));
+        assert!(!is_word_term("Use rusqlite::Connection in WAL mode before merging."));
+        assert!(!is_word_term("This has more than three words"));
+        assert!(!is_word_term("Hello."));
+
+        let db = WordbookDb::open_in_memory().expect("in-memory db");
+        db.save_word("caveat", "peringatan", None, Some("noun"))
+            .expect("save word 1");
+        db.save_word("give up", "menyerah", None, Some("verb"))
+            .expect("save phrase");
+        db.save_word(
+            "If this is your first time reading the guide.",
+            "Jika ini pertama kali Anda membaca panduan.",
+            None,
+            None,
+        )
+        .expect("save sentence");
+
+        assert!(db.has_word_entry("CAVEAT", "en", "id"));
+        assert!(!db.has_word_entry("missing", "en", "id"));
+
+        let words_only = db
+            .query_wordbook_with_kind(
+                "",
+                WordbookFilter::All,
+                25,
+                0,
+                None,
+                MasteryFilter::All,
+                EntryKindFilter::Words,
+            )
+            .expect("words only");
+        assert_eq!(words_only.total_count, 2);
+        assert!(words_only.items.iter().all(|w| is_word_term(&w.term)));
+
+        let sentences_only = db
+            .query_wordbook_with_kind(
+                "",
+                WordbookFilter::All,
+                25,
+                0,
+                None,
+                MasteryFilter::All,
+                EntryKindFilter::Sentences,
+            )
+            .expect("sentences only");
+        assert_eq!(sentences_only.total_count, 1);
+        assert_eq!(
+            sentences_only.items[0].term,
+            "If this is your first time reading the guide."
         );
     }
 }

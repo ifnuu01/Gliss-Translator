@@ -59,6 +59,7 @@ pub fn save_word(
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 #[tauri::command]
 pub fn query_wordbook(
     state: State<'_, AppState>,
@@ -68,14 +69,16 @@ pub fn query_wordbook(
     offset: Option<usize>,
     lang_filter: Option<String>,
     mastery_filter: Option<MasteryFilter>,
+    kind_filter: Option<EntryKindFilter>,
 ) -> Result<WordbookPayload, GlissError> {
-    state.query_wordbook_filtered(
+    state.query_wordbook_with_kind(
         &query,
         filter,
         limit,
         offset,
         lang_filter.as_deref(),
         mastery_filter.unwrap_or_default(),
+        kind_filter.unwrap_or_default(),
     )
 }
 

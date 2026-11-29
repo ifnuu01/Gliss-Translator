@@ -520,7 +520,6 @@ export const TranslateView: Component<TranslateViewProps> = (props) => {
   const [lastPhonetic, setLastPhonetic] = createSignal<string | undefined>(undefined);
   const [lastPos, setLastPos] = createSignal<string | undefined>(undefined);
   const [lastLexicon, setLastLexicon] = createSignal<LexiconInfo | undefined>(undefined);
-  const [lexiconExpanded, setLexiconExpanded] = createSignal<boolean>(false);
   const [inspectState, setInspectState] = createSignal<{
     word: string;
     loading: boolean;
@@ -645,7 +644,6 @@ export const TranslateView: Component<TranslateViewProps> = (props) => {
       setLastPhonetic(undefined);
       setLastPos(undefined);
       setLastLexicon(undefined);
-      setLexiconExpanded(false);
       setDetectedSourceLang(undefined);
       setEffectiveTargetLang(undefined);
       setErrorMessage(null);
@@ -686,7 +684,6 @@ export const TranslateView: Component<TranslateViewProps> = (props) => {
       setLastPhonetic(response.phonetic);
       setLastPos(response.partOfSpeech);
       setLastLexicon(response.lexicon);
-      setLexiconExpanded(false);
 
       const detSrc = normalizeLanguageCode(response.detectedSourceLang, false);
       if (detSrc) {
@@ -731,7 +728,6 @@ export const TranslateView: Component<TranslateViewProps> = (props) => {
         props.onElevatedRestricted?.();
       }
       setLastLexicon(undefined);
-      setLexiconExpanded(false);
       setErrorMessage(normalized.message);
     }
   };
@@ -761,7 +757,6 @@ export const TranslateView: Component<TranslateViewProps> = (props) => {
     setLastPhonetic(undefined);
     setLastPos(undefined);
     setLastLexicon(undefined);
-    setLexiconExpanded(false);
     inspectReqSeq += 1;
     setInspectState(null);
     setDetectedSourceLang(undefined);
@@ -831,7 +826,6 @@ export const TranslateView: Component<TranslateViewProps> = (props) => {
       setLastPhonetic(undefined);
       setLastPos(undefined);
       setLastLexicon(undefined);
-      setLexiconExpanded(false);
       inspectReqSeq += 1;
       setInspectState(null);
       setDetectedSourceLang(undefined);
@@ -1688,45 +1682,139 @@ export const TranslateView: Component<TranslateViewProps> = (props) => {
                     <Show
                       when={errorMessage()}
                       fallback={
-                        <p
-                          data-testid="translate-target-text"
-                          dir="auto"
-                          title="Double-click or Alt+Click any word to inspect"
-                          onDblClick={(event) => {
-                            if (translatedText().length === 0) {
-                              return;
+                        <>
+                          <p
+                            data-testid="translate-target-text"
+                            dir="auto"
+                            title="Double-click or Alt+Click any word to inspect"
+                            onDblClick={(event) => {
+                              if (translatedText().length === 0) {
+                                return;
+                              }
+                              const picked = extractWordFromTargetEvent(
+                                event.currentTarget,
+                                event,
+                              );
+                              if (picked.length > 0) {
+                                void handleInspectWord(picked);
+                              }
+                            }}
+                            onClick={(event) => {
+                              if (!event.altKey || translatedText().length === 0) {
+                                return;
+                              }
+                              const picked = extractWordFromTargetEvent(
+                                event.currentTarget,
+                                event,
+                              );
+                              if (picked.length > 0) {
+                                event.preventDefault();
+                                void handleInspectWord(picked);
+                              }
+                            }}
+                            class="rc-swap-fade whitespace-pre-wrap text-left text-[15px] leading-[1.62] font-normal tracking-[-0.008em] cursor-text"
+                            style={{
+                              color: translatedText()
+                                ? "var(--text-primary)"
+                                : "var(--text-muted)",
+                              ...fadeStyle("right"),
+                            }}
+                          >
+                            {translatedText() || "Type on the left to translate."}
+                          </p>
+
+                          <Show
+                            when={
+                              !isLoading() &&
+                              translatedText().trim().length > 0 &&
+                              lastLexicon()
                             }
-                            const picked = extractWordFromTargetEvent(
-                              event.currentTarget,
-                              event,
-                            );
-                            if (picked.length > 0) {
-                              void handleInspectWord(picked);
-                            }
-                          }}
-                          onClick={(event) => {
-                            if (!event.altKey || translatedText().length === 0) {
-                              return;
-                            }
-                            const picked = extractWordFromTargetEvent(
-                              event.currentTarget,
-                              event,
-                            );
-                            if (picked.length > 0) {
-                              event.preventDefault();
-                              void handleInspectWord(picked);
-                            }
-                          }}
-                          class="rc-swap-fade whitespace-pre-wrap text-left text-[15px] leading-[1.62] font-normal tracking-[-0.008em] cursor-text"
-                          style={{
-                            color: translatedText()
-                              ? "var(--text-primary)"
-                              : "var(--text-muted)",
-                            ...fadeStyle("right"),
-                          }}
-                        >
-                          {translatedText() || "Type on the left to translate."}
-                        </p>
+                          >
+                            {(lex) => (
+                              <div
+                                data-testid="lexicon-strip"
+                                class="mt-3 pt-2.5 border-t space-y-2 text-[11.5px]"
+                                style={{ "border-color": "var(--divider)" }}
+                              >
+                                <Show
+                                  when={
+                                    (lastPos() ?? "").trim().length > 0 ||
+                                    (lex().romanization ?? "").trim().length > 0
+                                  }
+                                >
+                                  <div class="flex items-center gap-1.5 flex-wrap">
+                                    <Show when={(lastPos() ?? "").trim().length > 0}>
+                                      <span class="raycast-lang-pill">{lastPos()}</span>
+                                    </Show>
+                                    <Show when={(lex().romanization ?? "").trim().length > 0}>
+                                      <span
+                                        data-testid="lexicon-romanization"
+                                        class="text-[11px] font-mono"
+                                        style={{ color: "var(--text-muted)" }}
+                                      >
+                                        {lex().romanization}
+                                      </span>
+                                    </Show>
+                                  </div>
+                                </Show>
+
+                                <div data-testid="lexicon-body" class="space-y-1.5">
+                                  <Show when={lex().synonyms.length > 0}>
+                                    <div class="flex items-center gap-1.5 flex-wrap">
+                                      <span
+                                        class="text-[11px] font-medium mr-0.5"
+                                        style={{ color: "var(--text-muted)" }}
+                                      >
+                                        Synonyms
+                                      </span>
+                                      <For each={lex().synonyms}>
+                                        {(syn) => (
+                                          <button
+                                            type="button"
+                                            data-testid="lexicon-synonym-chip"
+                                            title={`Copy synonym: ${syn}`}
+                                            onClick={() => {
+                                              void copyCleanText(syn)
+                                                .then(() => announce(`Copied "${syn}"`))
+                                                .catch((err: unknown) => {
+                                                  announce(normalizeGlissError(err).message);
+                                                });
+                                            }}
+                                            class="rc-lang-chip"
+                                          >
+                                            {syn}
+                                          </button>
+                                        )}
+                                      </For>
+                                    </div>
+                                  </Show>
+
+                                  <Show when={(lex().definition ?? "").trim().length > 0}>
+                                    <p
+                                      data-testid="lexicon-definition"
+                                      dir="auto"
+                                      class="leading-relaxed break-words"
+                                      style={{ color: "var(--text-primary)" }}
+                                    >
+                                      {lex().definition}
+                                    </p>
+                                  </Show>
+
+                                  <Show when={(lex().example ?? "").trim().length > 0}>
+                                    <p
+                                      data-testid="lexicon-example"
+                                      dir="auto"
+                                      class="italic leading-relaxed break-words"
+                                      style={{ color: "var(--text-muted)" }}
+                                    >
+                                      {lex().example}
+                                    </p>
+                                  </Show>
+                                </div>
+                              </div>
+                            )}
+                          </Show>
+                        </>
                       }
                     >
                       {(message) => (
@@ -1896,133 +1984,6 @@ export const TranslateView: Component<TranslateViewProps> = (props) => {
                   Close
                 </button>
               </div>
-            </div>
-          )}
-        </Show>
-
-        <Show
-          when={!isLoading() && !isShortWindow() ? lastLexicon() : undefined}
-        >
-          {(lex) => (
-            <div
-              data-testid="lexicon-strip"
-              class="raycast-split-pane px-3.5 py-2 mt-2.5 shrink-0"
-            >
-              <button
-                type="button"
-                data-testid="lexicon-toggle-btn"
-                aria-expanded={lexiconExpanded()}
-                onClick={() => setLexiconExpanded((prev) => !prev)}
-                class="w-full flex items-center justify-between gap-2 text-left rounded-[6px] px-1 py-0.5 transition-colors hover:bg-[var(--row-hover)] focus:outline-none"
-              >
-                <span class="flex items-center gap-2 min-w-0">
-                  <span
-                    class="text-[11.5px] font-medium shrink-0"
-                    style={{ color: "var(--text-primary)" }}
-                  >
-                    Lexicon
-                  </span>
-                  <Show when={(lex().romanization ?? "").trim().length > 0}>
-                    <span
-                      data-testid="lexicon-romanization"
-                      class="raycast-lang-pill font-mono shrink-0"
-                    >
-                      {lex().romanization}
-                    </span>
-                  </Show>
-                  <Show when={!lexiconExpanded()}>
-                    <span
-                      class="text-[11.5px] truncate"
-                      style={{ color: "var(--text-muted)" }}
-                    >
-                      {lex().definition ??
-                        (lex().synonyms.length > 0
-                          ? lex().synonyms.join(", ")
-                          : lex().example ?? "")}
-                    </span>
-                  </Show>
-                </span>
-                <svg
-                  aria-hidden="true"
-                  width="11"
-                  height="11"
-                  viewBox="0 0 12 12"
-                  fill="none"
-                  stroke="currentColor"
-                  stroke-width="1.5"
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                  class={[
-                    "shrink-0 transition-transform duration-150",
-                    lexiconExpanded() ? "rotate-180" : "",
-                  ]
-                    .filter(Boolean)
-                    .join(" ")}
-                  style={{ color: "var(--text-muted)" }}
-                >
-                  <path d="M3 4.5L6 7.5L9 4.5" />
-                </svg>
-              </button>
-
-              <Show when={lexiconExpanded()}>
-                <div
-                  data-testid="lexicon-body"
-                  class="mt-2 pt-2 border-t space-y-2 text-[12px]"
-                  style={{ "border-color": "var(--divider)" }}
-                >
-                  <Show when={(lex().definition ?? "").trim().length > 0}>
-                    <p
-                      data-testid="lexicon-definition"
-                      dir="auto"
-                      class="leading-relaxed break-words"
-                      style={{ color: "var(--text-primary)" }}
-                    >
-                      {lex().definition}
-                    </p>
-                  </Show>
-
-                  <Show when={lex().synonyms.length > 0}>
-                    <div class="flex items-center gap-1.5 flex-wrap">
-                      <span
-                        class="text-[11px] font-medium mr-0.5"
-                        style={{ color: "var(--text-muted)" }}
-                      >
-                        Synonyms
-                      </span>
-                      <For each={lex().synonyms}>
-                        {(syn) => (
-                          <button
-                            type="button"
-                            data-testid="lexicon-synonym-chip"
-                            title={`Copy synonym: ${syn}`}
-                            onClick={() => {
-                              void copyCleanText(syn)
-                                .then(() => announce(`Copied "${syn}"`))
-                                .catch((err: unknown) => {
-                                  announce(normalizeGlissError(err).message);
-                                });
-                            }}
-                            class="rc-lang-chip"
-                          >
-                            {syn}
-                          </button>
-                        )}
-                      </For>
-                    </div>
-                  </Show>
-
-                  <Show when={(lex().example ?? "").trim().length > 0}>
-                    <p
-                      data-testid="lexicon-example"
-                      dir="auto"
-                      class="italic leading-relaxed break-words"
-                      style={{ color: "var(--text-muted)" }}
-                    >
-                      {lex().example}
-                    </p>
-                  </Show>
-                </div>
-              </Show>
             </div>
           )}
         </Show>

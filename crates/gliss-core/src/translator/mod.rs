@@ -894,6 +894,193 @@ impl TranslatorService {
             lexicon: raw_output.lexicon,
         })
     }
+
+    /// Runs a background translation (e.g. from the Mini-Capsule `Save Word` button) without
+    /// registering in [`CancellationRegistry`], so it never cancels or gets cancelled by `TranslateView`.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn translate_background(
+        &self,
+        text: &str,
+        source_lang: &str,
+        target_lang: &str,
+        tech_safe: bool,
+        ai_config: &AiProviderConfig,
+        secondary_target_lang: &str,
+        custom_glossary: &[GlossaryRule],
+    ) -> Result<TranslateResponse, GlissError> {
+        let cleaned = sanitizer::clean_source_text(text);
+        if cleaned.trim().is_empty() {
+            return Err(GlissError::new(
+                ErrorCode::EmptyInput,
+                "Text to translate cannot be empty.",
+            ));
+        }
+
+        let protected = if tech_safe {
+            Some(tech_shield::protect_tokens_with_glossary(
+                &cleaned,
+                custom_glossary,
+            ))
+        } else {
+            None
+        };
+        let outbound_text = protected
+            .as_ref()
+            .map(|shield| shield.masked_text.clone())
+            .unwrap_or_else(|| cleaned.clone());
+
+        let req_source =
+            normalize_language_code(source_lang, true).unwrap_or_else(|| "auto".to_owned());
+        let mut effective_target =
+            normalize_language_code(target_lang, false).unwrap_or_else(|| "id".to_owned());
+        let mut secondary = normalize_language_code(secondary_target_lang, false)
+            .unwrap_or_else(|| DEFAULT_SECONDARY_TARGET_LANG.to_owned());
+        if secondary == effective_target {
+            secondary = if effective_target == "en" {
+                "id".to_owned()
+            } else {
+                "en".to_owned()
+            };
+        }
+
+        let query_source = req_source.clone();
+        let cache_key = TranslationCacheKey::for_langs(
+            ai_config,
+            &query_source,
+            &effective_target,
+            tech_safe,
+            &outbound_text,
+            ReplyTone::Casual,
+        );
+        let mut raw_output = match self.cache_get(&cache_key) {
+            Some(cached) => cached,
+            None => {
+                let fetched = tokio::time::timeout(
+                    Duration::from_secs(10),
+                    self.run_provider_once(
+                        outbound_text.clone(),
+                        query_source.clone(),
+                        effective_target.clone(),
+                        ReplyTone::Casual,
+                        tech_safe,
+                        ai_config,
+                    ),
+                )
+                .await
+                .map_err(|_| {
+                    GlissError::new(
+                        ErrorCode::Network,
+                        "Background translation timed out. Please try again.",
+                    )
+                })??;
+                self.cache_insert(cache_key, fetched.clone());
+                fetched
+            }
+        };
+
+        let mut detected_source = raw_output
+            .detected_source_lang
+            .clone()
+            .or_else(|| (query_source != "auto").then(|| query_source.clone()));
+
+        if req_source == "auto" {
+            if let Some(ref det) = detected_source {
+                if det.eq_ignore_ascii_case(&effective_target)
+                    && !secondary.eq_ignore_ascii_case(&effective_target)
+                {
+                    let flip_source = det.clone();
+                    let flip_target = secondary.clone();
+                    let retry_key = TranslationCacheKey::for_langs(
+                        ai_config,
+                        &flip_source,
+                        &flip_target,
+                        tech_safe,
+                        &outbound_text,
+                        ReplyTone::Casual,
+                    );
+                    let retry_raw = match self.cache_get(&retry_key) {
+                        Some(cached) => cached,
+                        None => {
+                            let fetched = tokio::time::timeout(
+                                Duration::from_secs(10),
+                                self.run_provider_once(
+                                    outbound_text,
+                                    flip_source.clone(),
+                                    flip_target.clone(),
+                                    ReplyTone::Casual,
+                                    tech_safe,
+                                    ai_config,
+                                ),
+                            )
+                            .await
+                            .map_err(|_| {
+                                GlissError::new(
+                                    ErrorCode::Network,
+                                    "Background translation timed out. Please try again.",
+                                )
+                            })??;
+                            self.cache_insert(retry_key, fetched.clone());
+                            fetched
+                        }
+                    };
+                    effective_target = flip_target;
+                    detected_source = retry_raw.detected_source_lang.clone().or(Some(flip_source));
+                    raw_output = retry_raw;
+                }
+            }
+        }
+
+        let translated_text = restore_if_needed(&raw_output.translated_text, protected.as_ref());
+        let resolved_src = detected_source.as_deref().unwrap_or(query_source.as_str());
+        let detected_direction = pair_to_direction(resolved_src, &effective_target);
+
+        Ok(TranslateResponse {
+            req_id: 0,
+            translated_text,
+            detected_direction,
+            detected_source_lang: detected_source,
+            effective_target_lang: Some(effective_target),
+            phonetic: raw_output.phonetic,
+            part_of_speech: raw_output.part_of_speech,
+            lexicon: raw_output.lexicon,
+        })
+    }
+
+    async fn run_provider_once(
+        &self,
+        payload: String,
+        src: String,
+        tgt: String,
+        tone: ReplyTone,
+        preserve_placeholders: bool,
+        ai_config: &AiProviderConfig,
+    ) -> Result<ProviderTranslation, GlissError> {
+        match ai_config.provider {
+            TranslationProvider::Gtx => Ok(self.gtx.translate_langs(&payload, &src, &tgt).await?.into()),
+            TranslationProvider::OpenaiCompatible
+            | TranslationProvider::Gemini
+            | TranslationProvider::Ollama => {
+                let translated_text = self
+                    .llm
+                    .translate_with_tone_langs(
+                        &payload,
+                        &src,
+                        &tgt,
+                        tone,
+                        ai_config,
+                        preserve_placeholders,
+                    )
+                    .await?;
+                Ok(ProviderTranslation {
+                    translated_text,
+                    phonetic: None,
+                    part_of_speech: None,
+                    detected_source_lang: (src != "auto").then_some(src),
+                    lexicon: None,
+                })
+            }
+        }
+    }
 }
 
 fn flip_direction(direction: Direction) -> Direction {

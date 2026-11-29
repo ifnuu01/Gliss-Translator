@@ -19,8 +19,6 @@ import {
   bulkDeleteWords,
   deleteWord,
   exportWordbookJson,
-  exportWordbookTsv,
-  getDueReviewCards,
   getStudyPulse,
   importWordbookJson,
   listWordbookLanguages,
@@ -35,7 +33,7 @@ import {
 } from "../lib/languages";
 import type {
   DateBucket,
-  MasteryFilter,
+  EntryKindFilter,
   StudyPulse,
   WordEntry,
   WordbookFilter,
@@ -55,12 +53,35 @@ const FILTER_OPTIONS: readonly [
   { value: "today", label: "Today", id: "wb-filter-today" },
 ];
 
-const MASTERY_FILTER_OPTIONS: ReadonlyArray<{ value: MasteryFilter; label: string }> = [
+const KIND_FILTER_OPTIONS: ReadonlyArray<{ value: EntryKindFilter; label: string }> = [
   { value: "all", label: "All" },
-  { value: "learning", label: "Learning" },
-  { value: "mastered", label: "Mastered" },
-  { value: "due", label: "Due" },
+  { value: "words", label: "Words" },
+  { value: "sentences", label: "Sentences" },
 ];
+
+function parseImportTextToJson(rawText: string, fileName: string): string {
+  const trimmed = rawText.trim();
+  const looksLikeJson =
+    !fileName.toLowerCase().endsWith(".tsv") &&
+    (trimmed.startsWith("{") || trimmed.startsWith("["));
+  if (looksLikeJson) {
+    return rawText;
+  }
+  const items: Array<{ term: string; meaning: string; tags?: string }> = [];
+  for (const line of rawText.split(/\r?\n/)) {
+    if (line.trim().length === 0) {
+      continue;
+    }
+    const cols = line.split("\t");
+    const term = (cols[0] ?? "").trim();
+    const meaning = (cols[1] ?? "").replace(/<br\s*\/?>/gi, " ").trim();
+    const tags = (cols[2] ?? "").trim();
+    if (term.length > 0 && meaning.length > 0) {
+      items.push(tags.length > 0 ? { term, meaning, tags } : { term, meaning });
+    }
+  }
+  return JSON.stringify({ version: 1, items });
+}
 
 function triggerTextDownload(filename: string, content: string, mimeType: string): void {
   if (typeof document === "undefined" || typeof URL === "undefined") {
@@ -107,6 +128,7 @@ type DeleteConfirmTarget =
 export interface WordbookViewProps {
   onBack: () => void;
   initialFilter?: WordbookFilter;
+  refreshTick?: number;
   onTotalCountChange?: (totalCount: number) => void;
   class?: string;
 }
@@ -177,8 +199,7 @@ export const WordbookView: Component<WordbookViewProps> = (props) => {
   const [isBulkDeleting, setIsBulkDeleting] = createSignal(false);
   const [confirmDelete, setConfirmDelete] = createSignal<DeleteConfirmTarget | null>(null);
   const [reviewMode, setReviewMode] = createSignal(false);
-  const [dueCount, setDueCount] = createSignal(0);
-  const [masteryFilter, setMasteryFilter] = createSignal<MasteryFilter>("all");
+  const [kindFilter, setKindFilter] = createSignal<EntryKindFilter>("all");
   const [langFilter, setLangFilter] = createSignal<string>("all");
   const [availableLanguages, setAvailableLanguages] = createSignal<string[]>([]);
   const [studyPulse, setStudyPulse] = createSignal<StudyPulse>({
@@ -245,7 +266,7 @@ export const WordbookView: Component<WordbookViewProps> = (props) => {
     () =>
       query().trim().length > 0 ||
       filter() === "today" ||
-      masteryFilter() !== "all" ||
+      kindFilter() !== "all" ||
       langFilter() !== "all",
   );
 
@@ -261,7 +282,7 @@ export const WordbookView: Component<WordbookViewProps> = (props) => {
     nextFilter: WordbookFilter,
     preserveSelection = false,
     nextLang = langFilter(),
-    nextMastery = masteryFilter(),
+    nextKind = kindFilter(),
   ): Promise<void> => {
     const reqSeq = ++activeRequestSeq;
     setLoading(true);
@@ -269,7 +290,7 @@ export const WordbookView: Component<WordbookViewProps> = (props) => {
     setErrorMessage(null);
 
     try {
-      const payload = await (nextLang === "all" && nextMastery === "all"
+      const payload = await (nextLang === "all" && nextKind === "all"
         ? queryWordbook(nextQuery, nextFilter, WORDBOOK_PAGE_SIZE, 0)
         : queryWordbook(
             nextQuery,
@@ -277,7 +298,8 @@ export const WordbookView: Component<WordbookViewProps> = (props) => {
             WORDBOOK_PAGE_SIZE,
             0,
             nextLang === "all" ? undefined : nextLang,
-            nextMastery,
+            "all",
+            nextKind,
           ));
       if (isDisposed || reqSeq !== activeRequestSeq) {
         return;
@@ -323,8 +345,8 @@ export const WordbookView: Component<WordbookViewProps> = (props) => {
 
     try {
       const curLang = langFilter();
-      const curMastery = masteryFilter();
-      const payload = await (curLang === "all" && curMastery === "all"
+      const curKind = kindFilter();
+      const payload = await (curLang === "all" && curKind === "all"
         ? queryWordbook(nextQuery, nextFilter, WORDBOOK_PAGE_SIZE, offset)
         : queryWordbook(
             nextQuery,
@@ -332,7 +354,8 @@ export const WordbookView: Component<WordbookViewProps> = (props) => {
             WORDBOOK_PAGE_SIZE,
             offset,
             curLang === "all" ? undefined : curLang,
-            curMastery,
+            "all",
+            curKind,
           ));
       if (isDisposed || reqSeq !== activeRequestSeq) {
         return;
@@ -407,18 +430,18 @@ export const WordbookView: Component<WordbookViewProps> = (props) => {
     setQuery("");
     setFilter("all");
     setLangFilter("all");
-    setMasteryFilter("all");
+    setKindFilter("all");
     void runQuery("", "all", false, "all", "all");
     searchInputRef?.focus();
   };
 
-  const handleMasteryFilterChange = (nextMastery: MasteryFilter): void => {
-    if (nextMastery === masteryFilter()) {
+  const handleKindFilterChange = (nextKind: EntryKindFilter): void => {
+    if (nextKind === kindFilter()) {
       return;
     }
     clearPendingDebounce();
-    setMasteryFilter(nextMastery);
-    void runQuery(query(), filter(), false, langFilter(), nextMastery);
+    setKindFilter(nextKind);
+    void runQuery(query(), filter(), false, langFilter(), nextKind);
   };
 
   const handleLangFilterChange = (nextLang: string): void => {
@@ -427,7 +450,7 @@ export const WordbookView: Component<WordbookViewProps> = (props) => {
     }
     clearPendingDebounce();
     setLangFilter(nextLang);
-    void runQuery(query(), filter(), false, nextLang, masteryFilter());
+    void runQuery(query(), filter(), false, nextLang, kindFilter());
   };
 
   const openNoteEditor = (entry: WordEntry): void => {
@@ -470,21 +493,11 @@ export const WordbookView: Component<WordbookViewProps> = (props) => {
     }
   };
 
-  const handleExportTsv = async (): Promise<void> => {
-    try {
-      const tsv = await exportWordbookTsv();
-      triggerTextDownload("gliss-anki.tsv", tsv, "text/tab-separated-values;charset=utf-8");
-      setStatusMessage("Exported Anki (.tsv)");
-    } catch (err: unknown) {
-      setErrorMessage(normalizeGlissError(err).message);
-    }
-  };
-
-  const handleExportJson = async (): Promise<void> => {
+  const handleExport = async (): Promise<void> => {
     try {
       const json = await exportWordbookJson();
       triggerTextDownload("gliss-wordbook.json", json, "application/json;charset=utf-8");
-      setStatusMessage("Exported Wordbook (.json)");
+      setStatusMessage("Exported Wordbook");
     } catch (err: unknown) {
       setErrorMessage(normalizeGlissError(err).message);
     }
@@ -496,8 +509,9 @@ export const WordbookView: Component<WordbookViewProps> = (props) => {
     }
     setErrorMessage(null);
     try {
-      const rawJson = await file.text();
-      const result = await importWordbookJson(rawJson);
+      const rawText = await file.text();
+      const payloadJson = parseImportTextToJson(rawText, file.name);
+      const result = await importWordbookJson(payloadJson);
       if (isDisposed) {
         return;
       }
@@ -705,17 +719,6 @@ export const WordbookView: Component<WordbookViewProps> = (props) => {
     }
   };
 
-  const refreshDueCount = async (): Promise<void> => {
-    try {
-      const payload = await getDueReviewCards(1);
-      if (!isDisposed) {
-        setDueCount(payload.dueCount);
-      }
-    } catch {
-      // Non-fatal: keep previous due count when offline/empty.
-    }
-  };
-
   const refreshWordbookMeta = async (): Promise<void> => {
     try {
       const [langs, pulse] = await Promise.all([
@@ -731,10 +734,19 @@ export const WordbookView: Component<WordbookViewProps> = (props) => {
     }
   };
 
+  let prevRefreshTick = props.refreshTick;
+  createEffect(() => {
+    const tick = props.refreshTick;
+    if (tick !== prevRefreshTick) {
+      prevRefreshTick = tick;
+      void runQuery(query(), filter(), true);
+      void refreshWordbookMeta();
+    }
+  });
+
   onMount(() => {
     searchInputRef?.focus();
     void runQuery(query(), filter());
-    void refreshDueCount();
     void refreshWordbookMeta();
 
     const handleGlobalKeyDown = (event: KeyboardEvent): void => {
@@ -752,7 +764,6 @@ export const WordbookView: Component<WordbookViewProps> = (props) => {
         }
         if (reviewMode()) {
           setReviewMode(false);
-          void refreshDueCount();
           void refreshWordbookMeta();
           return;
         }
@@ -832,17 +843,11 @@ export const WordbookView: Component<WordbookViewProps> = (props) => {
               data-testid="wb-review-btn"
               aria-pressed={reviewMode()}
               data-active={String(reviewMode())}
-              title="Practice flashcards (Alt+R)"
-              onClick={() => {
-                const next = !reviewMode();
-                setReviewMode(next);
-                if (!next) {
-                  void refreshDueCount();
-                }
-              }}
+              title="Practice vocabulary quiz (Alt+R)"
+              onClick={() => setReviewMode((prev) => !prev)}
               class="rc-pill-btn"
             >
-              {dueCount() > 0 ? `Review (${dueCount()})` : "Review"}
+              Review
             </button>
             <Show when={!reviewMode()}>
               <button
@@ -920,14 +925,14 @@ export const WordbookView: Component<WordbookViewProps> = (props) => {
             style={{ "border-color": "var(--divider)" }}
           >
             <div class="flex items-center gap-1.5 flex-wrap min-w-0">
-              <For each={MASTERY_FILTER_OPTIONS}>
+              <For each={KIND_FILTER_OPTIONS}>
                 {(opt) => (
                   <button
                     type="button"
-                    data-testid={`wb-mastery-${opt.value}`}
-                    data-active={String(masteryFilter() === opt.value)}
-                    aria-pressed={masteryFilter() === opt.value}
-                    onClick={() => handleMasteryFilterChange(opt.value)}
+                    data-testid={`wb-kind-${opt.value}`}
+                    data-active={String(kindFilter() === opt.value)}
+                    aria-pressed={kindFilter() === opt.value}
+                    onClick={() => handleKindFilterChange(opt.value)}
                     class="rc-lang-chip"
                   >
                     {opt.label}
@@ -972,30 +977,19 @@ export const WordbookView: Component<WordbookViewProps> = (props) => {
             <div class="flex items-center gap-1.5 shrink-0">
               <button
                 type="button"
-                data-testid="wb-export-tsv-btn"
-                title="Export Anki flashcards (.tsv)"
+                data-testid="wb-export-btn"
+                title="Export Wordbook backup"
                 onClick={() => {
-                  void handleExportTsv();
+                  void handleExport();
                 }}
                 class="rc-pill-btn"
               >
-                Anki .tsv
+                Export
               </button>
               <button
                 type="button"
-                data-testid="wb-export-json-btn"
-                title="Export Wordbook backup (.json)"
-                onClick={() => {
-                  void handleExportJson();
-                }}
-                class="rc-pill-btn"
-              >
-                JSON
-              </button>
-              <button
-                type="button"
-                data-testid="wb-import-json-btn"
-                title="Import Wordbook backup (.json)"
+                data-testid="wb-import-btn"
+                title="Import Wordbook backup"
                 onClick={() => importInputRef?.click()}
                 class="rc-pill-btn"
               >
@@ -1007,7 +1001,7 @@ export const WordbookView: Component<WordbookViewProps> = (props) => {
                 }}
                 type="file"
                 data-testid="wb-import-file-input"
-                accept=".json,application/json"
+                accept=".json,.tsv,application/json,text/tab-separated-values"
                 class="sr-only"
                 onChange={(event) => {
                   const file = event.currentTarget.files?.[0];
@@ -1106,10 +1100,9 @@ export const WordbookView: Component<WordbookViewProps> = (props) => {
           <WordbookReviewPanel
             onClose={() => {
               setReviewMode(false);
-              void refreshDueCount();
             }}
             onReviewed={() => {
-              void refreshDueCount();
+              void refreshWordbookMeta();
             }}
           />
         }

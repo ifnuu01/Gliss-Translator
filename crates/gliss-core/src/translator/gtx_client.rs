@@ -13,6 +13,8 @@ use crate::config::{normalize_language_code, Direction};
 use crate::ipc::{ErrorCode, GlissError, LexiconInfo};
 
 pub const GTX_DEFAULT_ENDPOINT: &str = "https://translate.googleapis.com/translate_a/single";
+pub const CLIENTS5_DEFAULT_ENDPOINT: &str = "https://clients5.google.com/translate_a/single";
+pub const TRANSLATE_WEB_DEFAULT_ENDPOINT: &str = "https://translate.google.com/translate_a/single";
 pub const MYMEMORY_DEFAULT_ENDPOINT: &str = "https://api.mymemory.translated.net/get";
 pub const MYMEMORY_MAX_CHUNK_CHARS: usize = 500;
 pub const GTX_ATTEMPT_TIMEOUT_SECS: u64 = 6;
@@ -20,6 +22,29 @@ pub const HTTP_CONNECT_TIMEOUT_SECS: u64 = 4;
 pub const HTTP_TIMEOUT_SECS: u64 = 8;
 pub const MAX_CHUNK_CHARS: usize = 4500;
 const SHORT_LEXICON_MAX_WORDS: usize = 4;
+const BROWSER_USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GtxMirror {
+    pub endpoint: String,
+    pub client_id: &'static str,
+    pub dj1: bool,
+}
+
+fn default_gtx_mirrors() -> Vec<GtxMirror> {
+    vec![
+        GtxMirror {
+            endpoint: CLIENTS5_DEFAULT_ENDPOINT.to_owned(),
+            client_id: "dict-chrome-ex",
+            dj1: true,
+        },
+        GtxMirror {
+            endpoint: TRANSLATE_WEB_DEFAULT_ENDPOINT.to_owned(),
+            client_id: "at",
+            dj1: false,
+        },
+    ]
+}
 
 enum GtxAttemptOutcome {
     Success(GtxOutput),
@@ -52,12 +77,17 @@ pub struct TextChunk {
 pub struct GtxClient {
     client: Client,
     endpoint: String,
+    mirrors: Vec<GtxMirror>,
     mymemory_endpoint: String,
 }
 
 impl GtxClient {
     pub fn new() -> Result<Self, GlissError> {
-        Self::with_endpoint(GTX_DEFAULT_ENDPOINT)
+        Self::with_mirrors(
+            GTX_DEFAULT_ENDPOINT,
+            default_gtx_mirrors(),
+            MYMEMORY_DEFAULT_ENDPOINT,
+        )
     }
 
     pub fn with_endpoint(endpoint: impl Into<String>) -> Result<Self, GlissError> {
@@ -68,10 +98,19 @@ impl GtxClient {
         endpoint: impl Into<String>,
         mymemory_endpoint: impl Into<String>,
     ) -> Result<Self, GlissError> {
+        Self::with_mirrors(endpoint, Vec::new(), mymemory_endpoint)
+    }
+
+    pub fn with_mirrors(
+        endpoint: impl Into<String>,
+        mirrors: Vec<GtxMirror>,
+        mymemory_endpoint: impl Into<String>,
+    ) -> Result<Self, GlissError> {
         let client = build_http_client()?;
         Ok(Self {
             client,
             endpoint: endpoint.into(),
+            mirrors,
             mymemory_endpoint: mymemory_endpoint.into(),
         })
     }
@@ -112,6 +151,7 @@ impl GtxClient {
         &self,
         url: Url,
         include_lexicon: bool,
+        dj1: bool,
         force_connection_close: bool,
     ) -> GtxAttemptOutcome {
         let mut req = self
@@ -170,16 +210,50 @@ impl GtxClient {
                         fallback_eligible: true,
                     };
                 }
-                return GtxAttemptOutcome::Fatal(GlissError::new(
-                    ErrorCode::Network,
-                    format!("Google Translate returned invalid JSON: {err}"),
-                ));
+                return GtxAttemptOutcome::Retryable {
+                    error: GlissError::new(
+                        ErrorCode::Network,
+                        format!("Google Translate returned invalid JSON: {err}"),
+                    ),
+                    retry_connection_close: false,
+                    fallback_eligible: true,
+                };
             }
         };
 
-        match parse_gtx_response(&payload, include_lexicon) {
+        let parsed_res = if dj1 {
+            parse_dj1_response(&payload, include_lexicon)
+        } else {
+            parse_gtx_response(&payload, include_lexicon)
+        };
+        match parsed_res {
             Ok(parsed) => GtxAttemptOutcome::Success(parsed),
-            Err(err) => GtxAttemptOutcome::Fatal(err),
+            Err(err) => GtxAttemptOutcome::Retryable {
+                error: err,
+                retry_connection_close: false,
+                fallback_eligible: true,
+            },
+        }
+    }
+
+    async fn execute_with_close_retry(
+        &self,
+        url: Url,
+        include_lexicon: bool,
+        dj1: bool,
+    ) -> GtxAttemptOutcome {
+        let first = self
+            .execute_gtx_attempt(url.clone(), include_lexicon, dj1, false)
+            .await;
+        match first {
+            GtxAttemptOutcome::Retryable {
+                retry_connection_close: true,
+                ..
+            } => {
+                self.execute_gtx_attempt(url, include_lexicon, dj1, true)
+                    .await
+            }
+            other => other,
         }
     }
 
@@ -197,19 +271,45 @@ impl GtxClient {
             target_lang,
             include_lexicon,
         )?;
-        let first = self
-            .execute_gtx_attempt(url.clone(), include_lexicon, false)
+        let outcome = self
+            .execute_with_close_retry(url, include_lexicon, false)
             .await;
 
-        let outcome = match first {
-            GtxAttemptOutcome::Success(parsed) => return Ok(parsed),
-            GtxAttemptOutcome::Fatal(err) => return Err(err),
+        if matches!(outcome, GtxAttemptOutcome::Success(_)) {
+            if let GtxAttemptOutcome::Success(parsed) = outcome {
+                return Ok(parsed);
+            }
+        }
+        if let GtxAttemptOutcome::Fatal(err) = outcome {
+            return Err(err);
+        }
+
+        if matches!(
+            outcome,
             GtxAttemptOutcome::Retryable {
-                retry_connection_close: true,
+                fallback_eligible: true,
                 ..
-            } => self.execute_gtx_attempt(url, include_lexicon, true).await,
-            other => other,
-        };
+            }
+        ) {
+            for mirror in &self.mirrors {
+                let Ok(mirror_url) = build_mirror_url(
+                    mirror,
+                    chunk_text,
+                    source_lang,
+                    target_lang,
+                    include_lexicon,
+                ) else {
+                    continue;
+                };
+                match self
+                    .execute_with_close_retry(mirror_url, include_lexicon, mirror.dj1)
+                    .await
+                {
+                    GtxAttemptOutcome::Success(parsed) => return Ok(parsed),
+                    GtxAttemptOutcome::Fatal(_) | GtxAttemptOutcome::Retryable { .. } => {}
+                }
+            }
+        }
 
         let mymemory_allowed =
             source_lang != "auto" && !source_lang.eq_ignore_ascii_case(target_lang);
@@ -310,9 +410,9 @@ pub fn build_http_client() -> Result<Client, GlissError> {
     Client::builder()
         .connect_timeout(Duration::from_secs(HTTP_CONNECT_TIMEOUT_SECS))
         .timeout(Duration::from_secs(HTTP_TIMEOUT_SECS))
-        .pool_idle_timeout(Duration::from_secs(20))
+        .pool_idle_timeout(Duration::from_secs(10))
         .tcp_keepalive(Duration::from_secs(15))
-        .user_agent("Gliss/0.1")
+        .user_agent(BROWSER_USER_AGENT)
         .build()
         .map_err(|err| {
             GlissError::new(
@@ -349,7 +449,7 @@ pub fn build_gtx_url_langs(
     build_gtx_url_langs_with_lexicon(endpoint, text, source_lang, target_lang, false)
 }
 
-/// Builds a GTX request URL optionally including `dt=md` and `dt=ex` for short lexicon queries.
+/// Builds a GTX request URL optionally including `hl=en`, `dt=ss`, `dt=md`, and `dt=ex` for short lexicon queries.
 pub fn build_gtx_url_langs_with_lexicon(
     endpoint: &str,
     text: &str,
@@ -357,8 +457,46 @@ pub fn build_gtx_url_langs_with_lexicon(
     target_lang: &str,
     include_lexicon: bool,
 ) -> Result<Url, GlissError> {
+    build_google_url_with_client(
+        endpoint,
+        "gtx",
+        text,
+        source_lang,
+        target_lang,
+        include_lexicon,
+        false,
+    )
+}
+
+fn build_mirror_url(
+    mirror: &GtxMirror,
+    text: &str,
+    source_lang: &str,
+    target_lang: &str,
+    include_lexicon: bool,
+) -> Result<Url, GlissError> {
+    build_google_url_with_client(
+        &mirror.endpoint,
+        mirror.client_id,
+        text,
+        source_lang,
+        target_lang,
+        include_lexicon,
+        mirror.dj1,
+    )
+}
+
+fn build_google_url_with_client(
+    endpoint: &str,
+    client_id: &str,
+    text: &str,
+    source_lang: &str,
+    target_lang: &str,
+    include_lexicon: bool,
+    dj1: bool,
+) -> Result<Url, GlissError> {
     let mut params = vec![
-        ("client", "gtx"),
+        ("client", client_id),
         ("sl", source_lang),
         ("tl", target_lang),
         ("dt", "t"),
@@ -366,8 +504,13 @@ pub fn build_gtx_url_langs_with_lexicon(
         ("dt", "bd"),
     ];
     if include_lexicon {
+        params.push(("hl", "en"));
+        params.push(("dt", "ss"));
         params.push(("dt", "md"));
         params.push(("dt", "ex"));
+    }
+    if dj1 {
+        params.push(("dj", "1"));
     }
     params.push(("q", text));
 
@@ -474,34 +617,56 @@ pub fn strip_html_tags_and_entities(raw: &str) -> String {
         .join(" ")
 }
 
-fn extract_lexicon_info(root: &[Value], romanization: Option<&str>) -> Option<LexiconInfo> {
+fn push_unique_synonym(
+    synonyms: &mut Vec<String>,
+    candidate: &str,
+    translated_text: &str,
+    max_items: usize,
+) -> bool {
+    let trimmed = candidate.trim();
+    if trimmed.is_empty()
+        || trimmed.eq_ignore_ascii_case(translated_text.trim())
+        || synonyms
+            .iter()
+            .any(|existing| existing.eq_ignore_ascii_case(trimmed))
+    {
+        return synonyms.len() >= max_items;
+    }
+    synonyms.push(trimmed.to_owned());
+    synonyms.len() >= max_items
+}
+
+fn extract_lexicon_info(
+    root: &[Value],
+    romanization: Option<&str>,
+    translated_text: &str,
+) -> Option<LexiconInfo> {
+    const MAX_ARRAY_SYNONYMS: usize = 4;
     let mut synonyms: Vec<String> = Vec::new();
     if let Some(dict) = root.get(1).and_then(Value::as_array) {
-        for pos_group in dict {
+        'dict_outer: for pos_group in dict {
             if let Some(words) = pos_group
                 .as_array()
                 .and_then(|arr| arr.get(1))
                 .and_then(Value::as_array)
             {
                 for word_val in words {
-                    if let Some(word) = word_val.as_str().map(str::trim).filter(|s| !s.is_empty()) {
-                        let owned = word.to_owned();
-                        if !synonyms.iter().any(|existing| existing.eq_ignore_ascii_case(&owned)) {
-                            synonyms.push(owned);
-                            if synonyms.len() >= 4 {
-                                break;
-                            }
+                    if let Some(word) = word_val.as_str() {
+                        if push_unique_synonym(
+                            &mut synonyms,
+                            word,
+                            translated_text,
+                            MAX_ARRAY_SYNONYMS,
+                        ) {
+                            break 'dict_outer;
                         }
                     }
                 }
             }
-            if synonyms.len() >= 4 {
-                break;
-            }
         }
     }
 
-    if synonyms.is_empty() {
+    if synonyms.len() < MAX_ARRAY_SYNONYMS {
         if let Some(syn_groups) = root.get(11).and_then(Value::as_array) {
             'outer: for group in syn_groups {
                 let Some(entries) = group.as_array().and_then(|g| g.get(1)).and_then(Value::as_array) else {
@@ -512,13 +677,14 @@ fn extract_lexicon_info(root: &[Value], romanization: Option<&str>) -> Option<Le
                         continue;
                     };
                     for word_val in words {
-                        if let Some(word) = word_val.as_str().map(str::trim).filter(|s| !s.is_empty()) {
-                            let owned = word.to_owned();
-                            if !synonyms.iter().any(|existing| existing.eq_ignore_ascii_case(&owned)) {
-                                synonyms.push(owned);
-                                if synonyms.len() >= 4 {
-                                    break 'outer;
-                                }
+                        if let Some(word) = word_val.as_str() {
+                            if push_unique_synonym(
+                                &mut synonyms,
+                                word,
+                                translated_text,
+                                MAX_ARRAY_SYNONYMS,
+                            ) {
+                                break 'outer;
                             }
                         }
                     }
@@ -573,6 +739,184 @@ fn extract_lexicon_info(root: &[Value], romanization: Option<&str>) -> Option<Le
         example: example_from_ex.or(example_from_def),
     };
     (!info.is_empty()).then_some(info)
+}
+
+/// Parses Google Translate `dj=1` JSON object responses (used by `clients5.google.com`).
+pub fn parse_dj1_response(payload: &Value, include_lexicon: bool) -> Result<GtxOutput, GlissError> {
+    let obj = payload.as_object().ok_or_else(|| {
+        GlissError::new(
+            ErrorCode::Network,
+            "Unexpected Google Translate dj=1 response shape (expected object).",
+        )
+    })?;
+
+    let sentences = obj
+        .get("sentences")
+        .and_then(Value::as_array)
+        .ok_or_else(|| {
+            GlissError::new(
+                ErrorCode::Network,
+                "Google Translate dj=1 response did not include sentences.",
+            )
+        })?;
+
+    let mut translated = String::new();
+    let mut phonetic = None;
+    for sentence in sentences {
+        if let Some(piece) = sentence.get("trans").and_then(Value::as_str) {
+            translated.push_str(piece);
+        }
+        if include_lexicon && phonetic.is_none() {
+            phonetic = sentence
+                .get("src_translit")
+                .and_then(Value::as_str)
+                .or_else(|| sentence.get("translit").and_then(Value::as_str))
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned);
+        }
+    }
+
+    if translated.trim().is_empty() {
+        return Err(GlissError::new(
+            ErrorCode::Network,
+            "Google Translate dj=1 returned an empty translation.",
+        ));
+    }
+
+    let detected_source_lang = obj
+        .get("src")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|raw| {
+            normalize_language_code(raw, false).unwrap_or_else(|| raw.to_ascii_lowercase())
+        });
+
+    let part_of_speech = if include_lexicon {
+        obj.get("dict")
+            .and_then(Value::as_array)
+            .and_then(|d| d.first())
+            .and_then(|g| g.get("pos"))
+            .and_then(Value::as_str)
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| !s.is_empty())
+    } else {
+        None
+    };
+
+    let lexicon = if include_lexicon {
+        const MAX_DJ1_SYNONYMS: usize = 6;
+        let mut synonyms: Vec<String> = Vec::new();
+        if let Some(dict) = obj.get("dict").and_then(Value::as_array) {
+            'dict_loop: for pos_group in dict {
+                if let Some(terms) = pos_group.get("terms").and_then(Value::as_array) {
+                    for word_val in terms {
+                        if let Some(word) = word_val.as_str() {
+                            if push_unique_synonym(
+                                &mut synonyms,
+                                word,
+                                &translated,
+                                MAX_DJ1_SYNONYMS,
+                            ) {
+                                break 'dict_loop;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if synonyms.len() < MAX_DJ1_SYNONYMS {
+            if let Some(synsets) = obj.get("synsets").and_then(Value::as_array) {
+                'syn_outer: for group in synsets {
+                    let Some(entries) = group.get("entry").and_then(Value::as_array) else {
+                        continue;
+                    };
+                    for entry in entries {
+                        let is_rare_or_archaic = entry
+                            .get("label_info")
+                            .and_then(|li| li.get("register"))
+                            .and_then(Value::as_array)
+                            .is_some_and(|regs| {
+                                regs.iter().any(|r| {
+                                    r.as_str().is_some_and(|s| {
+                                        s.eq_ignore_ascii_case("archaic")
+                                            || s.eq_ignore_ascii_case("rare")
+                                    })
+                                })
+                            });
+                        if is_rare_or_archaic {
+                            continue;
+                        }
+                        let Some(words) = entry.get("synonym").and_then(Value::as_array) else {
+                            continue;
+                        };
+                        for word_val in words {
+                            if let Some(word) = word_val.as_str() {
+                                if push_unique_synonym(
+                                    &mut synonyms,
+                                    word,
+                                    &translated,
+                                    MAX_DJ1_SYNONYMS,
+                                ) {
+                                    break 'syn_outer;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        let first_def = obj
+            .get("definitions")
+            .and_then(Value::as_array)
+            .and_then(|arr| arr.first())
+            .and_then(|g| g.get("entry"))
+            .and_then(Value::as_array)
+            .and_then(|entries| entries.first());
+
+        let definition = first_def
+            .and_then(|e| e.get("gloss"))
+            .and_then(Value::as_str)
+            .map(strip_html_tags_and_entities)
+            .filter(|s| !s.is_empty());
+
+        let example_from_ex = obj
+            .get("examples")
+            .and_then(|ex| ex.get("example"))
+            .and_then(Value::as_array)
+            .and_then(|arr| arr.first())
+            .and_then(|e| e.get("text"))
+            .and_then(Value::as_str)
+            .map(strip_html_tags_and_entities)
+            .filter(|s| !s.is_empty());
+
+        let example_from_def = first_def
+            .and_then(|e| e.get("example"))
+            .and_then(Value::as_str)
+            .map(strip_html_tags_and_entities)
+            .filter(|s| !s.is_empty());
+
+        let info = LexiconInfo {
+            romanization: phonetic.clone(),
+            definition,
+            synonyms,
+            example: example_from_ex.or(example_from_def),
+        };
+        (!info.is_empty()).then_some(info)
+    } else {
+        None
+    };
+
+    Ok(GtxOutput {
+        translated_text: translated,
+        phonetic,
+        part_of_speech,
+        detected_source_lang,
+        lexicon,
+    })
 }
 
 /// Parses Google GTX JSON response arrays into translated text, optional phonetic transcription
@@ -648,7 +992,7 @@ pub fn parse_gtx_response(payload: &Value, include_lexicon: bool) -> Result<GtxO
         });
 
     let lexicon = if include_lexicon {
-        extract_lexicon_info(root, phonetic.as_deref())
+        extract_lexicon_info(root, phonetic.as_deref(), &translated)
     } else {
         None
     };
@@ -1395,5 +1739,125 @@ mod tests {
         ]);
         let parsed_min = parse_gtx_response(&minimal_payload, true).expect("parse minimal");
         assert_eq!(parsed_min.lexicon, None);
+    }
+
+    #[test]
+    fn parses_dj1_response_with_lexicon_and_synsets() {
+        let payload = serde_json::json!({
+            "sentences": [
+                { "trans": "sebelum", "orig": "before", "backend": 10 },
+                { "src_translit": "bəˈfôr" }
+            ],
+            "dict": [
+                {
+                    "pos": "conjunction",
+                    "terms": ["sebelum", "daripada"]
+                },
+                {
+                    "pos": "preposition",
+                    "terms": ["di hadapan", "di depan"]
+                }
+            ],
+            "synsets": [
+                {
+                    "pos": "adverb",
+                    "entry": [
+                        {
+                            "synonym": ["anterior to"],
+                            "label_info": { "register": ["rare"] }
+                        },
+                        {
+                            "synonym": ["prior to", "earlier than", "previously"]
+                        }
+                    ]
+                }
+            ],
+            "definitions": [
+                {
+                    "pos": "adverb",
+                    "entry": [
+                        {
+                            "gloss": "during the period preceding an event.",
+                            "example": "she had to rest before dinner"
+                        }
+                    ]
+                }
+            ],
+            "examples": {
+                "example": [
+                    { "text": "they lived rough before <b>they</b> moved" }
+                ]
+            },
+            "src": "en"
+        });
+
+        let out = parse_dj1_response(&payload, true).expect("parse dj1");
+        assert_eq!(out.translated_text, "sebelum");
+        assert_eq!(out.detected_source_lang.as_deref(), Some("en"));
+        assert_eq!(out.phonetic.as_deref(), Some("bəˈfôr"));
+        assert_eq!(out.part_of_speech.as_deref(), Some("conjunction"));
+        let lex = out.lexicon.expect("lexicon populated");
+        assert_eq!(lex.romanization.as_deref(), Some("bəˈfôr"));
+        assert_eq!(
+            lex.definition.as_deref(),
+            Some("during the period preceding an event.")
+        );
+        assert_eq!(
+            lex.example.as_deref(),
+            Some("they lived rough before they moved")
+        );
+        assert_eq!(
+            lex.synonyms,
+            vec![
+                "daripada",
+                "di hadapan",
+                "di depan",
+                "prior to",
+                "earlier than",
+                "previously"
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn falls_back_through_google_mirrors_on_429_even_with_auto_source() {
+        let primary_429 = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let primary_addr = primary_429.local_addr().unwrap();
+        let mirror_ok = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mirror_addr = mirror_ok.local_addr().unwrap();
+
+        let s_primary = tokio::spawn(async move {
+            let (mut s, _) = primary_429.accept().await.unwrap();
+            let _ = read_http_request(&mut s).await;
+            write_http_response(&mut s, "429 Too Many Requests", "").await;
+        });
+        let s_mirror = tokio::spawn(async move {
+            let (mut s, _) = mirror_ok.accept().await.unwrap();
+            let req = read_http_request(&mut s).await;
+            assert!(req.contains("dj=1"));
+            assert!(req.contains("client=dict-chrome-ex"));
+            let body = r#"{"sentences":[{"trans":"Mulai","orig":"Start"},{"src_translit":"stärt"}],"src":"en"}"#;
+            write_http_response(&mut s, "200 OK", body).await;
+        });
+
+        let client = GtxClient::with_mirrors(
+            format!("http://{primary_addr}/gtx"),
+            vec![GtxMirror {
+                endpoint: format!("http://{mirror_addr}/mirror"),
+                client_id: "dict-chrome-ex",
+                dj1: true,
+            }],
+            format!("http://{primary_addr}/unused_mm"),
+        )
+        .unwrap();
+
+        let out = client
+            .translate_langs("Start", "auto", "id")
+            .await
+            .expect("mirror succeeds even when sl=auto");
+        assert_eq!(out.translated_text, "Mulai");
+        assert_eq!(out.detected_source_lang.as_deref(), Some("en"));
+        s_primary.await.unwrap();
+        s_mirror.await.unwrap();
     }
 }

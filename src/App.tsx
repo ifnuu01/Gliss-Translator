@@ -268,6 +268,7 @@ export const App: Component<AppProps> = (props) => {
             }),
             listen("gliss://open-wordbook", () => {
               setView("wordbook");
+              void refreshWordCount();
             }),
             listen("gliss://open-settings", () => {
               setView("settings");
@@ -287,6 +288,7 @@ export const App: Component<AppProps> = (props) => {
             }),
             listen("gliss://window-animate-in", () => {
               triggerEnterMotion();
+              void refreshWordCount();
             }),
             listen("gliss://window-animate-out", () => {
               cancelPendingEnterFrame();
@@ -400,12 +402,11 @@ export const App: Component<AppProps> = (props) => {
           </Match>
 
           <Match when={view() === "wordbook"}>
-            <Show when={wordbookRefreshTick() >= 0} keyed>
-              <WordbookView
-                onBack={() => setView("translate")}
-                onTotalCountChange={(count) => setSavedWordCount(count)}
-              />
-            </Show>
+            <WordbookView
+              refreshTick={wordbookRefreshTick()}
+              onBack={() => setView("translate")}
+              onTotalCountChange={(count) => setSavedWordCount(count)}
+            />
           </Match>
 
           <Match when={view() === "settings"}>

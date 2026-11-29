@@ -653,14 +653,21 @@ impl ConfigStore {
         Self { path }
     }
 
-    /// `%APPDATA%\Gliss\config.json`.
+    /// `%APPDATA%\Gliss\config.json` (migrating legacy `%APPDATA%\Glossa\config.json` once if missing).
     pub fn from_env() -> Result<Self, ConfigError> {
         let app_data = std::env::var_os("APPDATA").ok_or(ConfigError::MissingAppData)?;
-        Ok(Self::new(
-            PathBuf::from(app_data)
-                .join(CONFIG_DIR_NAME)
-                .join(CONFIG_FILE_NAME),
-        ))
+        let app_data_path = PathBuf::from(app_data);
+        let target = app_data_path.join(CONFIG_DIR_NAME).join(CONFIG_FILE_NAME);
+        if !target.exists() {
+            let legacy = app_data_path.join("Glossa").join(CONFIG_FILE_NAME);
+            if legacy.is_file() {
+                if let Some(dir) = target.parent() {
+                    let _ = fs::create_dir_all(dir);
+                }
+                let _ = fs::copy(&legacy, &target);
+            }
+        }
+        Ok(Self::new(target))
     }
 
     pub fn path(&self) -> &Path {

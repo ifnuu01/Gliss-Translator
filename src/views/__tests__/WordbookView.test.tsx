@@ -726,37 +726,58 @@ describe("SettingsView", () => {
     });
   });
 
-  it("drives Wordbook Review Mode with SM-2 Lite ratings, Space reveal, Alt+R, and Esc isolation", async () => {
+  it("drives Wordbook Review Quiz with words-only pool, 3 randomized choices, size/shuffle, speaker icon, and Esc isolation", async () => {
     const onBack = vi.fn();
+    await ipc.saveWord(
+      "if this is your first time",
+      "jika ini pertama kalinya bagi anda",
+      "",
+      "",
+      "en",
+      "id",
+    );
+
     render(() => <WordbookView onBack={onBack} />);
 
     const reviewBtn = await screen.findByTestId("wb-review-btn");
-    await waitFor(() => {
-      expect(reviewBtn.textContent).toContain("Review (6)");
-    });
+    expect(reviewBtn.textContent?.trim()).toBe("Review");
 
     // Open Review Mode via Alt+R
     fireEvent.keyDown(window, { key: "r", altKey: true });
     expect(await screen.findByTestId("wb-review-panel")).toBeTruthy();
 
-    // Reveal first card via Space key
-    expect(screen.queryByTestId("review-meaning-text")).toBeNull();
-    fireEvent.keyDown(window, { key: " " });
-    expect(await screen.findByTestId("review-meaning-text")).toBeTruthy();
+    // Verify 5 / 10 / 15 / All setup controls, shuffle button, and speaker icon without "Listen" text
+    expect(screen.getByTestId("review-size-5")).toBeTruthy();
+    expect(screen.getByTestId("review-size-10")).toBeTruthy();
+    expect(screen.getByTestId("review-size-15")).toBeTruthy();
+    expect(screen.getByTestId("review-size-all")).toBeTruthy();
+    expect(screen.getByTestId("review-shuffle-btn")).toBeTruthy();
+    expect(screen.getByTestId("review-speak-btn")).toBeTruthy();
+    expect(screen.queryByText("Listen")).toBeNull();
 
-    // Submit `again` (1) -> card moves to end of queue without shrinking count
-    const firstTerm = screen.getByTestId("review-card-term").textContent;
-    fireEvent.keyDown(window, { key: "1" });
-    await waitFor(() => {
-      expect(screen.getByTestId("review-card-term").textContent).not.toBe(firstTerm);
-    });
-    expect(screen.getByTestId("review-progress-label").textContent).toBe("1 of 6 remaining");
+    // Sentences are excluded from the word quiz; default round picks up to 5 words
+    const progressLabel = await screen.findByTestId("review-progress-label");
+    expect(progressLabel.textContent).toBe("1 / 5");
+    expect(screen.getByTestId("review-card-term").textContent).not.toContain(" ");
 
-    // Reveal & rate `good` (2) -> advances queue
-    fireEvent.click(screen.getByTestId("review-show-meaning-btn"));
-    fireEvent.click(screen.getByTestId("review-rate-good"));
+    // Exactly 3 meaning choices appear for each word
+    expect(screen.getByTestId("review-choice-0")).toBeTruthy();
+    expect(screen.getByTestId("review-choice-1")).toBeTruthy();
+    expect(screen.getByTestId("review-choice-2")).toBeTruthy();
+
+    // Answer 5 cards with keyboard 1 + Space advance until Round complete
+    for (let step = 0; step < 5; step += 1) {
+      fireEvent.keyDown(window, { key: "1" });
+      const nextBtn = await screen.findByTestId("review-next-btn");
+      expect(nextBtn).toBeTruthy();
+      fireEvent.keyDown(window, { key: " " });
+    }
+    expect(await screen.findByTestId("review-round-complete")).toBeTruthy();
+
+    // Switching round size to All restarts with all saved words (still excluding the sentence)
+    fireEvent.click(screen.getByTestId("review-size-all"));
     await waitFor(() => {
-      expect(screen.getByTestId("review-progress-label").textContent).toBe("1 of 5 remaining");
+      expect(screen.getByTestId("review-progress-label").textContent).toBe("1 / 6");
     });
 
     // Escape closes Review Mode cleanly WITHOUT navigating away from Wordbook
@@ -766,13 +787,29 @@ describe("SettingsView", () => {
     });
     expect(onBack).not.toHaveBeenCalled();
 
-    // Verify empty review state ("All caught up for today")
-    vi.spyOn(ipc, "getDueReviewCards").mockResolvedValue({ items: [], dueCount: 0 });
+    // Verify empty quiz state ("No saved words yet") when only sentences exist
+    vi.spyOn(ipc, "queryWordbook").mockResolvedValue({
+      items: [
+        {
+          id: 999,
+          term: "this is a long sentence",
+          phonetic: "",
+          pos: "",
+          meaning: "ini adalah kalimat panjang",
+          group: "Today",
+          dateLabel: "Today",
+          sourceLang: "en",
+          targetLang: "id",
+        },
+      ],
+      totalCount: 1,
+      hasMore: false,
+    });
     fireEvent.click(screen.getByTestId("wb-review-btn"));
-    expect(await screen.findByText("All caught up for today")).toBeTruthy();
+    expect(await screen.findByText("No saved words yet")).toBeTruthy();
   });
 
-  it("displays saved exampleSentence in Wordbook rows and revealed Flashcards", async () => {
+  it("displays saved exampleSentence in Wordbook rows and after answering Quiz cards", async () => {
     await ipc.saveWord(
       "serendipity",
       "kebetulan yang menyenangkan",
@@ -790,45 +827,56 @@ describe("SettingsView", () => {
       true,
     );
 
-    // Review Panel also renders exampleSentence when card is revealed
-    vi.spyOn(ipc, "getDueReviewCards").mockResolvedValue({
-      items: [
-        {
-          id: 901,
-          term: "serendipity",
-          phonetic: "/ˌser.ənˈdɪp.ə.ti/",
-          pos: "noun",
-          meaning: "kebetulan yang menyenangkan",
-          group: "Today",
-          dateLabel: "Today",
-          sourceLang: "en",
-          targetLang: "id",
-          reviewCount: 0,
-          easeLevel: 0,
-          nextReviewDate: "",
-          lastReviewedEpoch: 0,
-          exampleSentence: "Finding Gliss was pure serendipity.",
-        },
-      ],
-      dueCount: 1,
+    // Quiz panel reveals exampleSentence after selecting a choice
+    const origQueryWordbook = ipc.queryWordbook;
+    vi.spyOn(ipc, "queryWordbook").mockImplementation(async (...args) => {
+      if (args[6] === "words") {
+        return {
+          items: [
+            {
+              id: 901,
+              term: "serendipity",
+              phonetic: "/ˌser.ənˈdɪp.ə.ti/",
+              pos: "noun",
+              meaning: "kebetulan yang menyenangkan",
+              group: "Today",
+              dateLabel: "Today",
+              sourceLang: "en",
+              targetLang: "id",
+              reviewCount: 0,
+              easeLevel: 0,
+              nextReviewDate: "",
+              lastReviewedEpoch: 0,
+              exampleSentence: "Finding Gliss was pure serendipity.",
+            },
+          ],
+          totalCount: 1,
+          hasMore: false,
+        };
+      }
+      return origQueryWordbook(...args);
     });
 
     fireEvent.click(screen.getByTestId("wb-review-btn"));
     expect(await screen.findByTestId("wb-review-panel")).toBeTruthy();
-    fireEvent.click(screen.getByTestId("review-show-meaning-btn"));
+    fireEvent.click(await screen.findByTestId("review-choice-0"));
     expect((await screen.findByTestId("review-example-sentence")).textContent).toBe(
       "Finding Gliss was pure serendipity.",
     );
   });
 
-  it("supports mastery and language filters, inline notes/tags via E and Esc isolation, study pulse, and Anki TSV/JSON export/import", async () => {
+  it("supports All/Words/Sentences and language filters, inline notes/tags via E and Esc isolation, and unified Export/Import", async () => {
     const onBack = vi.fn();
     const jaEntry = await ipc.saveWord("開発", "pengembangan", "kaihatsu", "noun", "ja", "id");
-    // Promote jaEntry to easeLevel >= 4 (Mastered) via two Easy reviews
-    await ipc.submitWordReview(jaEntry.id, "easy");
-    await ipc.submitWordReview(jaEntry.id, "easy");
+    await ipc.saveWord(
+      "use wal mode before merging",
+      "gunakan mode wal sebelum menggabungkan",
+      "",
+      "",
+      "en",
+      "id",
+    );
 
-    const tsvSpy = vi.spyOn(ipc, "exportWordbookTsv");
     const jsonSpy = vi.spyOn(ipc, "exportWordbookJson");
     const importSpy = vi.spyOn(ipc, "importWordbookJson");
     if (typeof URL.createObjectURL !== "function") {
@@ -854,9 +902,16 @@ describe("SettingsView", () => {
     expect(pulse.textContent).toContain("-day streak");
     expect(await screen.findByTestId("wb-lang-chip-ja")).toBeTruthy();
 
-    // Language filter `JA` + Mastery filter `Mastered` narrows strictly to jaEntry
+    // Kind filter `Sentences` narrows to the sentence entry
+    fireEvent.click(screen.getByTestId("wb-kind-sentences"));
+    await waitFor(() => {
+      expect(screen.getByTestId("wb-count-badge").textContent?.trim()).toBe("1");
+      expect(screen.getByText("use wal mode before merging")).toBeTruthy();
+    });
+
+    // Switch to `Words` + Language filter `JA` narrows strictly to jaEntry
+    fireEvent.click(screen.getByTestId("wb-kind-words"));
     fireEvent.click(screen.getByTestId("wb-lang-chip-ja"));
-    fireEvent.click(screen.getByTestId("wb-mastery-mastered"));
     await waitFor(() => {
       expect(screen.getByTestId("wb-count-badge").textContent?.trim()).toBe("1");
       expect(screen.getByText("開発")).toBeTruthy();
@@ -889,11 +944,9 @@ describe("SettingsView", () => {
       expect(screen.getByTestId("wb-row-tags").textContent).toContain("engineering");
     });
 
-    // Export TSV & JSON + Import JSON file
-    fireEvent.click(screen.getByTestId("wb-export-tsv-btn"));
-    await waitFor(() => expect(tsvSpy).toHaveBeenCalledTimes(1));
-
-    fireEvent.click(screen.getByTestId("wb-export-json-btn"));
+    // Unified Export & Import (.json and .tsv auto-detected)
+    expect(screen.getByTestId("wb-import-btn")).toBeTruthy();
+    fireEvent.click(screen.getByTestId("wb-export-btn"));
     await waitFor(() => expect(jsonSpy).toHaveBeenCalledTimes(1));
 
     const fileInput = screen.getByTestId("wb-import-file-input") as HTMLInputElement;

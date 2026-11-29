@@ -48,6 +48,15 @@ pub enum MasteryFilter {
     Due,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum EntryKindFilter {
+    #[default]
+    All,
+    Words,
+    Sentences,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DateBucket {
     Today,
@@ -673,17 +682,40 @@ impl AppState {
         lang_filter: Option<&str>,
         mastery_filter: MasteryFilter,
     ) -> Result<WordbookPayload, GlissError> {
+        self.query_wordbook_with_kind(
+            query,
+            filter,
+            limit,
+            offset,
+            lang_filter,
+            mastery_filter,
+            EntryKindFilter::All,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn query_wordbook_with_kind(
+        &self,
+        query: &str,
+        filter: WordbookFilter,
+        limit: Option<usize>,
+        offset: Option<usize>,
+        lang_filter: Option<&str>,
+        mastery_filter: MasteryFilter,
+        kind_filter: EntryKindFilter,
+    ) -> Result<WordbookPayload, GlissError> {
         let clamped_limit = limit
             .unwrap_or(DEFAULT_WORDBOOK_PAGE_SIZE)
             .clamp(1, WORDBOOK_QUERY_LIMIT);
         let page_offset = offset.unwrap_or(0);
-        self.wordbook().query_wordbook_filtered(
+        self.wordbook().query_wordbook_with_kind(
             query,
             filter,
             clamped_limit,
             page_offset,
             lang_filter,
             mastery_filter,
+            kind_filter,
         )
     }
 

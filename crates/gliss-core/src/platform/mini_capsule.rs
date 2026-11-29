@@ -44,8 +44,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetWindowLongPtrW, KillTimer, LoadCursorW, PostMessageW, PostQuitMessage, RegisterClassExW,
     SetCursor, SetTimer, SetWindowLongPtrW, ShowWindow, TranslateMessage, UpdateLayeredWindow,
     GWLP_USERDATA, HTCLIENT, IDC_ARROW, IDC_HAND, MA_NOACTIVATE, MSG, SW_HIDE, SW_SHOWNOACTIVATE,
-    ULW_ALPHA, WM_CLOSE, WM_DESTROY, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_NCHITTEST,
-    WM_SETCURSOR, WM_TIMER, WM_USER, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+    ULW_ALPHA, WM_CLOSE, WM_DESTROY, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE,
+    WM_NCHITTEST, WM_SETCURSOR, WM_TIMER, WM_USER, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
     WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
@@ -1128,6 +1128,7 @@ struct CapsuleWindowState {
     cmd_rx: mpsc::Receiver<CapsuleCommand>,
     prev_mouse_down: bool,
     prev_typing_down: bool,
+    suppress_next_lbuttonup: bool,
 }
 
 impl CapsuleWindowState {
@@ -1184,6 +1185,7 @@ impl CapsuleWindowState {
                     self.placement = placement;
                     self.prev_mouse_down = is_vk_down(VK_LBUTTON.0) || is_vk_down(VK_RBUTTON.0);
                     self.prev_typing_down = any_typing_key_down();
+                    self.suppress_next_lbuttonup = false;
                     self.machine.show(anchor, preview_text, self.now_ms());
                     self.repaint();
 
@@ -1267,7 +1269,7 @@ impl CapsuleWindowState {
         }
     }
 
-    fn handle_click(&mut self, local_x: i32, local_y: i32) {
+    fn handle_click(&mut self, local_x: i32, local_y: i32) -> bool {
         let zone = hit_test_capsule(local_x, local_y, self.layout);
         if let Some(action) = self.machine.on_click(zone, self.now_ms()) {
             match action {
@@ -1280,7 +1282,9 @@ impl CapsuleWindowState {
                 }
             }
             let _ = self.action_tx.send(action);
+            return true;
         }
+        false
     }
 }
 
@@ -1332,12 +1336,27 @@ unsafe extern "system" fn capsule_wnd_proc(
             }
             LRESULT(0)
         }
-        WM_LBUTTONUP => {
+        WM_LBUTTONDOWN => {
             if !ptr.is_null() {
                 // SAFETY: Valid pointer owned by capsule thread.
                 let state = unsafe { &mut *ptr };
                 let (x, y) = unpack_lparam_point(lparam);
-                state.handle_click(x, y);
+                if state.handle_click(x, y) {
+                    state.suppress_next_lbuttonup = true;
+                }
+            }
+            LRESULT(0)
+        }
+        WM_LBUTTONUP => {
+            if !ptr.is_null() {
+                // SAFETY: Valid pointer owned by capsule thread.
+                let state = unsafe { &mut *ptr };
+                if state.suppress_next_lbuttonup {
+                    state.suppress_next_lbuttonup = false;
+                } else {
+                    let (x, y) = unpack_lparam_point(lparam);
+                    let _ = state.handle_click(x, y);
+                }
             }
             LRESULT(0)
         }
@@ -1447,6 +1466,7 @@ impl MiniCapsuleHandle {
                     cmd_rx,
                     prev_mouse_down: false,
                     prev_typing_down: false,
+                    suppress_next_lbuttonup: false,
                 });
 
                 // SAFETY: `state` lives on this stack frame until after the message loop exits.

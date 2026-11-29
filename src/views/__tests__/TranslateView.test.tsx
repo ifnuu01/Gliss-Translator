@@ -932,18 +932,14 @@ describe("TranslateView & StatusNoticeView", () => {
     const copySpy = vi.spyOn(ipc, "copyCleanText");
     const saveSpy = vi.spyOn(ipc, "saveWord");
 
-    const { getByTestId, getAllByTestId, queryByTestId } = render(() => (
+    const { getByTestId, getAllByTestId } = render(() => (
       <TranslateView initialText="caveat" />
     ));
     await flushMicrotasks();
 
-    // Collapsible strip appears collapsed by default
+    // Lexicon renders inline without requiring a toggle button
     expect(getByTestId("lexicon-strip")).toBeTruthy();
     expect(getByTestId("lexicon-romanization").textContent).toBe("/ˈkæv.i.æt/");
-    expect(queryByTestId("lexicon-body")).toBeNull();
-
-    // Expanding shows definition, clickable synonym chips, and example sentence
-    fireEvent.click(getByTestId("lexicon-toggle-btn"));
     expect(getByTestId("lexicon-body")).toBeTruthy();
     expect(getByTestId("lexicon-definition").textContent).toContain("proviso");
     expect(getByTestId("lexicon-example").textContent).toBe(

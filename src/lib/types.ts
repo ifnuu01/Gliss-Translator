@@ -6,6 +6,23 @@ export type DockSide = "left" | "right";
 
 export type WordbookFilter = "all" | "today";
 export type MasteryFilter = "all" | "learning" | "mastered" | "due";
+export type EntryKindFilter = "all" | "words" | "sentences";
+
+/** Mirrors `gliss_core::wordbook::is_word_term` for consistent client-side classification. */
+export function isWordTerm(term: string): boolean {
+  const t = term.trim();
+  if (t.length === 0 || t.includes("\n") || /[.!?。！？]$/.test(t) || Array.from(t).length > 40) {
+    return false;
+  }
+  const words = t.split(/\s+/).filter(Boolean);
+  if (words.length === 0 || words.length > 3) {
+    return false;
+  }
+  if (words.length === 1 && /[\u3040-\u30FF\u4E00-\u9FFF\uAC00-\uD7AF]/.test(t)) {
+    return Array.from(t).length <= 12;
+  }
+  return true;
+}
 
 export type DateBucket = "Today" | "Yesterday" | "Earlier";
 

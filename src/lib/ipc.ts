@@ -2,9 +2,11 @@ import { invoke } from "@tauri-apps/api/core";
 import { normalizeLanguageCode } from "./languages";
 import {
   createDefaultConfig,
+  isWordTerm,
   type AppConfig,
   type DueReviewPayload,
   type EdgeDockConfig,
+  type EntryKindFilter,
   type GlissError,
   type GlissErrorCode,
   type ImportWordbookResult,
@@ -492,6 +494,7 @@ function mockQueryWordbook(
   offset = 0,
   langFilter?: string,
   masteryFilter: MasteryFilter = "all",
+  kindFilter: EntryKindFilter = "all",
 ): WordbookPayload {
   const q = query.trim().toLowerCase();
   const cleanLang = (langFilter ?? "").trim().toLowerCase();
@@ -508,6 +511,12 @@ function mockQueryWordbook(
         return false;
       }
       if (cleanLang !== "" && cleanLang !== "all" && (entry.sourceLang ?? "en").toLowerCase() !== cleanLang) {
+        return false;
+      }
+      if (kindFilter === "words" && !isWordTerm(entry.term)) {
+        return false;
+      }
+      if (kindFilter === "sentences" && isWordTerm(entry.term)) {
         return false;
       }
       const ease = entry.easeLevel ?? 0;
@@ -862,9 +871,10 @@ export async function queryWordbook(
   offset = 0,
   langFilter?: string,
   masteryFilter: MasteryFilter = "all",
+  kindFilter: EntryKindFilter = "all",
 ): Promise<WordbookPayload> {
   if (!isTauriRuntime()) {
-    return mockQueryWordbook(query, filter, limit, offset, langFilter, masteryFilter);
+    return mockQueryWordbook(query, filter, limit, offset, langFilter, masteryFilter, kindFilter);
   }
   const args: Record<string, unknown> = { query, filter, limit, offset };
   if (langFilter !== undefined && langFilter !== "") {
@@ -872,6 +882,9 @@ export async function queryWordbook(
   }
   if (masteryFilter !== "all") {
     args.masteryFilter = masteryFilter;
+  }
+  if (kindFilter !== "all") {
+    args.kindFilter = kindFilter;
   }
   return runIpc<WordbookPayload>("query_wordbook", args);
 }

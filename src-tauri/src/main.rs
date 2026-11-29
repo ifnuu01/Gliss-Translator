@@ -28,9 +28,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use gliss_core::config::{
-    parse_shortcut, Direction, EdgeDockConfig, ParsedShortcut, ReplyTone, ShortcutConfig, ThemeMode,
+    parse_shortcut, Direction, EdgeDockConfig, ParsedShortcut, ShortcutConfig, ThemeMode,
 };
-use gliss_core::ipc::{AppState, ErrorCode, PlatformBridge, TranslateRequest};
+use gliss_core::ipc::{AppState, ErrorCode, PlatformBridge};
 use gliss_core::platform::edge_dock::{EdgeDock, EdgeDockEvent};
 use gliss_core::platform::extractor::extract_selected_text;
 use gliss_core::platform::mini_capsule::{CapsuleAction, DismissReason, MiniCapsuleHandle};
@@ -599,54 +599,94 @@ impl ShellRuntime {
             };
 
             let app_handle = runtime.app.clone();
+            let runtime_bg = Arc::clone(&runtime);
             tauri::async_runtime::spawn(async move {
                 let state = app_handle.state::<AppState>();
                 let cfg = state.config_snapshot();
-                let req = TranslateRequest {
-                    req_id: 0,
-                    text: term.clone(),
-                    direction: cfg.default_direction,
-                    tech_safe: cfg.tech_safe,
-                    tone: ReplyTone::Casual,
-                    direction_locked: false,
-                    source_lang: Some(cfg.source_lang.clone()),
-                    target_lang: Some(cfg.target_lang.clone()),
+                let (tentative_src, tentative_tgt) =
+                    if cfg.source_lang == "auto" {
+                        match gliss_core::translator::lang_detect::suggest_direction(&term, false) {
+                            Some(Direction::IdEn) => ("id", cfg.secondary_target_lang.as_str()),
+                            _ => ("en", cfg.target_lang.as_str()),
+                        }
+                    } else {
+                        (cfg.source_lang.as_str(), cfg.target_lang.as_str())
+                    };
+
+                let optimistic_id = if !state
+                    .wordbook()
+                    .has_word_entry(&term, tentative_src, tentative_tgt)
+                {
+                    if let Ok(entry) = state.save_word_full(
+                        &term,
+                        "...",
+                        None,
+                        None,
+                        Some(tentative_src),
+                        Some(tentative_tgt),
+                        None,
+                    ) {
+                        let _ = app_handle.emit(EVENT_WORD_SAVED, &entry);
+                        Some(entry.id)
+                    } else {
+                        None
+                    }
+                } else {
+                    None
                 };
 
                 let translated = state
                     .translator()
-                    .translate_with_secondary(
-                        req,
+                    .translate_background(
+                        &term,
+                        &cfg.source_lang,
+                        &cfg.target_lang,
+                        cfg.tech_safe,
                         &cfg.ai_provider,
-                        false,
                         &cfg.secondary_target_lang,
+                        &cfg.custom_glossary,
                     )
                     .await;
 
-                if let Ok(resp) = translated {
-                    let resolved_src = resp
-                        .detected_source_lang
-                        .as_deref()
-                        .filter(|s| *s != "auto")
-                        .unwrap_or(if cfg.source_lang == "auto" {
-                            "en"
-                        } else {
-                            cfg.source_lang.as_str()
-                        });
-                    let resolved_tgt = resp
-                        .effective_target_lang
-                        .as_deref()
-                        .unwrap_or(cfg.target_lang.as_str());
-                    if let Ok(entry) = state.save_word_with_langs(
-                        &term,
-                        &resp.translated_text,
-                        resp.phonetic.as_deref(),
-                        resp.part_of_speech.as_deref(),
-                        Some(resolved_src),
-                        Some(resolved_tgt),
-                    ) {
-                        // Notify frontend if loaded without waking or showing the main WebView2 popup.
-                        let _ = app_handle.emit(EVENT_WORD_SAVED, entry);
+                match translated {
+                    Ok(resp) => {
+                        let resolved_src = resp
+                            .detected_source_lang
+                            .as_deref()
+                            .filter(|s| *s != "auto")
+                            .unwrap_or(tentative_src);
+                        let resolved_tgt = resp
+                            .effective_target_lang
+                            .as_deref()
+                            .unwrap_or(tentative_tgt);
+                        if let Some(opt_id) = optimistic_id {
+                            if !resolved_src.eq_ignore_ascii_case(tentative_src)
+                                || !resolved_tgt.eq_ignore_ascii_case(tentative_tgt)
+                            {
+                                let _ = state.delete_word_checked(opt_id);
+                            }
+                        }
+                        if let Ok(entry) = state.save_word_full(
+                            &term,
+                            &resp.translated_text,
+                            resp.phonetic.as_deref(),
+                            resp.part_of_speech.as_deref(),
+                            Some(resolved_src),
+                            Some(resolved_tgt),
+                            resp.lexicon.as_ref().and_then(|l| l.example.as_deref()),
+                        ) {
+                            let _ = app_handle.emit(EVENT_WORD_SAVED, entry);
+                        }
+                    }
+                    Err(err) => {
+                        if let Some(opt_id) = optimistic_id {
+                            let _ = state.delete_word_checked(opt_id);
+                            let _ = app_handle.emit(EVENT_WORD_SAVED, ());
+                        }
+                        runtime_bg.emit_status_warning(format!(
+                            "Could not save selected word: {}",
+                            err.message
+                        ));
                     }
                 }
             });
