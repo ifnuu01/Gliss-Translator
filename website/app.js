@@ -63,7 +63,6 @@ const TRANSLATIONS_BY_TARGET = {
 const state = {
   sourceLang: "en",
   targetLang: "id",
-  openPicker: null,
   tone: "casual",
   techSafe: true,
   pinned: false,
@@ -124,48 +123,6 @@ function getDemoTexts() {
   };
 }
 
-function renderLangList(mode) {
-  const listEl = document.getElementById(`demo-lang-list-${mode}`);
-  const searchEl = document.getElementById(`demo-lang-search-${mode}`);
-  if (!listEl || !searchEl) return;
-
-  const q = searchEl.value.trim().toLowerCase();
-  const currentCode = mode === "source" ? state.sourceLang : state.targetLang;
-  const items = LANGUAGES.filter((lang) => {
-    if (mode === "target" && !lang.allowTarget) return false;
-    if (!q) return true;
-    return lang.name.toLowerCase().includes(q) || lang.code.toLowerCase().includes(q);
-  });
-
-  listEl.innerHTML = "";
-  for (const lang of items) {
-    const btn = document.createElement("button");
-    btn.type = "button";
-    btn.className = "rc-lang-opt";
-    btn.setAttribute("role", "option");
-    btn.setAttribute("aria-selected", String(lang.code === currentCode));
-    btn.innerHTML = `<span>${lang.name}</span><span class="rc-lang-opt-code">${lang.code.toUpperCase()}</span>`;
-    btn.addEventListener("click", () => {
-      if (mode === "source") {
-        state.sourceLang = lang.code;
-        if (state.sourceLang !== "auto" && state.sourceLang === state.targetLang) {
-          state.targetLang = state.sourceLang === "en" ? "id" : "en";
-        }
-      } else {
-        state.targetLang = lang.code;
-        if (state.sourceLang !== "auto" && state.sourceLang === state.targetLang) {
-          state.sourceLang = state.targetLang === "en" ? "id" : "en";
-        }
-      }
-      state.openPicker = null;
-      state.customText = null;
-      renderAppPreview();
-      announce(`${getLangSpec(state.sourceLang).name} to ${getLangSpec(state.targetLang).name}`);
-    });
-    listEl.appendChild(btn);
-  }
-}
-
 function renderAppPreview() {
   const srcSpec = getLangSpec(state.sourceLang);
   const tgtSpec = getLangSpec(state.targetLang);
@@ -208,19 +165,6 @@ function renderAppPreview() {
   document.getElementById("demo-tgt-label").textContent = tgtSpec.name;
   document.getElementById("demo-swap-btn").style.transform = `rotate(${state.swapAngle}deg)`;
 
-  for (const mode of ["source", "target"]) {
-    const isOpen = state.openPicker === mode;
-    const pop = document.getElementById(`demo-lang-popover-${mode}`);
-    const pill = document.getElementById(mode === "source" ? "demo-src-pill" : "demo-tgt-pill");
-    if (pop && pill) {
-      pop.hidden = !isOpen;
-      pill.setAttribute("aria-expanded", String(isOpen));
-      if (isOpen) {
-        renderLangList(mode);
-      }
-    }
-  }
-
   const qa = document.getElementById("demo-quick-actions");
   qa.hidden = state.compactMode;
   const compactBtn = document.getElementById("demo-compact-btn");
@@ -249,24 +193,10 @@ function swapDirection() {
   const prevSrc = state.sourceLang === "auto" ? "en" : state.sourceLang;
   state.sourceLang = state.targetLang;
   state.targetLang = prevSrc;
-  state.openPicker = null;
   state.swapAngle += 180;
   state.customText = null;
   renderAppPreview();
   announce(`${getLangSpec(state.sourceLang).name} to ${getLangSpec(state.targetLang).name}`);
-}
-
-function toggleLangPicker(mode) {
-  state.openPicker = state.openPicker === mode ? null : mode;
-  renderAppPreview();
-  if (state.openPicker) {
-    const searchEl = document.getElementById(`demo-lang-search-${mode}`);
-    if (searchEl) {
-      searchEl.value = "";
-      renderLangList(mode);
-      searchEl.focus();
-    }
-  }
 }
 
 function flashSaveFeedback() {
@@ -283,40 +213,7 @@ function flashSaveFeedback() {
 
 function wireEvents() {
   document.getElementById("demo-swap-btn").addEventListener("click", swapDirection);
-  document.getElementById("demo-src-pill").addEventListener("click", (event) => {
-    event.stopPropagation();
-    toggleLangPicker("source");
-  });
-  document.getElementById("demo-tgt-pill").addEventListener("click", (event) => {
-    event.stopPropagation();
-    toggleLangPicker("target");
-  });
   document.getElementById("demo-qa-swap").addEventListener("click", swapDirection);
-
-  for (const mode of ["source", "target"]) {
-    const searchEl = document.getElementById(`demo-lang-search-${mode}`);
-    const popEl = document.getElementById(`demo-lang-popover-${mode}`);
-    if (searchEl) {
-      searchEl.addEventListener("input", () => renderLangList(mode));
-    }
-    if (popEl) {
-      popEl.addEventListener("click", (event) => event.stopPropagation());
-    }
-  }
-
-  document.addEventListener("click", () => {
-    if (state.openPicker !== null) {
-      state.openPicker = null;
-      renderAppPreview();
-    }
-  });
-
-  document.addEventListener("keydown", (event) => {
-    if (event.key === "Escape" && state.openPicker !== null) {
-      state.openPicker = null;
-      renderAppPreview();
-    }
-  });
 
   document.getElementById("demo-tone-casual").addEventListener("click", () => {
     state.tone = "casual";
