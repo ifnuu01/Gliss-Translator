@@ -25,8 +25,9 @@ use windows::Win32::System::Com::{
     COINIT_APARTMENTTHREADED, SAFEARRAY,
 };
 use windows::Win32::System::DataExchange::{
-    CloseClipboard, EmptyClipboard, GetClipboardData, GetClipboardSequenceNumber,
-    IsClipboardFormatAvailable, OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
+    CloseClipboard, EmptyClipboard, EnumClipboardFormats, GetClipboardData,
+    GetClipboardSequenceNumber, IsClipboardFormatAvailable, OpenClipboard,
+    RegisterClipboardFormatW, SetClipboardData,
 };
 use windows::Win32::System::Memory::{
     GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE,
@@ -52,10 +53,36 @@ use crate::platform::mini_capsule::ScreenRect;
 pub const CF_UNICODETEXT: u32 = 13;
 
 /// Number of `OpenClipboard` attempts when another process temporarily locks the clipboard.
-pub const CLIPBOARD_OPEN_RETRIES: usize = 3;
+pub const CLIPBOARD_OPEN_RETRIES: usize = 6;
 
 /// Backoff delay between `OpenClipboard` retries in milliseconds.
-pub const CLIPBOARD_RETRY_BACKOFF_MS: u64 = 10;
+pub const CLIPBOARD_RETRY_BACKOFF_MS: u64 = 15;
+
+/// Maximum aggregate payload size (16 MiB) snapshotted per clipboard backup to bound RAM use.
+pub const MAX_CLIPBOARD_BACKUP_BYTES: usize = 16 * 1024 * 1024;
+
+pub const CF_TEXT_FMT: u32 = 1;
+pub const CF_OEMTEXT_FMT: u32 = 7;
+pub const CF_DIB_FMT: u32 = 8;
+pub const CF_HDROP_FMT: u32 = 15;
+pub const CF_DIBV5_FMT: u32 = 17;
+
+/// Returns `true` when clipboard format `fmt` is safely stored as a movable `HGLOBAL` byte block
+/// (never a GDI handle such as `CF_BITMAP`, `CF_PALETTE`, or `CF_ENHMETAFILE`).
+pub fn is_safe_hglobal_clipboard_format(fmt: u32, extra_registered_formats: &[u32]) -> bool {
+    matches!(
+        fmt,
+        CF_UNICODETEXT | CF_TEXT_FMT | CF_OEMTEXT_FMT | CF_DIB_FMT | CF_HDROP_FMT | CF_DIBV5_FMT
+    ) || extra_registered_formats.contains(&fmt)
+}
+
+/// Checks whether appending `next_bytes` would exceed [`MAX_CLIPBOARD_BACKUP_BYTES`].
+pub fn can_append_backup_bytes(current_total: usize, next_bytes: usize) -> bool {
+    next_bytes > 0
+        && current_total
+            .checked_add(next_bytes)
+            .is_some_and(|total| total <= MAX_CLIPBOARD_BACKUP_BYTES)
+}
 
 /// Maximum time to poll `GetClipboardSequenceNumber()` after sending `Ctrl+C`.
 pub const CLIPBOARD_POLL_TIMEOUT_MS: u64 = 180;
@@ -362,15 +389,16 @@ impl Drop for GlobalLockGuard {
     }
 }
 
-/// RAII guard that restores the user's prior `CF_UNICODETEXT` clipboard payload on drop
-/// without recording the restoration in Windows Clipboard History.
+/// RAII guard that restores the user's prior safe multi-format clipboard payloads (`CF_UNICODETEXT`,
+/// `CF_DIB`, `CF_HDROP`, `PNG`, `HTML Format`, etc.) on drop without recording restoration in
+/// Windows Clipboard History.
 struct ClipboardBackupGuard {
-    prior_unicode: Option<Vec<u16>>,
+    prior_formats: Vec<(u32, Vec<u8>)>,
 }
 
 impl ClipboardBackupGuard {
-    fn capture(prior_unicode: Option<Vec<u16>>) -> Self {
-        Self { prior_unicode }
+    fn capture(prior_formats: Vec<(u32, Vec<u8>)>) -> Self {
+        Self { prior_formats }
     }
 }
 
@@ -384,8 +412,8 @@ impl Drop for ClipboardBackupGuard {
             return;
         }
         let _ = set_clipboard_history_exclusion_markers();
-        if let Some(ref units) = self.prior_unicode {
-            let _ = set_clipboard_utf16(units);
+        for &(fmt, ref bytes) in &self.prior_formats {
+            let _ = set_clipboard_raw_format(fmt, bytes);
         }
     }
 }
@@ -704,6 +732,78 @@ pub fn try_extract_via_uia() -> Result<Option<String>, GlossaError> {
     try_extract_via_uia_with_rect().map(|opt| opt.map(|snap| snap.text))
 }
 
+fn register_optional_format(name: PCWSTR) -> Option<u32> {
+    // SAFETY: Standard Win32 clipboard format registration lookup.
+    let fmt = unsafe { RegisterClipboardFormatW(name) };
+    (fmt != 0).then_some(fmt)
+}
+
+fn read_clipboard_format_bytes_open(fmt: u32) -> Option<Vec<u8>> {
+    // SAFETY: Clipboard is open on the current thread and `fmt` was validated as `HGLOBAL`-backed.
+    let Ok(handle) = (unsafe { GetClipboardData(fmt) }) else {
+        return None;
+    };
+    let hglobal = HGLOBAL(handle.0);
+    // SAFETY: Querying size of valid clipboard global memory handle.
+    let byte_len = unsafe { GlobalSize(hglobal) };
+    if byte_len == 0 || byte_len > MAX_CLIPBOARD_BACKUP_BYTES {
+        return None;
+    }
+    let Ok(lock) = GlobalLockGuard::lock(hglobal) else {
+        return None;
+    };
+    // SAFETY: `lock.ptr` points to `byte_len` valid bytes while `lock` is held.
+    let slice = unsafe { std::slice::from_raw_parts(lock.ptr.cast::<u8>(), byte_len) };
+    Some(slice.to_vec())
+}
+
+fn snapshot_safe_clipboard_formats_open() -> Vec<(u32, Vec<u8>)> {
+    let extra_formats: Vec<u32> = [
+        register_optional_format(w!("PNG")),
+        register_optional_format(w!("HTML Format")),
+        register_optional_format(w!("Rich Text Format")),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+
+    let mut snapshots: Vec<(u32, Vec<u8>)> = Vec::new();
+    let mut total_bytes: usize = 0;
+    let mut fmt = 0u32;
+
+    loop {
+        // SAFETY: Clipboard is open on this thread.
+        fmt = unsafe { EnumClipboardFormats(fmt) };
+        if fmt == 0 {
+            break;
+        }
+        if !is_safe_hglobal_clipboard_format(fmt, &extra_formats) {
+            continue;
+        }
+        if let Some(bytes) = read_clipboard_format_bytes_open(fmt) {
+            if can_append_backup_bytes(total_bytes, bytes.len()) {
+                total_bytes += bytes.len();
+                snapshots.push((fmt, bytes));
+            }
+        }
+    }
+
+    snapshots
+}
+
+fn set_clipboard_raw_format(fmt: u32, bytes: &[u8]) -> Result<(), GlossaError> {
+    let mut mem = OwnedGlobalMem::from_bytes(bytes)?;
+    // SAFETY: Clipboard is open; ownership transfers to Windows upon success.
+    unsafe { SetClipboardData(fmt, mem.as_handle()) }.map_err(|err| {
+        GlossaError::new(
+            ErrorCode::Platform,
+            format!("Failed to restore clipboard format {fmt}: {err}"),
+        )
+    })?;
+    mem.disarm();
+    Ok(())
+}
+
 fn read_clipboard_utf16_open() -> Option<Vec<u16>> {
     // SAFETY: Clipboard is open on the current thread.
     if unsafe { IsClipboardFormatAvailable(CF_UNICODETEXT) }.is_err() {
@@ -845,11 +945,11 @@ fn send_ctrl_c() -> Result<(), GlossaError> {
 }
 
 fn extract_via_clipboard_fallback(from_hotkey: bool) -> Result<String, GlossaError> {
-    // 1. Open clipboard with retry, back up prior CF_UNICODETEXT, mark exclusion formats,
+    // 1. Open clipboard with retry, back up safe multi-format payloads, mark exclusion formats,
     //    then release the clipboard lock so the foreground window can write into it.
-    let prior_unicode = {
+    let prior_formats = {
         let _lock = ClipboardLock::open_with_retry()?;
-        let backup = read_clipboard_utf16_open();
+        let backup = snapshot_safe_clipboard_formats_open();
         // SAFETY: Clipboard is open on this thread.
         let _ = unsafe { EmptyClipboard() };
         let _ = set_clipboard_history_exclusion_markers();
@@ -857,7 +957,7 @@ fn extract_via_clipboard_fallback(from_hotkey: bool) -> Result<String, GlossaErr
     };
 
     // 2. Arm RAII backup guard so the user's prior clipboard is restored on every exit path.
-    let _restore_guard = ClipboardBackupGuard::capture(prior_unicode);
+    let _restore_guard = ClipboardBackupGuard::capture(prior_formats);
 
     // SAFETY: Read-only Win32 sequence counter query.
     let seq_before = unsafe { GetClipboardSequenceNumber() };
@@ -1076,5 +1176,22 @@ mod tests {
                 bottom: 240,
             })
         );
+    }
+
+    #[test]
+    fn safe_clipboard_format_filter_protects_hglobal_and_skips_gdi_handles() {
+        let png_fmt = 0xC100;
+        let gdi_bitmap = 2; // CF_BITMAP
+        let enh_metafile = 14; // CF_ENHMETAFILE
+        assert!(is_safe_hglobal_clipboard_format(CF_UNICODETEXT, &[png_fmt]));
+        assert!(is_safe_hglobal_clipboard_format(CF_DIB_FMT, &[png_fmt]));
+        assert!(is_safe_hglobal_clipboard_format(CF_HDROP_FMT, &[png_fmt]));
+        assert!(is_safe_hglobal_clipboard_format(png_fmt, &[png_fmt]));
+        assert!(!is_safe_hglobal_clipboard_format(gdi_bitmap, &[png_fmt]));
+        assert!(!is_safe_hglobal_clipboard_format(enh_metafile, &[png_fmt]));
+
+        assert!(can_append_backup_bytes(0, MAX_CLIPBOARD_BACKUP_BYTES));
+        assert!(!can_append_backup_bytes(0, MAX_CLIPBOARD_BACKUP_BYTES + 1));
+        assert!(!can_append_backup_bytes(1024, 0));
     }
 }

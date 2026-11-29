@@ -90,6 +90,126 @@ impl EdgeDockConfig {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParsedShortcut {
+    pub ctrl: bool,
+    pub alt: bool,
+    pub shift: bool,
+    pub win: bool,
+    pub vk: u32,
+    pub key_label: String,
+}
+
+impl ParsedShortcut {
+    pub fn canonical_label(&self) -> String {
+        let mut parts: Vec<&str> = Vec::new();
+        if self.ctrl {
+            parts.push("Ctrl");
+        }
+        if self.alt {
+            parts.push("Alt");
+        }
+        if self.shift {
+            parts.push("Shift");
+        }
+        if self.win {
+            parts.push("Win");
+        }
+        parts.push(&self.key_label);
+        parts.join("+")
+    }
+
+    pub fn binding_tuple(&self) -> (bool, bool, bool, bool, u32) {
+        (self.ctrl, self.alt, self.shift, self.win, self.vk)
+    }
+}
+
+/// Parses a shortcut string such as `"Alt+Shift+Q"` or `"Ctrl+Alt+S"`.
+///
+/// Requires at least one modifier key (`Ctrl`, `Alt`, `Shift`, `Win`) and exactly one primary key
+/// (`A..=Z`, `0..=9`, `F1..=F12`, or `Space`).
+pub fn parse_shortcut(spec: &str) -> Result<ParsedShortcut, String> {
+    let trimmed = spec.trim();
+    if trimmed.is_empty() {
+        return Err("Shortcut cannot be empty.".to_owned());
+    }
+
+    let mut ctrl = false;
+    let mut alt = false;
+    let mut shift = false;
+    let mut win = false;
+    let mut primary: Option<(u32, String)> = None;
+
+    for raw_token in trimmed.split('+') {
+        let token = raw_token.trim();
+        if token.is_empty() {
+            return Err(format!("Invalid empty key segment in shortcut '{trimmed}'."));
+        }
+        let lower = token.to_ascii_lowercase();
+        match lower.as_str() {
+            "ctrl" | "control" => ctrl = true,
+            "alt" => alt = true,
+            "shift" => shift = true,
+            "win" | "meta" | "super" => win = true,
+            _ => {
+                if primary.is_some() {
+                    return Err(format!(
+                        "Shortcut '{trimmed}' must contain exactly one primary key."
+                    ));
+                }
+                let parsed_key = parse_primary_vk(&lower).ok_or_else(|| {
+                    format!("Unsupported key '{token}' in shortcut '{trimmed}'.")
+                })?;
+                primary = Some(parsed_key);
+            }
+        }
+    }
+
+    if !(ctrl || alt || shift || win) {
+        return Err(format!(
+            "Shortcut '{trimmed}' must include at least one modifier key (Ctrl, Alt, Shift, or Win)."
+        ));
+    }
+
+    let (vk, key_label) = primary.ok_or_else(|| {
+        format!("Shortcut '{trimmed}' is missing a primary key (for example Q, W, or F8).")
+    })?;
+
+    Ok(ParsedShortcut {
+        ctrl,
+        alt,
+        shift,
+        win,
+        vk,
+        key_label,
+    })
+}
+
+fn parse_primary_vk(lower: &str) -> Option<(u32, String)> {
+    if lower == "space" {
+        return Some((0x20, "Space".to_owned()));
+    }
+    if lower.len() == 1 {
+        let b = lower.as_bytes()[0];
+        if b.is_ascii_alphabetic() {
+            let upper = b.to_ascii_uppercase();
+            return Some((u32::from(upper), (upper as char).to_string()));
+        }
+        if b.is_ascii_digit() {
+            return Some((u32::from(b), (b as char).to_string()));
+        }
+        return None;
+    }
+    if let Some(num_str) = lower.strip_prefix('f') {
+        if let Ok(fn_num) = num_str.parse::<u32>() {
+            if (1..=12).contains(&fn_num) {
+                return Some((0x70 + (fn_num - 1), format!("F{fn_num}")));
+            }
+        }
+    }
+    None
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ShortcutConfig {
@@ -104,6 +224,37 @@ impl Default for ShortcutConfig {
             translate_selection: "Alt+Q".to_owned(),
             open_wordbook: "Alt+W".to_owned(),
             snap_ocr: "Alt+Shift+Q".to_owned(),
+        }
+    }
+}
+
+impl ShortcutConfig {
+    /// Validates all three shortcut strings and rejects duplicate key combinations.
+    pub fn validate(&self) -> Result<(), String> {
+        let ts = parse_shortcut(&self.translate_selection)?;
+        let ow = parse_shortcut(&self.open_wordbook)?;
+        let ocr = parse_shortcut(&self.snap_ocr)?;
+
+        if ts.binding_tuple() == ow.binding_tuple()
+            || ts.binding_tuple() == ocr.binding_tuple()
+            || ow.binding_tuple() == ocr.binding_tuple()
+        {
+            return Err("Global shortcuts must use distinct key combinations.".to_owned());
+        }
+        Ok(())
+    }
+
+    pub fn canonicalized(&self) -> Self {
+        Self {
+            translate_selection: parse_shortcut(&self.translate_selection)
+                .map(|p| p.canonical_label())
+                .unwrap_or_else(|_| self.translate_selection.clone()),
+            open_wordbook: parse_shortcut(&self.open_wordbook)
+                .map(|p| p.canonical_label())
+                .unwrap_or_else(|_| self.open_wordbook.clone()),
+            snap_ocr: parse_shortcut(&self.snap_ocr)
+                .map(|p| p.canonical_label())
+                .unwrap_or_else(|_| self.snap_ocr.clone()),
         }
     }
 }
@@ -464,5 +615,30 @@ mod tests {
         assert!(store
             .path()
             .ends_with(Path::new(CONFIG_DIR_NAME).join(CONFIG_FILE_NAME)));
+    }
+
+    #[test]
+    fn parse_shortcut_validates_modifiers_keys_and_uniqueness() {
+        let valid = parse_shortcut(" ctrl + alt + s ").expect("valid combo");
+        assert!(valid.ctrl && valid.alt && !valid.shift && !valid.win);
+        assert_eq!(valid.vk, 0x53);
+        assert_eq!(valid.canonical_label(), "Ctrl+Alt+S");
+
+        let fn_key = parse_shortcut("Alt+Shift+F9").expect("function key");
+        assert_eq!(fn_key.vk, 0x78);
+        assert_eq!(fn_key.canonical_label(), "Alt+Shift+F9");
+
+        assert!(parse_shortcut("Q").is_err(), "bare key without modifier must fail");
+        assert!(parse_shortcut("Alt+UnknownKey").is_err(), "unknown key must fail");
+        assert!(parse_shortcut("Alt+Q+W").is_err(), "multiple primary keys must fail");
+
+        assert!(ShortcutConfig::default().validate().is_ok());
+
+        let dup = ShortcutConfig {
+            translate_selection: "Alt+Q".to_owned(),
+            open_wordbook: "alt + q".to_owned(),
+            snap_ocr: "Alt+Shift+Q".to_owned(),
+        };
+        assert!(dup.validate().is_err());
     }
 }

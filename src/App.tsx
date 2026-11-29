@@ -14,11 +14,12 @@ import {
   isTauriRuntime,
   minimizeToEdgeDock,
   normalizeGlossaError,
+  patchTranslatePreferences,
   queryWordbook,
-  saveConfig,
   setWindowPinned,
   triggerSnapOcr,
 } from "./lib/ipc";
+import { matchesShortcutEvent } from "./lib/shortcuts";
 import {
   createDefaultConfig,
   type AppConfig,
@@ -144,15 +145,18 @@ export const App: Component<AppProps> = (props) => {
   const handlePartialConfigChange = (
     partial: Partial<Pick<AppConfig, "techSafe" | "defaultDirection" | "defaultTone">>,
   ): void => {
-    const merged: AppConfig = {
-      ...config(),
+    setConfig((prev) => ({
+      ...prev,
       ...partial,
-    };
-    setConfig(merged);
-    void saveConfig(merged).catch((err: unknown) => {
-      const normalized = normalizeGlossaError(err);
-      setWarningNotice(normalized.message);
-    });
+    }));
+    void patchTranslatePreferences(partial)
+      .then((saved) => {
+        setConfig(saved);
+      })
+      .catch((err: unknown) => {
+        const normalized = normalizeGlossaError(err);
+        setWarningNotice(normalized.message);
+      });
   };
 
   const handleTechSafeToggle = (nextTechSafe: boolean): void => {
@@ -220,24 +224,23 @@ export const App: Component<AppProps> = (props) => {
     void refreshWordCount();
 
     const handleKeyDown = (event: KeyboardEvent): void => {
-      const lowerKey = event.key.toLowerCase();
+      const shortcuts = config().shortcuts;
 
-      if (event.altKey && event.shiftKey && lowerKey === "q" && view() !== "elevated") {
+      if (matchesShortcutEvent(event, shortcuts.snapOcr) && view() !== "elevated") {
         event.preventDefault();
         void handleGlobalSnapOcr();
         return;
       }
 
-      if (event.altKey && !event.shiftKey && !event.ctrlKey && !event.metaKey) {
-        if (lowerKey === "q") {
-          event.preventDefault();
-          setView("translate");
-          return;
-        }
-        if (lowerKey === "w") {
-          event.preventDefault();
-          setView("wordbook");
-        }
+      if (matchesShortcutEvent(event, shortcuts.translateSelection)) {
+        event.preventDefault();
+        setView("translate");
+        return;
+      }
+
+      if (matchesShortcutEvent(event, shortcuts.openWordbook)) {
+        event.preventDefault();
+        setView("wordbook");
       }
     };
 
@@ -289,6 +292,12 @@ export const App: Component<AppProps> = (props) => {
             listen("glossa://window-animate-out", () => {
               cancelPendingEnterFrame();
               setStage("closing");
+            }),
+            listen<AppConfig>("glossa://config-updated", (event) => {
+              if (event.payload) {
+                setConfig(event.payload);
+                applyDocumentTheme(event.payload.theme);
+              }
             }),
           ]);
 
@@ -385,6 +394,7 @@ export const App: Component<AppProps> = (props) => {
               onOpenWordbook={() => setView("wordbook")}
               onOpenSettings={() => setView("settings")}
               onMinimizeToDock={handleMinimizeToDock}
+              onWordSaved={() => void refreshWordCount()}
               onElevatedRestricted={() => setView("elevated")}
               onConfigChange={handlePartialConfigChange}
             />

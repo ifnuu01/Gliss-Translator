@@ -4,7 +4,7 @@ pub use glossa_core::ipc::*;
 
 use tauri::State;
 
-use glossa_core::config::{AppConfig, EdgeDockConfig};
+use glossa_core::config::{AppConfig, Direction, EdgeDockConfig, ReplyTone};
 
 #[tauri::command]
 pub async fn translate_text(
@@ -110,4 +110,14 @@ pub fn save_config(
     config: AppConfig,
 ) -> Result<AppConfig, GlossaError> {
     state.save_config_with_sync(&config)
+}
+
+#[tauri::command]
+pub fn patch_translate_preferences(
+    state: State<'_, AppState>,
+    tech_safe: Option<bool>,
+    default_direction: Option<Direction>,
+    default_tone: Option<ReplyTone>,
+) -> Result<AppConfig, GlossaError> {
+    state.patch_translate_preferences(tech_safe, default_direction, default_tone)
 }

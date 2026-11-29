@@ -20,6 +20,11 @@ import {
   setEdgeDockState,
 } from "../lib/ipc";
 import {
+  formatKeyboardEventToShortcut,
+  parseShortcutSpec,
+  validateShortcuts,
+} from "../lib/shortcuts";
+import {
   createDefaultConfig,
   type AiProviderConfig,
   type AppConfig,
@@ -87,6 +92,15 @@ export const SettingsView: Component<SettingsViewProps> = (props) => {
   let isDisposed = false;
   let userMutatedBeforeLoad = false;
   let saveSeq = 0;
+  let aiDebounceTimer: ReturnType<typeof setTimeout> | undefined;
+  let pendingAiNotice = "Translation engine updated";
+
+  const clearAiDebounce = (): void => {
+    if (aiDebounceTimer !== undefined) {
+      clearTimeout(aiDebounceTimer);
+      aiDebounceTimer = undefined;
+    }
+  };
 
   createEffect(() => {
     if (props.config) {
@@ -158,22 +172,56 @@ export const SettingsView: Component<SettingsViewProps> = (props) => {
 
   const updateShortcut = (
     field: keyof ShortcutConfig,
-    value: string,
+    rawValue: string,
   ): void => {
     const current = config();
+    const parsed = parseShortcutSpec(rawValue);
+    const candidateValue = parsed ? parsed.canonical : rawValue.trim();
+    const candidateShortcuts: ShortcutConfig = {
+      ...current.shortcuts,
+      [field]: candidateValue,
+    };
+    const validationErr = validateShortcuts(candidateShortcuts);
+    if (validationErr !== null) {
+      setErrorMessage(validationErr);
+      return;
+    }
+
     const nextConfig: AppConfig = {
       ...current,
       shortcuts: {
-        ...current.shortcuts,
-        [field]: value,
+        translateSelection:
+          parseShortcutSpec(candidateShortcuts.translateSelection)?.canonical ??
+          candidateShortcuts.translateSelection,
+        openWordbook:
+          parseShortcutSpec(candidateShortcuts.openWordbook)?.canonical ??
+          candidateShortcuts.openWordbook,
+        snapOcr:
+          parseShortcutSpec(candidateShortcuts.snapOcr)?.canonical ??
+          candidateShortcuts.snapOcr,
       },
     };
     void persistConfig(nextConfig, "Shortcut updated");
   };
 
+  const handleShortcutKeyDown = (
+    field: keyof ShortcutConfig,
+    event: KeyboardEvent,
+  ): void => {
+    if (event.key === "Tab" || event.key === "Escape") {
+      return;
+    }
+    const combo = formatKeyboardEventToShortcut(event);
+    if (combo !== null) {
+      event.preventDefault();
+      updateShortcut(field, combo);
+    }
+  };
+
   const updateAiProvider = (
     patch: Partial<AiProviderConfig>,
     notice = "Translation engine updated",
+    debounce = false,
   ): void => {
     const current = config();
     const nextConfig: AppConfig = {
@@ -183,7 +231,28 @@ export const SettingsView: Component<SettingsViewProps> = (props) => {
         ...patch,
       },
     };
-    void persistConfig(nextConfig, notice);
+    if (!debounce) {
+      clearAiDebounce();
+      void persistConfig(nextConfig, notice);
+      return;
+    }
+
+    userMutatedBeforeLoad = true;
+    setConfig(cloneConfig(nextConfig));
+    props.onConfigChange?.(cloneConfig(nextConfig));
+    pendingAiNotice = notice;
+    clearAiDebounce();
+    aiDebounceTimer = setTimeout(() => {
+      aiDebounceTimer = undefined;
+      void persistConfig(config(), pendingAiNotice);
+    }, 250);
+  };
+
+  const flushPendingAiSave = (): void => {
+    if (aiDebounceTimer !== undefined) {
+      clearAiDebounce();
+      void persistConfig(config(), pendingAiNotice);
+    }
   };
 
   onMount(() => {
@@ -213,6 +282,7 @@ export const SettingsView: Component<SettingsViewProps> = (props) => {
     window.addEventListener("keydown", handleGlobalKeyDown);
     onCleanup(() => {
       isDisposed = true;
+      clearAiDebounce();
       window.removeEventListener("keydown", handleGlobalKeyDown);
     });
   });
@@ -369,6 +439,9 @@ export const SettingsView: Component<SettingsViewProps> = (props) => {
                   type="text"
                   aria-label="Translate Selection shortcut"
                   value={config().shortcuts.translateSelection}
+                  onKeyDown={(event) =>
+                    handleShortcutKeyDown("translateSelection", event)
+                  }
                   onInput={(event) =>
                     updateShortcut("translateSelection", event.currentTarget.value)
                   }
@@ -399,6 +472,9 @@ export const SettingsView: Component<SettingsViewProps> = (props) => {
                   type="text"
                   aria-label="Open Wordbook shortcut"
                   value={config().shortcuts.openWordbook}
+                  onKeyDown={(event) =>
+                    handleShortcutKeyDown("openWordbook", event)
+                  }
                   onInput={(event) =>
                     updateShortcut("openWordbook", event.currentTarget.value)
                   }
@@ -429,6 +505,7 @@ export const SettingsView: Component<SettingsViewProps> = (props) => {
                   type="text"
                   aria-label="Snap OCR shortcut"
                   value={config().shortcuts.snapOcr}
+                  onKeyDown={(event) => handleShortcutKeyDown("snapOcr", event)}
                   onInput={(event) =>
                     updateShortcut("snapOcr", event.currentTarget.value)
                   }
@@ -722,8 +799,10 @@ export const SettingsView: Component<SettingsViewProps> = (props) => {
                         updateAiProvider(
                           { endpoint: event.currentTarget.value },
                           "Endpoint updated",
+                          true,
                         )
                       }
+                      onBlur={flushPendingAiSave}
                       class="w-full h-8 px-2.5 rounded-[8px] text-xs font-mono border bg-transparent"
                       style={{
                         color: "var(--text-primary)",
@@ -752,8 +831,10 @@ export const SettingsView: Component<SettingsViewProps> = (props) => {
                         updateAiProvider(
                           { model: event.currentTarget.value },
                           "Model updated",
+                          true,
                         )
                       }
+                      onBlur={flushPendingAiSave}
                       class="w-full h-8 px-2.5 rounded-[8px] text-xs font-mono border bg-transparent"
                       style={{
                         color: "var(--text-primary)",
@@ -787,8 +868,10 @@ export const SettingsView: Component<SettingsViewProps> = (props) => {
                       updateAiProvider(
                         { apiKey: event.currentTarget.value },
                         "API key updated",
+                        true,
                       )
                     }
+                    onBlur={flushPendingAiSave}
                     class="w-full h-8 px-2.5 rounded-[8px] text-xs font-mono border bg-transparent"
                     style={{
                       color: "var(--text-primary)",

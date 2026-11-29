@@ -630,4 +630,37 @@ describe("SettingsView", () => {
     fireEvent.click(footerBack as HTMLButtonElement);
     expect(onBack).toHaveBeenCalledTimes(2);
   });
+
+  it("validates shortcuts, rejects bare or duplicate bindings, and records modifier key combinations", async () => {
+    const saveConfigSpy = vi.spyOn(ipc, "saveConfig");
+    render(() => <SettingsView config={createDefaultConfig()} onBack={vi.fn()} />);
+
+    const openWbInput = screen.getByLabelText("Open Wordbook shortcut") as HTMLInputElement;
+    // Reject bare key without modifier
+    fireEvent.input(openWbInput, { target: { value: "W" } });
+    expect(await screen.findByRole("alert")).toBeTruthy();
+    expect(saveConfigSpy).not.toHaveBeenCalled();
+
+    // Reject duplicate with Translate Selection (Alt+Q)
+    fireEvent.input(openWbInput, { target: { value: "alt+q" } });
+    expect((await screen.findByRole("alert")).textContent).toContain("distinct");
+    expect(saveConfigSpy).not.toHaveBeenCalled();
+
+    // Record valid Ctrl+Shift+W key combination
+    fireEvent.keyDown(openWbInput, {
+      key: "w",
+      code: "KeyW",
+      ctrlKey: true,
+      shiftKey: true,
+    });
+    await waitFor(() => {
+      expect(saveConfigSpy).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          shortcuts: expect.objectContaining({
+            openWordbook: "Ctrl+Shift+W",
+          }),
+        }),
+      );
+    });
+  });
 });

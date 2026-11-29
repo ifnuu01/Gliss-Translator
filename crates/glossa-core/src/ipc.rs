@@ -19,7 +19,7 @@ use windows::Win32::System::Registry::{
 
 use crate::config::{
     AppConfig, ConfigError, ConfigStore, Direction, EdgeDockConfig, LoadOutcome, ReplyTone,
-    ThemeMode, CONFIG_DIR_NAME, CONFIG_FILE_NAME,
+    ShortcutConfig, ThemeMode, CONFIG_DIR_NAME, CONFIG_FILE_NAME,
 };
 use crate::translator::TranslatorService;
 use crate::wordbook::{
@@ -149,6 +149,7 @@ pub trait PlatformBridge: Send + Sync {
     fn on_minimize_to_edge_dock(&self);
     fn on_theme_changed(&self, theme: ThemeMode);
     fn on_set_compact_mode(&self, compact: bool);
+    fn on_shortcuts_updated(&self, _shortcuts: &ShortcutConfig) {}
 }
 
 /// Formats a quoted Windows Run registry command for `exe_path`.
@@ -374,18 +375,27 @@ impl AppState {
     }
 
     /// Persists first, then updates memory, holding the lock so concurrent saves never interleave
-    /// on the shared `.tmp` file.
+    /// on the shared `.tmp` file. Skips redundant disk writes when the sanitized config matches
+    /// the in-memory state.
     pub fn replace_config(&self, next: &AppConfig) -> Result<AppConfig, GlossaError> {
         let mut guard = self.lock_config();
-        let saved = self.store.save(next)?;
+        let sanitized = next.sanitized();
+        if *guard == sanitized {
+            return Ok(sanitized);
+        }
+        let saved = self.store.save(&sanitized)?;
         *guard = saved.clone();
         Ok(saved)
     }
 
     pub fn update_edge_dock(&self, dock: &EdgeDockConfig) -> Result<EdgeDockConfig, GlossaError> {
         let mut guard = self.lock_config();
+        let sanitized_dock = dock.sanitized();
+        if guard.edge_dock == sanitized_dock {
+            return Ok(sanitized_dock);
+        }
         let next = AppConfig {
-            edge_dock: dock.clone(),
+            edge_dock: sanitized_dock,
             ..guard.clone()
         };
         let saved = self.store.save(&next)?;
@@ -424,6 +434,12 @@ impl AppState {
     pub fn notify_set_compact_mode(&self, compact: bool) {
         if let Some(bridge) = self.bridge_clone() {
             bridge.on_set_compact_mode(compact);
+        }
+    }
+
+    pub fn notify_shortcuts_updated(&self, shortcuts: &ShortcutConfig) {
+        if let Some(bridge) = self.bridge_clone() {
+            bridge.on_shortcuts_updated(shortcuts);
         }
     }
 
@@ -473,11 +489,34 @@ impl AppState {
     }
 
     pub fn save_config_with_sync(&self, config: &AppConfig) -> Result<AppConfig, GlossaError> {
+        self.save_config_with_registry_sync(config, |enabled| {
+            sync_open_at_login_registry(enabled, None)
+        })
+    }
+
+    pub fn save_config_with_registry_sync<F>(
+        &self,
+        config: &AppConfig,
+        sync_registry: F,
+    ) -> Result<AppConfig, GlossaError>
+    where
+        F: FnOnce(bool) -> Result<(), GlossaError>,
+    {
+        if let Err(msg) = config.shortcuts.validate() {
+            return Err(GlossaError::new(ErrorCode::InvalidInput, msg));
+        }
+
+        let mut normalized = config.clone();
+        normalized.shortcuts = config.shortcuts.canonicalized();
+
         let previous = self.config_snapshot();
-        let saved = self.replace_config(config)?;
+        let saved = self.replace_config(&normalized)?;
 
         if saved.open_at_login != previous.open_at_login {
-            sync_open_at_login_registry(saved.open_at_login, None)?;
+            if let Err(err) = sync_registry(saved.open_at_login) {
+                let _ = self.replace_config(&previous);
+                return Err(err);
+            }
         }
         if saved.edge_dock != previous.edge_dock {
             self.notify_edge_dock_updated(&saved.edge_dock);
@@ -485,7 +524,38 @@ impl AppState {
         if saved.theme != previous.theme {
             self.notify_theme_changed(saved.theme);
         }
+        if saved.shortcuts != previous.shortcuts {
+            self.notify_shortcuts_updated(&saved.shortcuts);
+        }
 
+        Ok(saved)
+    }
+
+    /// Patches translate-bar preferences (`techSafe`, `defaultDirection`, `defaultTone`) without
+    /// touching backend-managed fields such as `edge_dock` or `shortcuts`.
+    pub fn patch_translate_preferences(
+        &self,
+        tech_safe: Option<bool>,
+        default_direction: Option<Direction>,
+        default_tone: Option<ReplyTone>,
+    ) -> Result<AppConfig, GlossaError> {
+        let mut guard = self.lock_config();
+        let mut next = guard.clone();
+        if let Some(ts) = tech_safe {
+            next.tech_safe = ts;
+        }
+        if let Some(dir) = default_direction {
+            next.default_direction = dir;
+        }
+        if let Some(tone) = default_tone {
+            next.default_tone = tone;
+        }
+        let sanitized = next.sanitized();
+        if *guard == sanitized {
+            return Ok(sanitized);
+        }
+        let saved = self.store.save(&sanitized)?;
+        *guard = saved.clone();
         Ok(saved)
     }
 }
@@ -809,5 +879,51 @@ mod tests {
             format_autostart_command(&already_quoted),
             r#""C:\Program Files\Glossa\glossa.exe""#
         );
+    }
+
+    #[test]
+    fn save_config_validates_shortcuts_and_rolls_back_on_registry_failure() {
+        let (_dir, state) = temp_state();
+        let bridge = Arc::new(MockPlatformBridge::new());
+        state.attach_bridge(Arc::clone(&bridge) as Arc<dyn PlatformBridge>);
+
+        let mut bad_shortcuts = AppConfig::default();
+        bad_shortcuts.shortcuts.translate_selection = "Q".to_owned();
+        let err = state
+            .save_config_with_registry_sync(&bad_shortcuts, |_| Ok(()))
+            .expect_err("bare shortcut must fail validation");
+        assert_eq!(err.code, ErrorCode::InvalidInput);
+        assert_eq!(state.config_snapshot(), AppConfig::default());
+
+        let mut fail_reg = AppConfig::default();
+        fail_reg.open_at_login = true;
+        let reg_err = state
+            .save_config_with_registry_sync(&fail_reg, |_| {
+                Err(GlossaError::new(ErrorCode::Platform, "registry denied"))
+            })
+            .expect_err("registry failure must return error");
+        assert_eq!(reg_err.code, ErrorCode::Platform);
+        assert!(!state.config_snapshot().open_at_login);
+        let reloaded = AppState::load(state.store.clone());
+        assert!(!reloaded.config_snapshot().open_at_login);
+    }
+
+    #[test]
+    fn patch_translate_preferences_preserves_backend_edge_dock_side() {
+        let (_dir, state) = temp_state();
+        let left_dock = EdgeDockConfig {
+            enabled: true,
+            side: DockSide::Left,
+            y_ratio: 0.32,
+            idle_edge_peek: true,
+        };
+        state.update_edge_dock(&left_dock).expect("pin dock left");
+
+        let patched = state
+            .patch_translate_preferences(None, None, Some(ReplyTone::Formal))
+            .expect("patch tone");
+        assert_eq!(patched.default_tone, ReplyTone::Formal);
+        assert_eq!(patched.edge_dock.side, DockSide::Left);
+        assert!((patched.edge_dock.y_ratio - 0.32).abs() < f64::EPSILON);
     }
 }

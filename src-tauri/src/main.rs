@@ -19,14 +19,17 @@ use tauri::{
 use windows::Win32::Foundation::{LPARAM, POINT, WPARAM};
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    RegisterHotKey, UnregisterHotKey, HOT_KEY_MODIFIERS, MOD_ALT, MOD_NOREPEAT, MOD_SHIFT,
+    RegisterHotKey, UnregisterHotKey, HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT,
+    MOD_SHIFT, MOD_WIN,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     DispatchMessageW, GetCursorPos, GetMessageW, PeekMessageW, PostThreadMessageW,
     TranslateMessage, MSG, PM_REMOVE, WM_HOTKEY, WM_QUIT, WM_USER,
 };
 
-use glossa_core::config::{Direction, EdgeDockConfig, ReplyTone, ThemeMode};
+use glossa_core::config::{
+    parse_shortcut, Direction, EdgeDockConfig, ParsedShortcut, ReplyTone, ShortcutConfig, ThemeMode,
+};
 use glossa_core::ipc::{AppState, ErrorCode, PlatformBridge, TranslateRequest};
 use glossa_core::platform::edge_dock::{EdgeDock, EdgeDockEvent};
 use glossa_core::platform::extractor::extract_selected_text;
@@ -58,13 +61,11 @@ const EVENT_WORD_SAVED: &str = "glossa://word-saved";
 const EVENT_STATUS_WARNING: &str = "glossa://status-warning";
 const EVENT_WINDOW_ANIMATE_IN: &str = "glossa://window-animate-in";
 const EVENT_WINDOW_ANIMATE_OUT: &str = "glossa://window-animate-out";
+const EVENT_CONFIG_UPDATED: &str = "glossa://config-updated";
 
 const HOTKEY_TRANSLATE_SELECTION: i32 = 1;
 const HOTKEY_OPEN_WORDBOOK: i32 = 2;
 const HOTKEY_SNAP_OCR: i32 = 3;
-
-const VK_Q: u32 = 0x51;
-const VK_W: u32 = 0x57;
 
 const WM_PLATFORM_COMMAND: u32 = WM_USER + 101;
 const IDLE_SUSPEND_POLL_SECS: u64 = 15;
@@ -130,7 +131,112 @@ struct StatusWarningPayload {
 
 enum PlatformCommand {
     UpdateEdgeDock(EdgeDockConfig),
+    UpdateShortcuts(ShortcutConfig),
     Shutdown,
+}
+
+fn to_win32_hotkey(parsed: &ParsedShortcut) -> (HOT_KEY_MODIFIERS, u32) {
+    let mut mods = MOD_NOREPEAT;
+    if parsed.ctrl {
+        mods |= MOD_CONTROL;
+    }
+    if parsed.alt {
+        mods |= MOD_ALT;
+    }
+    if parsed.shift {
+        mods |= MOD_SHIFT;
+    }
+    if parsed.win {
+        mods |= MOD_WIN;
+    }
+    (mods, parsed.vk)
+}
+
+struct RegisteredHotkeySlot {
+    spec: String,
+    guard: Option<OwnedHotKey>,
+}
+
+fn register_hotkey_slot(
+    id: i32,
+    action_label: &str,
+    spec: &str,
+    fallback_spec: Option<&str>,
+    runtime: &ShellRuntime,
+) -> RegisteredHotkeySlot {
+    match parse_shortcut(spec) {
+        Ok(parsed) => {
+            let (mods, vk) = to_win32_hotkey(&parsed);
+            match OwnedHotKey::register(id, mods, vk) {
+                Ok(guard) => {
+                    return RegisteredHotkeySlot {
+                        spec: parsed.canonical_label(),
+                        guard: Some(guard),
+                    };
+                }
+                Err(reason) => {
+                    runtime.emit_status_warning(format!(
+                        "Global shortcut {action_label} ({}) is already in use by another application ({reason}).",
+                        parsed.canonical_label()
+                    ));
+                }
+            }
+        }
+        Err(reason) => {
+            runtime.emit_status_warning(format!(
+                "Invalid global shortcut for {action_label}: {reason}"
+            ));
+        }
+    }
+
+    if let Some(prev) = fallback_spec {
+        if prev != spec {
+            if let Ok(parsed_prev) = parse_shortcut(prev) {
+                let (mods, vk) = to_win32_hotkey(&parsed_prev);
+                if let Ok(guard) = OwnedHotKey::register(id, mods, vk) {
+                    return RegisteredHotkeySlot {
+                        spec: parsed_prev.canonical_label(),
+                        guard: Some(guard),
+                    };
+                }
+            }
+        }
+    }
+
+    RegisteredHotkeySlot {
+        spec: spec.to_owned(),
+        guard: None,
+    }
+}
+
+fn register_all_hotkeys(
+    shortcuts: &ShortcutConfig,
+    previous: Option<&[RegisteredHotkeySlot; 3]>,
+    runtime: &ShellRuntime,
+) -> [RegisteredHotkeySlot; 3] {
+    [
+        register_hotkey_slot(
+            HOTKEY_TRANSLATE_SELECTION,
+            "Translate Selection",
+            &shortcuts.translate_selection,
+            previous.map(|p| p[0].spec.as_str()),
+            runtime,
+        ),
+        register_hotkey_slot(
+            HOTKEY_OPEN_WORDBOOK,
+            "Open Wordbook",
+            &shortcuts.open_wordbook,
+            previous.map(|p| p[1].spec.as_str()),
+            runtime,
+        ),
+        register_hotkey_slot(
+            HOTKEY_SNAP_OCR,
+            "Snap OCR",
+            &shortcuts.snap_ocr,
+            previous.map(|p| p[2].spec.as_str()),
+            runtime,
+        ),
+    ]
 }
 
 /// RAII registration guard that unregisters a Win32 global hotkey on drop.
@@ -442,7 +548,10 @@ impl ShellRuntime {
         let mut dock = state.config_snapshot().edge_dock;
         dock.enabled = !dock.enabled;
         match state.update_edge_dock(&dock) {
-            Ok(saved) => self.send_platform_command(PlatformCommand::UpdateEdgeDock(saved)),
+            Ok(saved) => {
+                self.send_platform_command(PlatformCommand::UpdateEdgeDock(saved));
+                let _ = self.app.emit(EVENT_CONFIG_UPDATED, state.config_snapshot());
+            }
             Err(err) => self.emit_status_warning(format!("Could not toggle Edge Dock: {err}")),
         }
     }
@@ -529,7 +638,9 @@ impl ShellRuntime {
 
     fn start_platform_shell_thread(self: &Arc<Self>) {
         let runtime = Arc::clone(self);
-        let initial_dock = self.app.state::<AppState>().config_snapshot().edge_dock;
+        let initial_snapshot = self.app.state::<AppState>().config_snapshot();
+        let initial_dock = initial_snapshot.edge_dock;
+        let initial_shortcuts = initial_snapshot.shortcuts;
         let (cmd_tx, cmd_rx) = mpsc::channel::<PlatformCommand>();
         *self
             .platform_tx
@@ -550,32 +661,9 @@ impl ShellRuntime {
                 // SAFETY: Ensures the Win32 thread message queue exists before registering hooks/hotkeys.
                 let _ = unsafe { PeekMessageW(&mut init_msg, None, 0, 0, PM_REMOVE) };
 
-                // 1. Register global hotkeys gracefully (never panic if another app owns a shortcut).
-                let mut owned_hotkeys = Vec::new();
-                let hotkey_specs = [
-                    (
-                        HOTKEY_TRANSLATE_SELECTION,
-                        MOD_ALT | MOD_NOREPEAT,
-                        VK_Q,
-                        "Alt+Q",
-                    ),
-                    (HOTKEY_OPEN_WORDBOOK, MOD_ALT | MOD_NOREPEAT, VK_W, "Alt+W"),
-                    (
-                        HOTKEY_SNAP_OCR,
-                        MOD_ALT | MOD_SHIFT | MOD_NOREPEAT,
-                        VK_Q,
-                        "Alt+Shift+Q",
-                    ),
-                ];
-
-                for (id, mods, vk, label) in hotkey_specs {
-                    match OwnedHotKey::register(id, mods, vk) {
-                        Ok(guard) => owned_hotkeys.push(guard),
-                        Err(reason) => runtime.emit_status_warning(format!(
-                            "Global shortcut {label} is already in use by another application ({reason})."
-                        )),
-                    }
-                }
+                // 1. Register configured global hotkeys gracefully (never panic if another app owns a shortcut).
+                let mut owned_hotkeys: [RegisteredHotkeySlot; 3] =
+                    register_all_hotkeys(&initial_shortcuts, None, &runtime);
 
                 // 2. Create native Win32 Magnetic Edge Dock + Foreground Z-Order Keeper.
                 let dock_runtime = Arc::clone(&runtime);
@@ -592,7 +680,11 @@ impl ShellRuntime {
                         let mut next = state.config_snapshot().edge_dock;
                         next.side = side;
                         next.y_ratio = y_ratio;
-                        let _ = state.update_edge_dock(&next);
+                        if state.update_edge_dock(&next).is_ok() {
+                            let _ = dock_runtime
+                                .app
+                                .emit(EVENT_CONFIG_UPDATED, state.config_snapshot());
+                        }
                     }
                 }) {
                     Ok(dock) => {
@@ -660,6 +752,36 @@ impl ShellRuntime {
                                                     Some(rect);
                                             }
                                         }
+                                    }
+                                    PlatformCommand::UpdateShortcuts(next_shortcuts) => {
+                                        let prev_specs = [
+                                            owned_hotkeys[0].spec.clone(),
+                                            owned_hotkeys[1].spec.clone(),
+                                            owned_hotkeys[2].spec.clone(),
+                                        ];
+                                        // Release prior registrations before claiming updated keys.
+                                        for slot in &mut owned_hotkeys {
+                                            slot.guard.take();
+                                        }
+                                        let prev_refs = [
+                                            RegisteredHotkeySlot {
+                                                spec: prev_specs[0].clone(),
+                                                guard: None,
+                                            },
+                                            RegisteredHotkeySlot {
+                                                spec: prev_specs[1].clone(),
+                                                guard: None,
+                                            },
+                                            RegisteredHotkeySlot {
+                                                spec: prev_specs[2].clone(),
+                                                guard: None,
+                                            },
+                                        ];
+                                        owned_hotkeys = register_all_hotkeys(
+                                            &next_shortcuts,
+                                            Some(&prev_refs),
+                                            &runtime,
+                                        );
                                     }
                                     PlatformCommand::Shutdown => {
                                         should_exit = true;
@@ -928,6 +1050,10 @@ impl PlatformBridge for ShellRuntime {
         self.send_platform_command(PlatformCommand::UpdateEdgeDock(cfg.clone()));
     }
 
+    fn on_shortcuts_updated(&self, shortcuts: &ShortcutConfig) {
+        self.send_platform_command(PlatformCommand::UpdateShortcuts(shortcuts.clone()));
+    }
+
     fn on_pinned_changed(&self, pinned: bool) {
         let current_origin = self
             .app
@@ -1178,6 +1304,7 @@ fn main() {
             ipc::trigger_snap_ocr,
             ipc::get_config,
             ipc::save_config,
+            ipc::patch_translate_preferences,
         ])
         .build(tauri::generate_context!())
         .expect("Glossa failed to build the Tauri application")

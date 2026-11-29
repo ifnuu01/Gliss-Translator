@@ -339,4 +339,70 @@ describe("Glossa App E2E Integration", () => {
     expect(returnedTextarea.value).toBe("");
     expect(translateSpy).toHaveBeenCalledTimes(2);
   });
+
+  it("preserves left Edge Dock side when toggling Casual/Formal after glossa://config-updated and prevents word count double-counting on upsert", async () => {
+    vi.spyOn(ipc, "isTauriRuntime").mockReturnValue(true);
+    let storedConfig = createDefaultConfig();
+    let totalSaved = 6;
+    vi.spyOn(ipc, "getConfig").mockImplementation(async () => storedConfig);
+    vi.spyOn(ipc, "queryWordbook").mockImplementation(async () => ({
+      items: [],
+      totalCount: totalSaved,
+    }));
+    vi.spyOn(ipc, "translateText").mockImplementation(async (req) => ({
+      reqId: req.reqId,
+      translatedText: "Halo dunia",
+    }));
+    vi.spyOn(ipc, "saveWord").mockImplementation(async (term, meaning) => ({
+      id: 1,
+      term,
+      phonetic: "",
+      pos: "",
+      meaning,
+      group: "Today",
+      dateLabel: "Today",
+    }));
+    const patchSpy = vi
+      .spyOn(ipc, "patchTranslatePreferences")
+      .mockImplementation(async (partial) => {
+        storedConfig = {
+          ...storedConfig,
+          ...partial,
+        };
+        return storedConfig;
+      });
+    const saveConfigSpy = vi.spyOn(ipc, "saveConfig");
+
+    render(() => <App initialText="tolong cek log sekarang" />);
+
+    await waitFor(() => {
+      expect(mockedTauriListeners.has("glossa://config-updated")).toBe(true);
+    });
+
+    // Backend drags Edge Dock to left and emits config update.
+    storedConfig = {
+      ...storedConfig,
+      edgeDock: { ...storedConfig.edgeDock, side: "left", yRatio: 0.25 },
+    };
+    mockedTauriListeners.get("glossa://config-updated")?.({ payload: storedConfig });
+
+    // Switch tone from Casual -> Formal via HeaderBar drawer (must keep left dock side intact).
+    await fireEvent.click(screen.getByRole("radio", { name: "Formal" }));
+
+    await waitFor(() => {
+      expect(patchSpy).toHaveBeenCalledWith({ defaultTone: "formal" });
+    });
+    expect(saveConfigSpy).not.toHaveBeenCalled();
+    expect(storedConfig.edgeDock.side).toBe("left");
+    expect(storedConfig.edgeDock.yRatio).toBe(0.25);
+
+    // Expand Quick Actions and press Save on an existing word (upsert keeps count = 6).
+    await fireEvent.click(screen.getByTestId("compact-mode-btn"));
+    expect(screen.getByText("6 saved words")).toBeTruthy();
+    await fireEvent.click(screen.getByTestId("capsule-save-btn"));
+    await waitFor(() => {
+      expect(totalSaved).toBe(6);
+    });
+    expect(screen.getByText("6 saved words")).toBeTruthy();
+  });
 });

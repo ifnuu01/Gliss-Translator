@@ -86,7 +86,9 @@ impl GtxClient {
             .timeout(Duration::from_secs(GTX_ATTEMPT_TIMEOUT_SECS))
             .send()
             .await
-            .map_err(|err| map_reqwest_error(&err, "MyMemory"))?;
+            .map_err(|err| {
+                map_reqwest_error_with_timeout(&err, "MyMemory", GTX_ATTEMPT_TIMEOUT_SECS)
+            })?;
 
         let status = response.status();
         if !status.is_success() {
@@ -121,7 +123,11 @@ impl GtxClient {
             Ok(resp) => resp,
             Err(err) => {
                 return GtxAttemptOutcome::Retryable {
-                    error: map_reqwest_error(&err, "Google Translate"),
+                    error: map_reqwest_error_with_timeout(
+                        &err,
+                        "Google Translate",
+                        GTX_ATTEMPT_TIMEOUT_SECS,
+                    ),
                     retry_connection_close: true,
                     fallback_eligible: true,
                 };
@@ -152,7 +158,11 @@ impl GtxClient {
             Err(err) => {
                 if err.is_timeout() || err.is_connect() || err.is_body() {
                     return GtxAttemptOutcome::Retryable {
-                        error: map_reqwest_error(&err, "Google Translate"),
+                        error: map_reqwest_error_with_timeout(
+                            &err,
+                            "Google Translate",
+                            GTX_ATTEMPT_TIMEOUT_SECS,
+                        ),
                         retry_connection_close: true,
                         fallback_eligible: true,
                     };
@@ -506,11 +516,23 @@ pub fn is_short_lexicon_query(text: &str) -> bool {
     (1..=SHORT_LEXICON_MAX_WORDS).contains(&word_count)
 }
 
+pub fn format_timeout_message(provider: &str, timeout_secs: u64) -> String {
+    format!("{provider} request timed out after {timeout_secs}s.")
+}
+
 pub fn map_reqwest_error(err: &reqwest::Error, provider: &str) -> GlossaError {
+    map_reqwest_error_with_timeout(err, provider, HTTP_TIMEOUT_SECS)
+}
+
+pub fn map_reqwest_error_with_timeout(
+    err: &reqwest::Error,
+    provider: &str,
+    timeout_secs: u64,
+) -> GlossaError {
     if err.is_timeout() {
         return GlossaError::new(
             ErrorCode::Network,
-            format!("{provider} request timed out after {HTTP_TIMEOUT_SECS}s."),
+            format_timeout_message(provider, timeout_secs),
         );
     }
     if err.is_connect() {
@@ -1048,5 +1070,10 @@ mod tests {
             .expect("connect error fallback");
         assert_eq!(res_conn.translated_text, "Fallback connect");
         s_mm_conn.await.unwrap();
+
+        assert_eq!(
+            format_timeout_message("Google Translate", GTX_ATTEMPT_TIMEOUT_SECS),
+            "Google Translate request timed out after 6s."
+        );
     }
 }

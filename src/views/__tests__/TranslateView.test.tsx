@@ -792,4 +792,39 @@ describe("TranslateView & StatusNoticeView", () => {
     expect(queryByTestId("translate-inline-error")).toBeNull();
     expect(getByTestId("translate-target-text").textContent).toBe("Berhasil dicoba ulang.");
   });
+
+  it("strips Tech-Safe tokens in detectDirectionFromText and delegates saved count updates to onWordSaved", async () => {
+    expect(
+      detectDirectionFromText(
+        "Tolong cek `retry_handler` di https://api.dev/v1 dengan --manifest-path sebelum deploy_now.",
+      ),
+    ).toBe("id-en");
+    expect(
+      detectDirectionFromText("Run `cargo_clippy` --manifest-path=src/Cargo.toml"),
+    ).toBeNull();
+
+    const onWordSaved = vi.fn();
+    vi.spyOn(ipc, "saveWord").mockResolvedValue({
+      id: 1,
+      term: "hello",
+      phonetic: "",
+      pos: "",
+      meaning: "halo",
+      group: "Today",
+      dateLabel: "Today",
+    });
+
+    const { getByTestId, getByText } = render(() => (
+      <TranslateView initialText="hello" savedWordCount={4} onWordSaved={onWordSaved} />
+    ));
+    await flushMicrotasks();
+
+    fireEvent.click(getByTestId("compact-mode-btn"));
+    expect(getByText("4 saved words")).toBeTruthy();
+
+    fireEvent.click(getByTestId("capsule-save-btn"));
+    await flushMicrotasks();
+    expect(onWordSaved).toHaveBeenCalledTimes(1);
+    expect(getByText("4 saved words")).toBeTruthy();
+  });
 });

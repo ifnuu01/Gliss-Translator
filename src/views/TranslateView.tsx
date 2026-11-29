@@ -19,6 +19,7 @@ import {
   setWindowCompactMode,
   translateText,
 } from "../lib/ipc";
+import { matchesShortcutEvent } from "../lib/shortcuts";
 import type { AppConfig, Direction, ReplyTone } from "../lib/types";
 
 const DEBOUNCE_MS = 300;
@@ -305,8 +306,19 @@ const ENGLISH_MARKERS: ReadonlySet<string> = new Set([
   "contracts",
 ]);
 
+function stripTechTokensForDetection(text: string): string {
+  return text
+    .replace(/`[^`\n]+`/g, " ")
+    .replace(/\b(?:https?|wss?|ftp|file):\/\/\S+/gi, " ")
+    .replace(/(^|\s)(?:--[a-z0-9_-]+(?:=\S+)?|-[a-z]{1,6}(?=\s|$))/gi, " ")
+    .replace(/(^|\s)[A-Za-z0-9_.-]*[\\/][A-Za-z0-9_.\-\\/]+/g, " ")
+    .replace(/\b[A-Za-z]+::[A-Za-z0-9_:]+\b/g, " ")
+    .replace(/\b[a-z0-9]+(?:_[a-z0-9]+)+\b/gi, " ")
+    .replace(/\b[a-z]+[A-Z][A-Za-z0-9]*\b/g, " ");
+}
+
 export function detectDirectionFromText(text: string): Direction | null {
-  const words = text
+  const words = stripTechTokensForDetection(text)
     .toLowerCase()
     .split(/[^a-z]+/)
     .filter((token) => token.length >= 2);
@@ -385,6 +397,7 @@ export interface TranslateViewProps {
   onOpenWordbook?: () => void;
   onOpenSettings?: () => void;
   onMinimizeToDock?: () => void;
+  onWordSaved?: () => void;
   onElevatedRestricted?: () => void;
   onConfigChange?: (
     partial: Partial<Pick<AppConfig, "techSafe" | "defaultDirection" | "defaultTone">>,
@@ -739,7 +752,11 @@ export const TranslateView: Component<TranslateViewProps> = (props) => {
 
     try {
       await saveWord(term, meaning, lastPhonetic(), lastPos());
-      setLocalSavedDelta((count) => count + 1);
+      if (props.onWordSaved) {
+        props.onWordSaved();
+      } else {
+        setLocalSavedDelta((count) => count + 1);
+      }
       setSavedFeedback(true);
       announce(`Saved "${term}" to Wordbook`);
       if (saveTimer !== undefined) {
@@ -900,7 +917,7 @@ export const TranslateView: Component<TranslateViewProps> = (props) => {
         return;
       }
 
-      if (event.altKey && !event.ctrlKey && !event.metaKey && lowerKey === "w") {
+      if (matchesShortcutEvent(event, props.config?.shortcuts.openWordbook ?? "Alt+W")) {
         event.preventDefault();
         props.onOpenWordbook?.();
         return;

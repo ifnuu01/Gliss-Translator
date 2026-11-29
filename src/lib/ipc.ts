@@ -528,3 +528,25 @@ export async function saveConfig(config: AppConfig): Promise<AppConfig> {
   }
   return runIpc<AppConfig>("save_config", { config });
 }
+
+export async function patchTranslatePreferences(
+  partial: Partial<Pick<AppConfig, "techSafe" | "defaultDirection" | "defaultTone">>,
+): Promise<AppConfig> {
+  if (!isTauriRuntime()) {
+    if (partial.techSafe !== undefined) {
+      mockState.config.techSafe = partial.techSafe;
+    }
+    if (partial.defaultDirection !== undefined) {
+      mockState.config.defaultDirection = partial.defaultDirection;
+    }
+    if (partial.defaultTone !== undefined) {
+      mockState.config.defaultTone = partial.defaultTone;
+    }
+    return structuredClone(mockState.config);
+  }
+  return runIpc<AppConfig>("patch_translate_preferences", {
+    techSafe: partial.techSafe ?? null,
+    defaultDirection: partial.defaultDirection ?? null,
+    defaultTone: partial.defaultTone ?? null,
+  });
+}

@@ -253,6 +253,18 @@ const CASUAL_RULES: &[PhraseRule] = &[
 
 const FORMAL_RULES: &[PhraseRule] = &[
     PhraseRule {
+        from: &["we", "are", "sorry"],
+        to: "we apologize",
+        avoid_before: None,
+        preserve_all_caps: true,
+    },
+    PhraseRule {
+        from: &["we're", "sorry"],
+        to: "we apologize",
+        avoid_before: None,
+        preserve_all_caps: true,
+    },
+    PhraseRule {
         from: &["thanks", "a", "lot"],
         to: "thank you very much",
         avoid_before: None,
@@ -559,15 +571,24 @@ fn find_next_placeholder(text: &str, start_idx: usize) -> Option<(usize, usize)>
 
 fn is_gl_placeholder_body(inner: &str) -> bool {
     let trimmed = inner.trim();
-    let Some(rest) = trimmed
-        .strip_prefix("__GL_")
-        .or_else(|| trimmed.strip_prefix("__gl_"))
-        .or_else(|| trimmed.strip_prefix("__Gl_"))
-        .or_else(|| trimmed.strip_prefix("__gL_"))
-    else {
+    let Some(after_leading) = trimmed.strip_prefix("__") else {
         return false;
     };
-    let Some(digits_part) = rest.strip_suffix("__") else {
+    if after_leading.len() < 2 || !after_leading[..2].eq_ignore_ascii_case("gl") {
+        return false;
+    }
+    let after_gl = &after_leading[2..];
+    let Some(underscore_pos) = after_gl.find('_') else {
+        return false;
+    };
+    if !after_gl[..underscore_pos]
+        .bytes()
+        .all(|b| b.is_ascii_digit())
+    {
+        return false;
+    }
+    let after_prefix = &after_gl[underscore_pos + 1..];
+    let Some(digits_part) = after_prefix.strip_suffix("__") else {
         return false;
     };
     let digits = digits_part.trim();
@@ -694,10 +715,32 @@ fn is_sentence_start(tokens: &[Segment<'_>], idx: usize) -> bool {
     true
 }
 
+const SORRY_AVOID_AFTER: &[&str] = &[
+    "am", "are", "is", "was", "were", "be", "been", "being", "so", "very", "really", "terribly",
+    "deeply", "feel", "feeling", "felt",
+];
+
 fn match_rule_at(tokens: &[Segment<'_>], start: usize, rule: &PhraseRule) -> Option<usize> {
     let words = rule.from;
     if words.is_empty() {
         return None;
+    }
+
+    if words == ["sorry"] {
+        let mut back = start;
+        while back > 0 {
+            back -= 1;
+            match tokens[back].kind {
+                TokenKind::Space => continue,
+                TokenKind::Word => {
+                    if SORRY_AVOID_AFTER.contains(&tokens[back].lower.as_str()) {
+                        return None;
+                    }
+                    break;
+                }
+                TokenKind::Other => break,
+            }
+        }
     }
 
     let mut pos = start;
@@ -860,6 +903,26 @@ mod tests {
         assert_eq!(
             apply_english_tone("Please check this ASAP.", ReplyTone::Formal),
             "Please review this as soon as possible."
+        );
+    }
+
+    #[test]
+    fn avoids_ungrammatical_sorry_replacement_and_preserves_disambiguated_placeholders() {
+        assert_eq!(
+            apply_english_tone("We are sorry for the delay.", ReplyTone::Formal),
+            "We apologize for the delay."
+        );
+        assert_eq!(
+            apply_english_tone("We're sorry about the issue.", ReplyTone::Formal),
+            "We apologize regarding the issue."
+        );
+        assert_eq!(
+            apply_english_tone("I am so sorry about that.", ReplyTone::Formal),
+            "I am so sorry regarding that."
+        );
+        assert_eq!(
+            apply_english_tone("Please review <__GL1_0__> asap.", ReplyTone::Formal),
+            "Please review <__GL1_0__> as soon as possible."
         );
     }
 }
