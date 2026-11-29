@@ -14,7 +14,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SWP_NOSIZE, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS,
 };
 
-use crate::ipc::{ErrorCode, GlossaError};
+use crate::ipc::{ErrorCode, GlissError};
 
 /// Global registry of topmost target HWNDs watched by active `ZOrderKeeper` instances.
 ///
@@ -56,9 +56,9 @@ pub fn should_reassert_topmost(event: u32, target_hwnd: isize, foreground_hwnd: 
 }
 
 /// Re-asserts `HWND_TOPMOST` on `hwnd` without moving, resizing, or activating it.
-pub fn reassert_topmost(hwnd: HWND) -> Result<(), GlossaError> {
+pub fn reassert_topmost(hwnd: HWND) -> Result<(), GlissError> {
     if hwnd.0.is_null() {
-        return Err(GlossaError::new(
+        return Err(GlissError::new(
             ErrorCode::Platform,
             "Cannot re-assert topmost z-order on a null window handle.",
         ));
@@ -67,7 +67,7 @@ pub fn reassert_topmost(hwnd: HWND) -> Result<(), GlossaError> {
     // SAFETY: Caller passes a Win32 HWND; `IsWindow` validates it before `SetWindowPos`.
     let valid = unsafe { IsWindow(hwnd).as_bool() };
     if !valid {
-        return Err(GlossaError::new(
+        return Err(GlissError::new(
             ErrorCode::Platform,
             "Cannot re-assert topmost z-order on a destroyed window handle.",
         ));
@@ -86,7 +86,7 @@ pub fn reassert_topmost(hwnd: HWND) -> Result<(), GlossaError> {
         )
     }
     .map_err(|err| {
-        GlossaError::new(
+        GlissError::new(
             ErrorCode::Platform,
             format!("SetWindowPos(HWND_TOPMOST) failed: {err}"),
         )
@@ -118,9 +118,9 @@ pub struct ZOrderKeeper {
 
 impl ZOrderKeeper {
     /// Installs an out-of-context `EVENT_SYSTEM_FOREGROUND` hook for `dock_hwnd`.
-    pub fn start(dock_hwnd: HWND) -> Result<Self, GlossaError> {
+    pub fn start(dock_hwnd: HWND) -> Result<Self, GlissError> {
         if dock_hwnd.0.is_null() {
-            return Err(GlossaError::new(
+            return Err(GlissError::new(
                 ErrorCode::Platform,
                 "ZOrderKeeper requires a non-null dock window handle.",
             ));
@@ -145,7 +145,7 @@ impl ZOrderKeeper {
 
         if hook.is_invalid() {
             unregister_hwnd(tracked_hwnds(), dock_hwnd_raw);
-            return Err(GlossaError::new(
+            return Err(GlissError::new(
                 ErrorCode::Platform,
                 "SetWinEventHook(EVENT_SYSTEM_FOREGROUND) returned a null hook handle.",
             ));
@@ -163,7 +163,7 @@ impl ZOrderKeeper {
     }
 
     /// Manually re-asserts topmost z-order for the tracked dock window.
-    pub fn assert_now(&self) -> Result<(), GlossaError> {
+    pub fn assert_now(&self) -> Result<(), GlissError> {
         reassert_topmost(self.dock_hwnd())
     }
 }

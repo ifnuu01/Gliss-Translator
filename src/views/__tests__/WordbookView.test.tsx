@@ -780,13 +780,13 @@ describe("SettingsView", () => {
       "noun",
       "en",
       "id",
-      "Finding Glossa was pure serendipity.",
+      "Finding Gliss was pure serendipity.",
     );
 
     render(() => <WordbookView onBack={vi.fn()} />);
 
     const examples = await screen.findAllByTestId("wordbook-example-sentence");
-    expect(examples.some((el) => el.textContent === "Finding Glossa was pure serendipity.")).toBe(
+    expect(examples.some((el) => el.textContent === "Finding Gliss was pure serendipity.")).toBe(
       true,
     );
 
@@ -807,7 +807,7 @@ describe("SettingsView", () => {
           easeLevel: 0,
           nextReviewDate: "",
           lastReviewedEpoch: 0,
-          exampleSentence: "Finding Glossa was pure serendipity.",
+          exampleSentence: "Finding Gliss was pure serendipity.",
         },
       ],
       dueCount: 1,
@@ -817,7 +817,7 @@ describe("SettingsView", () => {
     expect(await screen.findByTestId("wb-review-panel")).toBeTruthy();
     fireEvent.click(screen.getByTestId("review-show-meaning-btn"));
     expect((await screen.findByTestId("review-example-sentence")).textContent).toBe(
-      "Finding Glossa was pure serendipity.",
+      "Finding Gliss was pure serendipity.",
     );
   });
 
@@ -921,21 +921,21 @@ describe("SettingsView", () => {
     const replInput = screen.getByTestId("settings-glossary-replacement") as HTMLInputElement;
     const addBtn = screen.getByTestId("settings-glossary-add-btn");
 
-    fireEvent.input(termInput, { target: { value: "Glossa Core" } });
-    fireEvent.input(replInput, { target: { value: "Inti Glossa" } });
+    fireEvent.input(termInput, { target: { value: "Gliss Core" } });
+    fireEvent.input(replInput, { target: { value: "Inti Gliss" } });
     fireEvent.click(addBtn);
 
     await waitFor(() => {
       expect(saveConfigSpy).toHaveBeenLastCalledWith(
         expect.objectContaining({
-          customGlossary: [{ term: "Glossa Core", replacement: "Inti Glossa" }],
+          customGlossary: [{ term: "Gliss Core", replacement: "Inti Gliss" }],
         }),
       );
       expect(screen.getByTestId("settings-glossary-list")).toBeTruthy();
     });
 
     // Reject case-insensitive duplicate cleanly
-    fireEvent.input(termInput, { target: { value: "glossa core" } });
+    fireEvent.input(termInput, { target: { value: "gliss core" } });
     fireEvent.click(addBtn);
     expect((await screen.findByTestId("settings-glossary-error")).textContent).toContain(
       "already exists",

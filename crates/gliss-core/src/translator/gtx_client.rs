@@ -10,7 +10,7 @@ use reqwest::{Client, StatusCode, Url};
 use serde_json::Value;
 
 use crate::config::{normalize_language_code, Direction};
-use crate::ipc::{ErrorCode, GlossaError, LexiconInfo};
+use crate::ipc::{ErrorCode, GlissError, LexiconInfo};
 
 pub const GTX_DEFAULT_ENDPOINT: &str = "https://translate.googleapis.com/translate_a/single";
 pub const MYMEMORY_DEFAULT_ENDPOINT: &str = "https://api.mymemory.translated.net/get";
@@ -24,11 +24,11 @@ const SHORT_LEXICON_MAX_WORDS: usize = 4;
 enum GtxAttemptOutcome {
     Success(GtxOutput),
     Retryable {
-        error: GlossaError,
+        error: GlissError,
         retry_connection_close: bool,
         fallback_eligible: bool,
     },
-    Fatal(GlossaError),
+    Fatal(GlissError),
 }
 
 /// Parsed result returned by Google GTX.
@@ -56,18 +56,18 @@ pub struct GtxClient {
 }
 
 impl GtxClient {
-    pub fn new() -> Result<Self, GlossaError> {
+    pub fn new() -> Result<Self, GlissError> {
         Self::with_endpoint(GTX_DEFAULT_ENDPOINT)
     }
 
-    pub fn with_endpoint(endpoint: impl Into<String>) -> Result<Self, GlossaError> {
+    pub fn with_endpoint(endpoint: impl Into<String>) -> Result<Self, GlissError> {
         Self::with_endpoints(endpoint, MYMEMORY_DEFAULT_ENDPOINT)
     }
 
     pub fn with_endpoints(
         endpoint: impl Into<String>,
         mymemory_endpoint: impl Into<String>,
-    ) -> Result<Self, GlossaError> {
+    ) -> Result<Self, GlissError> {
         let client = build_http_client()?;
         Ok(Self {
             client,
@@ -81,7 +81,7 @@ impl GtxClient {
         text: &str,
         source_lang: &str,
         target_lang: &str,
-    ) -> Result<GtxOutput, GlossaError> {
+    ) -> Result<GtxOutput, GlissError> {
         let url = build_mymemory_url_langs(&self.mymemory_endpoint, text, source_lang, target_lang)?;
         let response = self
             .client
@@ -99,7 +99,7 @@ impl GtxClient {
         }
 
         let payload: Value = response.json().await.map_err(|err| {
-            GlossaError::new(
+            GlissError::new(
                 ErrorCode::Network,
                 format!("MyMemory returned invalid JSON: {err}"),
             )
@@ -170,7 +170,7 @@ impl GtxClient {
                         fallback_eligible: true,
                     };
                 }
-                return GtxAttemptOutcome::Fatal(GlossaError::new(
+                return GtxAttemptOutcome::Fatal(GlissError::new(
                     ErrorCode::Network,
                     format!("Google Translate returned invalid JSON: {err}"),
                 ));
@@ -189,7 +189,7 @@ impl GtxClient {
         source_lang: &str,
         target_lang: &str,
         include_lexicon: bool,
-    ) -> Result<GtxOutput, GlossaError> {
+    ) -> Result<GtxOutput, GlissError> {
         let url = build_gtx_url_langs_with_lexicon(
             &self.endpoint,
             chunk_text,
@@ -238,7 +238,7 @@ impl GtxClient {
         &self,
         text: &str,
         direction: Direction,
-    ) -> Result<GtxOutput, GlossaError> {
+    ) -> Result<GtxOutput, GlissError> {
         let (source_lang, target_lang) = direction_to_langs(direction);
         self.translate_langs(text, source_lang, target_lang).await
     }
@@ -248,9 +248,9 @@ impl GtxClient {
         text: &str,
         source_lang: &str,
         target_lang: &str,
-    ) -> Result<GtxOutput, GlossaError> {
+    ) -> Result<GtxOutput, GlissError> {
         if text.trim().is_empty() {
-            return Err(GlossaError::new(
+            return Err(GlissError::new(
                 ErrorCode::EmptyInput,
                 "Text to translate cannot be empty.",
             ));
@@ -300,22 +300,22 @@ impl GtxClient {
 }
 
 /// Convenience wrapper for one-off async GTX translations.
-pub async fn translate(text: &str, direction: Direction) -> Result<GtxOutput, GlossaError> {
+pub async fn translate(text: &str, direction: Direction) -> Result<GtxOutput, GlissError> {
     let client = GtxClient::new()?;
     client.translate(text, direction).await
 }
 
 /// Shared HTTP client builder configured with `native-tls`, connect/idle/keepalive timeouts, and an 8-second default timeout.
-pub fn build_http_client() -> Result<Client, GlossaError> {
+pub fn build_http_client() -> Result<Client, GlissError> {
     Client::builder()
         .connect_timeout(Duration::from_secs(HTTP_CONNECT_TIMEOUT_SECS))
         .timeout(Duration::from_secs(HTTP_TIMEOUT_SECS))
         .pool_idle_timeout(Duration::from_secs(20))
         .tcp_keepalive(Duration::from_secs(15))
-        .user_agent("Glossa/0.1")
+        .user_agent("Gliss/0.1")
         .build()
         .map_err(|err| {
-            GlossaError::new(
+            GlissError::new(
                 ErrorCode::Network,
                 format!("Failed to initialize HTTP client: {err}"),
             )
@@ -334,7 +334,7 @@ pub fn build_gtx_url(
     endpoint: &str,
     text: &str,
     direction: Direction,
-) -> Result<Url, GlossaError> {
+) -> Result<Url, GlissError> {
     let (source_lang, target_lang) = direction_to_langs(direction);
     build_gtx_url_langs(endpoint, text, source_lang, target_lang)
 }
@@ -345,7 +345,7 @@ pub fn build_gtx_url_langs(
     text: &str,
     source_lang: &str,
     target_lang: &str,
-) -> Result<Url, GlossaError> {
+) -> Result<Url, GlissError> {
     build_gtx_url_langs_with_lexicon(endpoint, text, source_lang, target_lang, false)
 }
 
@@ -356,7 +356,7 @@ pub fn build_gtx_url_langs_with_lexicon(
     source_lang: &str,
     target_lang: &str,
     include_lexicon: bool,
-) -> Result<Url, GlossaError> {
+) -> Result<Url, GlissError> {
     let mut params = vec![
         ("client", "gtx"),
         ("sl", source_lang),
@@ -372,7 +372,7 @@ pub fn build_gtx_url_langs_with_lexicon(
     params.push(("q", text));
 
     Url::parse_with_params(endpoint, &params).map_err(|err| {
-        GlossaError::new(
+        GlissError::new(
             ErrorCode::Config,
             format!("Invalid GTX endpoint URL '{endpoint}': {err}"),
         )
@@ -384,7 +384,7 @@ pub fn build_mymemory_url(
     endpoint: &str,
     text: &str,
     direction: Direction,
-) -> Result<Url, GlossaError> {
+) -> Result<Url, GlissError> {
     let (source_lang, target_lang) = direction_to_langs(direction);
     build_mymemory_url_langs(endpoint, text, source_lang, target_lang)
 }
@@ -395,11 +395,11 @@ pub fn build_mymemory_url_langs(
     text: &str,
     source_lang: &str,
     target_lang: &str,
-) -> Result<Url, GlossaError> {
+) -> Result<Url, GlissError> {
     let langpair = format!("{source_lang}|{target_lang}");
 
     Url::parse_with_params(endpoint, &[("q", text), ("langpair", langpair.as_str())]).map_err(|err| {
-        GlossaError::new(
+        GlissError::new(
             ErrorCode::Config,
             format!("Invalid MyMemory endpoint URL '{endpoint}': {err}"),
         )
@@ -407,7 +407,7 @@ pub fn build_mymemory_url_langs(
 }
 
 /// Parses MyMemory JSON responses, rejecting non-200 `responseStatus` or empty translations.
-pub fn parse_mymemory_response(payload: &Value) -> Result<GtxOutput, GlossaError> {
+pub fn parse_mymemory_response(payload: &Value) -> Result<GtxOutput, GlissError> {
     let status_code = payload.get("responseStatus").and_then(|v| {
         v.as_u64()
             .or_else(|| v.as_str().and_then(|s| s.trim().parse::<u64>().ok()))
@@ -426,7 +426,7 @@ pub fn parse_mymemory_response(payload: &Value) -> Result<GtxOutput, GlossaError
             Some(reason) => format!("MyMemory fallback returned status {code_label}: {reason}"),
             None => format!("MyMemory fallback returned status {code_label}."),
         };
-        return Err(GlossaError::new(ErrorCode::Network, message));
+        return Err(GlissError::new(ErrorCode::Network, message));
     }
 
     let translated = payload
@@ -435,7 +435,7 @@ pub fn parse_mymemory_response(payload: &Value) -> Result<GtxOutput, GlossaError
         .and_then(Value::as_str)
         .filter(|text| !text.trim().is_empty())
         .ok_or_else(|| {
-            GlossaError::new(
+            GlissError::new(
                 ErrorCode::Network,
                 "MyMemory fallback returned an empty translation.",
             )
@@ -577,9 +577,9 @@ fn extract_lexicon_info(root: &[Value], romanization: Option<&str>) -> Option<Le
 
 /// Parses Google GTX JSON response arrays into translated text, optional phonetic transcription
 /// (`dt=rm`), and optional part of speech (`dt=bd`).
-pub fn parse_gtx_response(payload: &Value, include_lexicon: bool) -> Result<GtxOutput, GlossaError> {
+pub fn parse_gtx_response(payload: &Value, include_lexicon: bool) -> Result<GtxOutput, GlissError> {
     let root = payload.as_array().ok_or_else(|| {
-        GlossaError::new(
+        GlissError::new(
             ErrorCode::Network,
             "Unexpected Google Translate response shape (expected array).",
         )
@@ -589,7 +589,7 @@ pub fn parse_gtx_response(payload: &Value, include_lexicon: bool) -> Result<GtxO
         .first()
         .and_then(Value::as_array)
         .ok_or_else(|| {
-            GlossaError::new(
+            GlissError::new(
                 ErrorCode::Network,
                 "Google Translate response did not include translation segments.",
             )
@@ -619,7 +619,7 @@ pub fn parse_gtx_response(payload: &Value, include_lexicon: bool) -> Result<GtxO
     }
 
     if translated.is_empty() {
-        return Err(GlossaError::new(
+        return Err(GlissError::new(
             ErrorCode::Network,
             "Google Translate returned an empty translation.",
         ));
@@ -733,7 +733,7 @@ pub fn format_timeout_message(provider: &str, timeout_secs: u64) -> String {
     format!("{provider} request timed out after {timeout_secs}s.")
 }
 
-pub fn map_reqwest_error(err: &reqwest::Error, provider: &str) -> GlossaError {
+pub fn map_reqwest_error(err: &reqwest::Error, provider: &str) -> GlissError {
     map_reqwest_error_with_timeout(err, provider, HTTP_TIMEOUT_SECS)
 }
 
@@ -741,36 +741,36 @@ pub fn map_reqwest_error_with_timeout(
     err: &reqwest::Error,
     provider: &str,
     timeout_secs: u64,
-) -> GlossaError {
+) -> GlissError {
     if err.is_timeout() {
-        return GlossaError::new(
+        return GlissError::new(
             ErrorCode::Network,
             format_timeout_message(provider, timeout_secs),
         );
     }
     if err.is_connect() {
-        return GlossaError::new(
+        return GlissError::new(
             ErrorCode::Network,
             format!("Unable to connect to {provider}. Check your internet connection or endpoint."),
         );
     }
-    GlossaError::new(
+    GlissError::new(
         ErrorCode::Network,
         format!("{provider} request failed: {err}"),
     )
 }
 
-pub fn map_http_status(status: StatusCode, provider: &str) -> GlossaError {
+pub fn map_http_status(status: StatusCode, provider: &str) -> GlissError {
     match status {
-        StatusCode::TOO_MANY_REQUESTS => GlossaError::new(
+        StatusCode::TOO_MANY_REQUESTS => GlissError::new(
             ErrorCode::Network,
             format!("{provider} rate limit reached (HTTP 429). Please retry shortly."),
         ),
-        StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => GlossaError::new(
+        StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => GlissError::new(
             ErrorCode::Network,
             format!("{provider} rejected authentication (HTTP {}).", status.as_u16()),
         ),
-        _ => GlossaError::new(
+        _ => GlissError::new(
             ErrorCode::Network,
             format!("{provider} returned HTTP {}.", status.as_u16()),
         ),

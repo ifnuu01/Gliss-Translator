@@ -9,7 +9,7 @@ use iced::widget::{
 };
 use iced::{Element, Length, Padding};
 
-use glossa_core::ipc::{DateBucket, WordEntry, WordbookFilter};
+use gliss_core::ipc::{DateBucket, WordEntry, WordbookFilter};
 
 use crate::app::{ActiveView, Message, COMPACT_HEIGHT_PX, EXPANDED_HEIGHT_PX};
 use crate::components::keycap;

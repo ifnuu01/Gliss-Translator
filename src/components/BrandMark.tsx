@@ -26,7 +26,7 @@ export const BrandMark: Component<BrandMarkProps> = (props) => {
       aria-hidden={isAccessibleImage() ? undefined : "true"}
     >
       <defs>
-        <linearGradient id="glossa-tile-bg" x1="8" y1="6" x2="56" y2="58" gradientUnits="userSpaceOnUse">
+        <linearGradient id="gliss-tile-bg" x1="8" y1="6" x2="56" y2="58" gradientUnits="userSpaceOnUse">
           <stop offset="0%" stop-color="#2E2E2E" />
           <stop offset="55%" stop-color="#1A1A1A" />
           <stop offset="100%" stop-color="#121212" />
@@ -38,7 +38,7 @@ export const BrandMark: Component<BrandMarkProps> = (props) => {
         width="60"
         height="60"
         rx="15"
-        fill="url(#glossa-tile-bg)"
+        fill="url(#gliss-tile-bg)"
         stroke="rgba(255,255,255,0.16)"
         stroke-width="1.5"
       />

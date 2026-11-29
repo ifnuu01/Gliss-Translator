@@ -13,7 +13,7 @@ import {
   getConfig,
   isTauriRuntime,
   minimizeToEdgeDock,
-  normalizeGlossaError,
+  normalizeGlissError,
   patchTranslatePreferences,
   queryWordbook,
   setWindowPinned,
@@ -153,7 +153,7 @@ export const App: Component<AppProps> = (props) => {
         setConfig(saved);
       })
       .catch((err: unknown) => {
-        const normalized = normalizeGlossaError(err);
+        const normalized = normalizeGlissError(err);
         setWarningNotice(normalized.message);
       });
   };
@@ -165,14 +165,14 @@ export const App: Component<AppProps> = (props) => {
   const handlePinnedToggle = (nextPinned: boolean): void => {
     setPinned(nextPinned);
     void setWindowPinned(nextPinned).catch((err: unknown) => {
-      const normalized = normalizeGlossaError(err);
+      const normalized = normalizeGlissError(err);
       setWarningNotice(normalized.message);
     });
   };
 
   const handleMinimizeToDock = (): void => {
     void minimizeToEdgeDock().catch((err: unknown) => {
-      const normalized = normalizeGlossaError(err);
+      const normalized = normalizeGlissError(err);
       setWarningNotice(normalized.message);
     });
   };
@@ -192,7 +192,7 @@ export const App: Component<AppProps> = (props) => {
       const ocrText = await triggerSnapOcr();
       handleSnapOcrResult(ocrText);
     } catch (err: unknown) {
-      const normalized = normalizeGlossaError(err);
+      const normalized = normalizeGlissError(err);
       if (normalized.code !== "OCR_CANCELLED") {
         setWarningNotice(normalized.message);
       }
@@ -215,7 +215,7 @@ export const App: Component<AppProps> = (props) => {
       })
       .catch((err: unknown) => {
         if (!disposed) {
-          const normalized = normalizeGlossaError(err);
+          const normalized = normalizeGlissError(err);
           setWarningNotice(normalized.message);
         }
       });
@@ -253,7 +253,7 @@ export const App: Component<AppProps> = (props) => {
           }
 
           const registrations = await Promise.all([
-            listen<OpenTranslateEventPayload>("glossa://open-translate", (event) => {
+            listen<OpenTranslateEventPayload>("gliss://open-translate", (event) => {
               const payload = event.payload ?? {};
               const incomingText = typeof payload.text === "string" ? payload.text : "";
               if (incomingText.trim().length > 0) {
@@ -266,33 +266,33 @@ export const App: Component<AppProps> = (props) => {
               }
               setView("translate");
             }),
-            listen("glossa://open-wordbook", () => {
+            listen("gliss://open-wordbook", () => {
               setView("wordbook");
             }),
-            listen("glossa://open-settings", () => {
+            listen("gliss://open-settings", () => {
               setView("settings");
             }),
-            listen("glossa://elevated-restricted", () => {
+            listen("gliss://elevated-restricted", () => {
               setView("elevated");
             }),
-            listen("glossa://word-saved", () => {
+            listen("gliss://word-saved", () => {
               setWordbookRefreshTick((tick) => tick + 1);
               void refreshWordCount();
             }),
-            listen<StatusWarningEventPayload>("glossa://status-warning", (event) => {
+            listen<StatusWarningEventPayload>("gliss://status-warning", (event) => {
               const message = event.payload?.message?.trim();
               if (message && message.length > 0) {
                 setWarningNotice(message);
               }
             }),
-            listen("glossa://window-animate-in", () => {
+            listen("gliss://window-animate-in", () => {
               triggerEnterMotion();
             }),
-            listen("glossa://window-animate-out", () => {
+            listen("gliss://window-animate-out", () => {
               cancelPendingEnterFrame();
               setStage("closing");
             }),
-            listen<AppConfig>("glossa://config-updated", (event) => {
+            listen<AppConfig>("gliss://config-updated", (event) => {
               if (event.payload) {
                 setConfig(event.payload);
                 applyDocumentTheme(event.payload.theme);
@@ -327,7 +327,7 @@ export const App: Component<AppProps> = (props) => {
 
   return (
     <div
-      data-testid="glossa-app-shell"
+      data-testid="gliss-app-shell"
       data-theme={config().theme}
       data-active-view={view()}
       class="raycast-shell relative w-screen h-screen overflow-hidden flex flex-col bg-transparent p-[1px]"

@@ -35,7 +35,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::config::{clamp_dock_y_ratio, DockSide, EdgeDockConfig, DOCK_Y_RATIO_DEFAULT};
-use crate::ipc::{ErrorCode, GlossaError};
+use crate::ipc::{ErrorCode, GlissError};
 use crate::platform::window_shell::{
     monitor_metrics_for_point, scale_dip_px, PointPx, RectPx, SizePx, BASE_DPI,
 };
@@ -61,9 +61,9 @@ const DRAG_POLL_INTERVAL_MS: u32 = 16;
 const WM_MOUSEHOVER: u32 = 0x02A1;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 
-const DOCK_WINDOW_CLASS: PCWSTR = w!("GlossaMagneticEdgeDockClass");
+const DOCK_WINDOW_CLASS: PCWSTR = w!("GlissMagneticEdgeDockClass");
 
-// Exact Folded Monolith `G` polygon vertices from `design-refs/glossa-logo.svg` in a 24x24 box.
+// Exact Folded Monolith `G` polygon vertices from `design-refs/gliss-logo.svg` in a 24x24 box.
 const MONOLITH_G_VERTICES: [(f32, f32); 17] = [
     (6.5, 3.0),
     (19.5, 3.0),
@@ -648,14 +648,14 @@ struct DibSurfaceGuard {
 }
 
 impl DibSurfaceGuard {
-    fn create(size: SizePx) -> Result<Self, GlossaError> {
+    fn create(size: SizePx) -> Result<Self, GlissError> {
         let width = size.width.max(2);
         let height = size.height.max(2);
 
         // SAFETY: Passing `None` creates a memory DC compatible with the primary display.
         let dc_raw = unsafe { CreateCompatibleDC(None) };
         if dc_raw.is_invalid() {
-            return Err(GlossaError::new(
+            return Err(GlissError::new(
                 ErrorCode::Platform,
                 "CreateCompatibleDC failed for Edge Dock layered surface.",
             ));
@@ -680,7 +680,7 @@ impl DibSurfaceGuard {
         // SAFETY: Valid `BITMAPINFO` header and writable `bits` out pointer.
         let bitmap = unsafe {
             CreateDIBSection(dc.0, &bmi, DIB_RGB_COLORS, &mut bits, None, 0).map_err(|err| {
-                GlossaError::new(
+                GlissError::new(
                     ErrorCode::Platform,
                     format!("CreateDIBSection failed for Edge Dock: {err}"),
                 )
@@ -691,7 +691,7 @@ impl DibSurfaceGuard {
             unsafe {
                 let _ = DeleteObject(bitmap);
             }
-            return Err(GlossaError::new(
+            return Err(GlissError::new(
                 ErrorCode::Platform,
                 "CreateDIBSection returned a null pixel buffer.",
             ));
@@ -747,7 +747,7 @@ fn present_layered_dock(
     dpi: u32,
     shape: DockVisualShape,
     highlighted: bool,
-) -> Result<(), GlossaError> {
+) -> Result<(), GlissError> {
     let mut surface = DibSurfaceGuard::create(SizePx::new(size_px, size_px))?;
     let pixels = rasterize_dock_bgra(size_px, dpi, shape, highlighted);
     surface.write_pixels(&pixels);
@@ -783,7 +783,7 @@ fn present_layered_dock(
         )
     }
     .map_err(|err| {
-        GlossaError::new(
+        GlissError::new(
             ErrorCode::Platform,
             format!("UpdateLayeredWindow failed for Edge Dock: {err}"),
         )
@@ -962,7 +962,7 @@ impl EdgeDockWindowState {
     }
 }
 
-fn ensure_window_class_registered() -> Result<(), GlossaError> {
+fn ensure_window_class_registered() -> Result<(), GlissError> {
     static REGISTERED: OnceLock<Result<(), String>> = OnceLock::new();
     let result = REGISTERED.get_or_init(|| {
         // SAFETY: Registers a single process-wide window class with our `dock_wnd_proc`.
@@ -978,7 +978,7 @@ fn ensure_window_class_registered() -> Result<(), GlossaError> {
                 ..Default::default()
             };
             if RegisterClassExW(&wc) == 0 {
-                return Err("RegisterClassExW failed for GlossaMagneticEdgeDockClass".to_owned());
+                return Err("RegisterClassExW failed for GlissMagneticEdgeDockClass".to_owned());
             }
             Ok(())
         }
@@ -986,7 +986,7 @@ fn ensure_window_class_registered() -> Result<(), GlossaError> {
 
     match result {
         Ok(()) => Ok(()),
-        Err(msg) => Err(GlossaError::new(ErrorCode::Platform, msg.clone())),
+        Err(msg) => Err(GlissError::new(ErrorCode::Platform, msg.clone())),
     }
 }
 
@@ -1002,7 +1002,7 @@ impl EdgeDock {
     pub fn create(
         config: EdgeDockConfig,
         on_event: impl Fn(EdgeDockEvent) + Send + Sync + 'static,
-    ) -> Result<Self, GlossaError> {
+    ) -> Result<Self, GlissError> {
         ensure_window_class_registered()?;
 
         let sanitized = config.sanitized();
@@ -1026,7 +1026,7 @@ impl EdgeDock {
             CreateWindowExW(
                 ex_style,
                 DOCK_WINDOW_CLASS,
-                w!("Glossa Edge Dock"),
+                w!("Gliss Edge Dock"),
                 WS_POPUP,
                 origin.x,
                 origin.y,
@@ -1039,7 +1039,7 @@ impl EdgeDock {
             )
         }
         .map_err(|err| {
-            GlossaError::new(
+            GlissError::new(
                 ErrorCode::Platform,
                 format!("CreateWindowExW failed for Edge Dock: {err}"),
             )

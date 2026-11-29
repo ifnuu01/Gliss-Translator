@@ -17,7 +17,7 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 
 use crate::config::DockSide;
-use crate::ipc::{ErrorCode, GlossaError};
+use crate::ipc::{ErrorCode, GlissError};
 
 /// Standard Win32 baseline DPI (100% scale).
 pub const BASE_DPI: u32 = 96;
@@ -140,7 +140,7 @@ pub struct MonitorMetrics {
 }
 
 /// Queries `MonitorFromPoint(MONITOR_DEFAULTTONEAREST)`, `GetMonitorInfoW`, and `GetDpiForMonitor`.
-pub fn monitor_metrics_for_point(point: PointPx) -> Result<MonitorMetrics, GlossaError> {
+pub fn monitor_metrics_for_point(point: PointPx) -> Result<MonitorMetrics, GlissError> {
     let win_pt = POINT {
         x: point.x,
         y: point.y,
@@ -149,7 +149,7 @@ pub fn monitor_metrics_for_point(point: PointPx) -> Result<MonitorMetrics, Gloss
     // SAFETY: `MonitorFromPoint` accepts any screen coordinate and returns the nearest monitor.
     let hmon = unsafe { MonitorFromPoint(win_pt, MONITOR_DEFAULTTONEAREST) };
     if hmon.is_invalid() {
-        return Err(GlossaError::new(
+        return Err(GlissError::new(
             ErrorCode::Platform,
             "MonitorFromPoint could not locate a monitor.",
         ));
@@ -163,7 +163,7 @@ pub fn monitor_metrics_for_point(point: PointPx) -> Result<MonitorMetrics, Gloss
     // SAFETY: `info.cbSize` is properly initialized and `hmon` is valid.
     let got_info = unsafe { GetMonitorInfoW(hmon, &mut info).as_bool() };
     if !got_info {
-        return Err(GlossaError::new(
+        return Err(GlissError::new(
             ErrorCode::Platform,
             "GetMonitorInfoW failed for the nearest monitor.",
         ));
@@ -225,7 +225,7 @@ impl DwmBackdropStyle {
     }
 }
 
-/// DWM window shell appearance configuration for the main Glossa pop-up.
+/// DWM window shell appearance configuration for the main Gliss pop-up.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DwmShellStyle {
     pub corners: DwmCornerStyle,
@@ -250,9 +250,9 @@ impl Default for DwmShellStyle {
 ///
 /// Attribute errors on older Windows builds are ignored gracefully so supported DWM attributes
 /// still apply cleanly.
-pub fn apply_dwm_window_shell(hwnd: HWND, style: DwmShellStyle) -> Result<(), GlossaError> {
+pub fn apply_dwm_window_shell(hwnd: HWND, style: DwmShellStyle) -> Result<(), GlissError> {
     if hwnd.0.is_null() {
-        return Err(GlossaError::new(
+        return Err(GlissError::new(
             ErrorCode::Platform,
             "Cannot apply DWM shell styling to a null window handle.",
         ));
@@ -269,7 +269,7 @@ pub fn apply_dwm_window_shell(hwnd: HWND, style: DwmShellStyle) -> Result<(), Gl
         )
     }
     .map_err(|err| {
-        GlossaError::new(
+        GlissError::new(
             ErrorCode::Platform,
             format!("DwmSetWindowAttribute(corner preference) failed: {err}"),
         )

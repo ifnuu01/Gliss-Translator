@@ -40,13 +40,13 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
-use crate::ipc::{ErrorCode, GlossaError, OcrLanguageInfo};
+use crate::ipc::{ErrorCode, GlissError, OcrLanguageInfo};
 use crate::platform::window_shell::BASE_DPI;
 
 /// Minimum width and height in physical pixels for a valid OCR capture region.
 pub const MIN_CAPTURE_REGION_PX: i32 = 4;
 
-const OCR_OVERLAY_CLASS: PCWSTR = w!("GlossaSnapOcrOverlayClass");
+const OCR_OVERLAY_CLASS: PCWSTR = w!("GlissSnapOcrOverlayClass");
 
 /// Virtual desktop bounding box in physical pixels (may have negative `left` or `top`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -167,10 +167,10 @@ pub fn scale_region_for_dpi(region: CaptureRegion, dpi: u32) -> CaptureRegion {
 pub fn validate_capture_region(
     region: CaptureRegion,
     min_px: i32,
-) -> Result<CaptureRegion, GlossaError> {
+) -> Result<CaptureRegion, GlissError> {
     let min_dim = min_px.max(1);
     if region.is_zero_area() || region.width() < min_dim || region.height() < min_dim {
-        return Err(GlossaError::new(
+        return Err(GlissError::new(
             ErrorCode::OcrCancelled,
             "Snap OCR capture was cancelled.",
         ));
@@ -189,9 +189,9 @@ pub enum OverlayOutcome {
 pub fn map_overlay_outcome(
     outcome: OverlayOutcome,
     bounds: VirtualScreenBounds,
-) -> Result<CaptureRegion, GlossaError> {
+) -> Result<CaptureRegion, GlissError> {
     match outcome {
-        OverlayOutcome::Cancelled => Err(GlossaError::new(
+        OverlayOutcome::Cancelled => Err(GlissError::new(
             ErrorCode::OcrCancelled,
             "Snap OCR capture was cancelled.",
         )),
@@ -203,9 +203,9 @@ pub fn map_overlay_outcome(
 }
 
 /// Computes the exact byte length of an uncompressed 32-bit BGRA bitmap buffer.
-pub fn bgra_buffer_len(width: i32, height: i32) -> Result<usize, GlossaError> {
+pub fn bgra_buffer_len(width: i32, height: i32) -> Result<usize, GlissError> {
     if width <= 0 || height <= 0 {
-        return Err(GlossaError::new(
+        return Err(GlissError::new(
             ErrorCode::OcrCancelled,
             "Snap OCR capture region cannot be empty.",
         ));
@@ -214,7 +214,7 @@ pub fn bgra_buffer_len(width: i32, height: i32) -> Result<usize, GlossaError> {
         .checked_mul(height as usize)
         .and_then(|count| count.checked_mul(4))
         .ok_or_else(|| {
-            GlossaError::new(
+            GlissError::new(
                 ErrorCode::Platform,
                 "Snap OCR capture region exceeded addressable buffer size.",
             )
@@ -230,10 +230,10 @@ pub fn crop_bgra_opaque(
     full_width: i32,
     full_height: i32,
     local_region: CaptureRegion,
-) -> Result<Vec<u8>, GlossaError> {
+) -> Result<Vec<u8>, GlissError> {
     let expected_full = bgra_buffer_len(full_width, full_height)?;
     if full_bgra.len() < expected_full {
-        return Err(GlossaError::new(
+        return Err(GlissError::new(
             ErrorCode::Platform,
             "Captured desktop bitmap buffer was shorter than expected.",
         ));
@@ -267,7 +267,7 @@ pub fn crop_bgra_opaque(
 
 /// Joins recognized OCR lines cleanly and returns `ErrorCode::EmptyInput` when no readable text
 /// was detected.
-pub fn normalize_ocr_lines(lines: &[String]) -> Result<String, GlossaError> {
+pub fn normalize_ocr_lines(lines: &[String]) -> Result<String, GlissError> {
     let joined = lines
         .iter()
         .map(|line| line.trim())
@@ -276,7 +276,7 @@ pub fn normalize_ocr_lines(lines: &[String]) -> Result<String, GlossaError> {
         .join("\n");
 
     if joined.is_empty() {
-        return Err(GlossaError::new(
+        return Err(GlissError::new(
             ErrorCode::EmptyInput,
             "No text was detected in the selected screen region.",
         ));
@@ -339,13 +339,13 @@ struct DibSectionGuard {
 }
 
 impl DibSectionGuard {
-    fn create(width: i32, height: i32) -> Result<Self, GlossaError> {
+    fn create(width: i32, height: i32) -> Result<Self, GlissError> {
         let _ = bgra_buffer_len(width, height)?;
 
         // SAFETY: Creates a memory DC compatible with the primary display.
         let dc_raw = unsafe { CreateCompatibleDC(None) };
         if dc_raw.is_invalid() {
-            return Err(GlossaError::new(
+            return Err(GlissError::new(
                 ErrorCode::Platform,
                 "CreateCompatibleDC failed while preparing Snap OCR buffer.",
             ));
@@ -369,7 +369,7 @@ impl DibSectionGuard {
         // SAFETY: Valid BITMAPINFO header and writable `bits` pointer.
         let bitmap = unsafe {
             CreateDIBSection(dc.0, &bmi, DIB_RGB_COLORS, &mut bits, None, 0).map_err(|err| {
-                GlossaError::new(
+                GlissError::new(
                     ErrorCode::Platform,
                     format!("CreateDIBSection failed for Snap OCR: {err}"),
                 )
@@ -380,7 +380,7 @@ impl DibSectionGuard {
             unsafe {
                 let _ = DeleteObject(bitmap);
             }
-            return Err(GlossaError::new(
+            return Err(GlissError::new(
                 ErrorCode::Platform,
                 "CreateDIBSection returned a null pixel buffer for Snap OCR.",
             ));
@@ -453,7 +453,7 @@ struct MtaComGuard {
 }
 
 impl MtaComGuard {
-    fn enter() -> Result<Self, GlossaError> {
+    fn enter() -> Result<Self, GlissError> {
         // SAFETY: Initializes COM in MTA mode for WinRT `IAsyncOperation::get()`.
         let hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
         if hr == S_OK || hr == S_FALSE {
@@ -465,7 +465,7 @@ impl MtaComGuard {
                 should_uninit: false,
             })
         } else {
-            Err(GlossaError::new(
+            Err(GlissError::new(
                 ErrorCode::Platform,
                 format!("COM initialization failed for Snap OCR (hr={:#010x}).", hr.0 as u32),
             ))
@@ -486,7 +486,7 @@ impl Drop for MtaComGuard {
 // Virtual Desktop Capture & Interactive Selection Overlay
 // -------------------------------------------------------------------------------------------------
 
-fn query_virtual_screen_bounds() -> Result<VirtualScreenBounds, GlossaError> {
+fn query_virtual_screen_bounds() -> Result<VirtualScreenBounds, GlissError> {
     // SAFETY: Standard read-only Win32 virtual screen system metrics.
     let (left, top, width, height) = unsafe {
         (
@@ -497,7 +497,7 @@ fn query_virtual_screen_bounds() -> Result<VirtualScreenBounds, GlossaError> {
         )
     };
     if width <= 0 || height <= 0 {
-        return Err(GlossaError::new(
+        return Err(GlissError::new(
             ErrorCode::Platform,
             "Virtual desktop dimensions could not be queried for Snap OCR.",
         ));
@@ -511,12 +511,12 @@ struct DesktopCapture {
     dimmed_dib: DibSectionGuard,
 }
 
-fn capture_virtual_desktop() -> Result<DesktopCapture, GlossaError> {
+fn capture_virtual_desktop() -> Result<DesktopCapture, GlissError> {
     let bounds = query_virtual_screen_bounds()?;
     // SAFETY: Acquires read-only screen DC for the entire virtual desktop.
     let screen_raw = unsafe { GetDC(None) };
     if screen_raw.is_invalid() {
-        return Err(GlossaError::new(
+        return Err(GlissError::new(
             ErrorCode::Platform,
             "GetDC(None) failed while capturing screen for Snap OCR.",
         ));
@@ -539,7 +539,7 @@ fn capture_virtual_desktop() -> Result<DesktopCapture, GlossaError> {
         )
     }
     .map_err(|err| {
-        GlossaError::new(
+        GlissError::new(
             ErrorCode::Platform,
             format!("BitBlt desktop capture failed for Snap OCR: {err}"),
         )
@@ -584,7 +584,7 @@ impl OverlayState {
     }
 }
 
-fn ensure_overlay_class_registered() -> Result<(), GlossaError> {
+fn ensure_overlay_class_registered() -> Result<(), GlissError> {
     static REGISTERED: OnceLock<Result<(), String>> = OnceLock::new();
     let res = REGISTERED.get_or_init(|| {
         // SAFETY: Registers a single process-wide overlay window class.
@@ -600,14 +600,14 @@ fn ensure_overlay_class_registered() -> Result<(), GlossaError> {
                 ..Default::default()
             };
             if RegisterClassExW(&wc) == 0 {
-                return Err("RegisterClassExW failed for GlossaSnapOcrOverlayClass".to_owned());
+                return Err("RegisterClassExW failed for GlissSnapOcrOverlayClass".to_owned());
             }
             Ok(())
         }
     });
     match res {
         Ok(()) => Ok(()),
-        Err(msg) => Err(GlossaError::new(ErrorCode::Platform, msg.clone())),
+        Err(msg) => Err(GlissError::new(ErrorCode::Platform, msg.clone())),
     }
 }
 
@@ -761,7 +761,7 @@ unsafe extern "system" fn ocr_overlay_wnd_proc(
     }
 }
 
-fn run_selection_overlay(capture: &DesktopCapture) -> Result<CaptureRegion, GlossaError> {
+fn run_selection_overlay(capture: &DesktopCapture) -> Result<CaptureRegion, GlissError> {
     ensure_overlay_class_registered()?;
 
     let mut state = OverlayState {
@@ -781,7 +781,7 @@ fn run_selection_overlay(capture: &DesktopCapture) -> Result<CaptureRegion, Glos
         CreateWindowExW(
             WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
             OCR_OVERLAY_CLASS,
-            w!("Glossa Snap OCR"),
+            w!("Gliss Snap OCR"),
             WS_POPUP,
             capture.bounds.left,
             capture.bounds.top,
@@ -794,7 +794,7 @@ fn run_selection_overlay(capture: &DesktopCapture) -> Result<CaptureRegion, Glos
         )
     }
     .map_err(|err| {
-        GlossaError::new(
+        GlissError::new(
             ErrorCode::Platform,
             format!("CreateWindowExW failed for Snap OCR overlay: {err}"),
         )
@@ -869,7 +869,7 @@ pub fn list_available_ocr_languages() -> Vec<OcrLanguageInfo> {
     list
 }
 
-fn create_ocr_engine(preferred_lang: Option<&str>) -> Result<OcrEngine, GlossaError> {
+fn create_ocr_engine(preferred_lang: Option<&str>) -> Result<OcrEngine, GlissError> {
     if let Some(raw_tag) = preferred_lang {
         let trimmed = raw_tag.trim();
         if !trimmed.is_empty() && !trimmed.eq_ignore_ascii_case("auto") {
@@ -886,14 +886,14 @@ fn create_ocr_engine(preferred_lang: Option<&str>) -> Result<OcrEngine, GlossaEr
     }
 
     let fallback_lang = Language::CreateLanguage(&HSTRING::from("en-US")).map_err(|err| {
-        GlossaError::new(
+        GlissError::new(
             ErrorCode::Platform,
             format!("Failed to initialize Windows OCR language: {err}"),
         )
     })?;
 
     OcrEngine::TryCreateFromLanguage(&fallback_lang).map_err(|err| {
-        GlossaError::new(
+        GlissError::new(
             ErrorCode::Platform,
             format!("Windows OCR engine is unavailable for installed languages: {err}"),
         )
@@ -905,10 +905,10 @@ fn recognize_bgra_winrt(
     width: i32,
     height: i32,
     preferred_lang: Option<&str>,
-) -> Result<String, GlossaError> {
+) -> Result<String, GlissError> {
     let expected = bgra_buffer_len(width, height)?;
     if bgra.len() < expected {
-        return Err(GlossaError::new(
+        return Err(GlissError::new(
             ErrorCode::Platform,
             "Snap OCR bitmap data length did not match dimensions.",
         ));
@@ -918,19 +918,19 @@ fn recognize_bgra_winrt(
     let engine = create_ocr_engine(preferred_lang)?;
 
     let writer = DataWriter::new().map_err(|err| {
-        GlossaError::new(
+        GlissError::new(
             ErrorCode::Platform,
             format!("Failed to allocate WinRT DataWriter for Snap OCR: {err}"),
         )
     })?;
     writer.WriteBytes(&bgra[..expected]).map_err(|err| {
-        GlossaError::new(
+        GlissError::new(
             ErrorCode::Platform,
             format!("Failed to buffer bitmap bytes for Snap OCR: {err}"),
         )
     })?;
     let buffer = writer.DetachBuffer().map_err(|err| {
-        GlossaError::new(
+        GlissError::new(
             ErrorCode::Platform,
             format!("Failed to detach WinRT bitmap buffer for Snap OCR: {err}"),
         )
@@ -943,20 +943,20 @@ fn recognize_bgra_winrt(
         height,
     )
     .map_err(|err| {
-        GlossaError::new(
+        GlissError::new(
             ErrorCode::Platform,
             format!("Failed to construct SoftwareBitmap for Snap OCR: {err}"),
         )
     })?;
 
     let async_op = engine.RecognizeAsync(&bitmap).map_err(|err| {
-        GlossaError::new(
+        GlissError::new(
             ErrorCode::Platform,
             format!("Windows.Media.Ocr RecognizeAsync failed to start: {err}"),
         )
     })?;
     let ocr_result = async_op.get().map_err(|err| {
-        GlossaError::new(
+        GlissError::new(
             ErrorCode::Platform,
             format!("Windows.Media.Ocr recognition failed: {err}"),
         )
@@ -965,7 +965,7 @@ fn recognize_bgra_winrt(
     let raw_text = ocr_result
         .Text()
         .map_err(|err| {
-            GlossaError::new(
+            GlissError::new(
                 ErrorCode::Platform,
                 format!("Failed to read Windows.Media.Ocr result text: {err}"),
             )
@@ -981,12 +981,12 @@ fn recognize_bgra_winrt(
 /// 1. Captures the full virtual desktop in physical pixels.
 /// 2. Displays a topmost selection overlay (`Esc` or right-click cancels with `OcrCancelled`).
 /// 3. Crops the selected region and runs offline `Windows.Media.Ocr` on an MTA worker thread.
-pub fn trigger_snap_ocr() -> Result<String, GlossaError> {
+pub fn trigger_snap_ocr() -> Result<String, GlissError> {
     trigger_snap_ocr_with_lang(None)
 }
 
 /// Interactive Snap OCR using an optional installed BCP-47 Windows OCR recognizer tag.
-pub fn trigger_snap_ocr_with_lang(preferred_lang: Option<&str>) -> Result<String, GlossaError> {
+pub fn trigger_snap_ocr_with_lang(preferred_lang: Option<&str>) -> Result<String, GlissError> {
     let capture = capture_virtual_desktop()?;
     let selected_screen = run_selection_overlay(&capture)?;
     let local_region = selected_screen.relative_to(capture.bounds);
@@ -1004,17 +1004,17 @@ pub fn trigger_snap_ocr_with_lang(preferred_lang: Option<&str>) -> Result<String
     drop(capture);
 
     let handle = thread::Builder::new()
-        .name("glossa-winrt-ocr".to_owned())
+        .name("gliss-winrt-ocr".to_owned())
         .spawn(move || recognize_bgra_winrt(&cropped, width, height, owned_lang.as_deref()))
         .map_err(|err| {
-            GlossaError::new(
+            GlissError::new(
                 ErrorCode::Platform,
                 format!("Failed to spawn Snap OCR worker thread: {err}"),
             )
         })?;
 
     handle.join().map_err(|_| {
-        GlossaError::new(
+        GlissError::new(
             ErrorCode::Internal,
             "Snap OCR worker thread terminated unexpectedly.",
         )

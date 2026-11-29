@@ -17,7 +17,7 @@ import {
   copyCleanText,
   inspectWord,
   minimizeToEdgeDock,
-  normalizeGlossaError,
+  normalizeGlissError,
   saveWord,
   setWindowCompactMode,
   translateText,
@@ -723,7 +723,7 @@ export const TranslateView: Component<TranslateViewProps> = (props) => {
       }
       setIsLoading(false);
       setActiveReqId(null);
-      const normalized = normalizeGlossaError(err);
+      const normalized = normalizeGlissError(err);
       if (normalized.code === "CANCELLED") {
         return;
       }
@@ -1080,7 +1080,7 @@ export const TranslateView: Component<TranslateViewProps> = (props) => {
         setCopiedFeedback(false);
       }, FEEDBACK_FLASH_MS);
     } catch (err: unknown) {
-      const normalized = normalizeGlossaError(err);
+      const normalized = normalizeGlissError(err);
       announce(normalized.message);
     }
   };
@@ -1144,7 +1144,7 @@ export const TranslateView: Component<TranslateViewProps> = (props) => {
         setSavedFeedback(false);
       }, FEEDBACK_FLASH_MS);
     } catch (err: unknown) {
-      const normalized = normalizeGlossaError(err);
+      const normalized = normalizeGlissError(err);
       announce(normalized.message);
     }
   };
@@ -1184,7 +1184,7 @@ export const TranslateView: Component<TranslateViewProps> = (props) => {
       setInspectState({
         word: cleanWord,
         loading: false,
-        error: normalizeGlossaError(err).message,
+        error: normalizeGlissError(err).message,
       });
     }
   };
@@ -1220,7 +1220,7 @@ export const TranslateView: Component<TranslateViewProps> = (props) => {
       setInspectState((prev) => (prev ? { ...prev, saved: true } : prev));
       announce(`Saved "${cur.word}" to Wordbook`);
     } catch (err: unknown) {
-      announce(normalizeGlossaError(err).message);
+      announce(normalizeGlissError(err).message);
     }
   };
 
@@ -1579,7 +1579,7 @@ export const TranslateView: Component<TranslateViewProps> = (props) => {
                 </button>
               </Show>
 
-              <label for="glossa-source-input" class="sr-only">
+              <label for="gliss-source-input" class="sr-only">
                 Source text
               </label>
               <ScrollMaskArea class="flex-1 min-h-0 pr-6">
@@ -1587,7 +1587,7 @@ export const TranslateView: Component<TranslateViewProps> = (props) => {
                   ref={(el) => {
                     textareaRef = el;
                   }}
-                  id="glossa-source-input"
+                  id="gliss-source-input"
                   data-testid="source-textarea"
                   dir="auto"
                   rows={4}
@@ -1999,7 +1999,7 @@ export const TranslateView: Component<TranslateViewProps> = (props) => {
                               void copyCleanText(syn)
                                 .then(() => announce(`Copied "${syn}"`))
                                 .catch((err: unknown) => {
-                                  announce(normalizeGlossaError(err).message);
+                                  announce(normalizeGlissError(err).message);
                                 });
                             }}
                             class="rc-lang-chip"

@@ -1,16 +1,16 @@
-//! Typed Tauri IPC command surface backed by `glossa_core::ipc`.
+//! Typed Tauri IPC command surface backed by `gliss_core::ipc`.
 
-pub use glossa_core::ipc::*;
+pub use gliss_core::ipc::*;
 
 use tauri::State;
 
-use glossa_core::config::{AppConfig, Direction, EdgeDockConfig, ReplyTone};
+use gliss_core::config::{AppConfig, Direction, EdgeDockConfig, ReplyTone};
 
 #[tauri::command]
 pub async fn translate_text(
     state: State<'_, AppState>,
     req: TranslateRequest,
-) -> Result<TranslateResponse, GlossaError> {
+) -> Result<TranslateResponse, GlissError> {
     state.translate_request(req).await
 }
 
@@ -20,7 +20,7 @@ pub async fn inspect_word(
     word: String,
     source_lang: Option<String>,
     target_lang: Option<String>,
-) -> Result<InspectWordResponse, GlossaError> {
+) -> Result<InspectWordResponse, GlissError> {
     state
         .inspect_word(&word, source_lang.as_deref(), target_lang.as_deref())
         .await
@@ -32,8 +32,8 @@ pub fn cancel_translation(state: State<'_, AppState>, req_id: u64) {
 }
 
 #[tauri::command]
-pub fn copy_clean_text(text: String) -> Result<(), GlossaError> {
-    glossa_core::platform::extractor::copy_clean_text(&text)
+pub fn copy_clean_text(text: String) -> Result<(), GlissError> {
+    gliss_core::platform::extractor::copy_clean_text(&text)
 }
 
 #[tauri::command]
@@ -47,7 +47,7 @@ pub fn save_word(
     source_lang: Option<String>,
     target_lang: Option<String>,
     example_sentence: Option<String>,
-) -> Result<WordEntry, GlossaError> {
+) -> Result<WordEntry, GlissError> {
     state.save_word_full(
         &term,
         &meaning,
@@ -68,7 +68,7 @@ pub fn query_wordbook(
     offset: Option<usize>,
     lang_filter: Option<String>,
     mastery_filter: Option<MasteryFilter>,
-) -> Result<WordbookPayload, GlossaError> {
+) -> Result<WordbookPayload, GlissError> {
     state.query_wordbook_filtered(
         &query,
         filter,
@@ -80,7 +80,7 @@ pub fn query_wordbook(
 }
 
 #[tauri::command]
-pub fn list_wordbook_languages(state: State<'_, AppState>) -> Result<Vec<String>, GlossaError> {
+pub fn list_wordbook_languages(state: State<'_, AppState>) -> Result<Vec<String>, GlissError> {
     state.list_wordbook_languages()
 }
 
@@ -90,22 +90,22 @@ pub fn update_word_notes(
     id: i64,
     notes: String,
     tags: String,
-) -> Result<WordEntry, GlossaError> {
+) -> Result<WordEntry, GlissError> {
     state.update_word_notes(id, &notes, &tags)
 }
 
 #[tauri::command]
-pub fn get_study_pulse(state: State<'_, AppState>) -> Result<StudyPulse, GlossaError> {
+pub fn get_study_pulse(state: State<'_, AppState>) -> Result<StudyPulse, GlissError> {
     state.query_study_pulse()
 }
 
 #[tauri::command]
-pub fn export_wordbook_tsv(state: State<'_, AppState>) -> Result<String, GlossaError> {
+pub fn export_wordbook_tsv(state: State<'_, AppState>) -> Result<String, GlissError> {
     state.export_anki_tsv()
 }
 
 #[tauri::command]
-pub fn export_wordbook_json(state: State<'_, AppState>) -> Result<String, GlossaError> {
+pub fn export_wordbook_json(state: State<'_, AppState>) -> Result<String, GlissError> {
     state.export_wordbook_json()
 }
 
@@ -113,17 +113,17 @@ pub fn export_wordbook_json(state: State<'_, AppState>) -> Result<String, Glossa
 pub fn import_wordbook_json(
     state: State<'_, AppState>,
     json: String,
-) -> Result<ImportWordbookResult, GlossaError> {
+) -> Result<ImportWordbookResult, GlissError> {
     state.import_wordbook_json(&json)
 }
 
 #[tauri::command]
-pub fn delete_word(state: State<'_, AppState>, id: i64) -> Result<(), GlossaError> {
+pub fn delete_word(state: State<'_, AppState>, id: i64) -> Result<(), GlissError> {
     state.delete_word_checked(id)
 }
 
 #[tauri::command]
-pub fn bulk_delete_words(state: State<'_, AppState>, ids: Vec<i64>) -> Result<u64, GlossaError> {
+pub fn bulk_delete_words(state: State<'_, AppState>, ids: Vec<i64>) -> Result<u64, GlissError> {
     state.wordbook().delete_words(&ids)
 }
 
@@ -131,7 +131,7 @@ pub fn bulk_delete_words(state: State<'_, AppState>, ids: Vec<i64>) -> Result<u6
 pub fn get_due_review_cards(
     state: State<'_, AppState>,
     limit: Option<usize>,
-) -> Result<DueReviewPayload, GlossaError> {
+) -> Result<DueReviewPayload, GlissError> {
     state.get_due_review_cards(limit)
 }
 
@@ -140,7 +140,7 @@ pub fn submit_word_review(
     state: State<'_, AppState>,
     id: i64,
     rating: ReviewRating,
-) -> Result<WordEntry, GlossaError> {
+) -> Result<WordEntry, GlissError> {
     state.submit_word_review(id, rating)
 }
 
@@ -153,7 +153,7 @@ pub fn get_edge_dock_state(state: State<'_, AppState>) -> EdgeDockConfig {
 pub fn set_edge_dock_state(
     state: State<'_, AppState>,
     cfg: EdgeDockConfig,
-) -> Result<(), GlossaError> {
+) -> Result<(), GlissError> {
     let saved = state.update_edge_dock(&cfg)?;
     state.notify_edge_dock_updated(&saved);
     Ok(())
@@ -176,14 +176,14 @@ pub fn minimize_to_edge_dock(state: State<'_, AppState>) {
 }
 
 #[tauri::command]
-pub async fn trigger_snap_ocr(state: State<'_, AppState>) -> Result<String, GlossaError> {
+pub async fn trigger_snap_ocr(state: State<'_, AppState>) -> Result<String, GlissError> {
     let ocr_lang = state.config_snapshot().ocr_language;
     tokio::task::spawn_blocking(move || {
-        glossa_core::platform::ocr_win::trigger_snap_ocr_with_lang(Some(&ocr_lang))
+        gliss_core::platform::ocr_win::trigger_snap_ocr_with_lang(Some(&ocr_lang))
     })
     .await
     .map_err(|err| {
-        GlossaError::new(
+        GlissError::new(
             ErrorCode::Internal,
             format!("Snap OCR task failed to join: {err}"),
         )
@@ -191,11 +191,11 @@ pub async fn trigger_snap_ocr(state: State<'_, AppState>) -> Result<String, Glos
 }
 
 #[tauri::command]
-pub async fn list_ocr_languages() -> Result<Vec<OcrLanguageInfo>, GlossaError> {
-    tokio::task::spawn_blocking(glossa_core::platform::ocr_win::list_available_ocr_languages)
+pub async fn list_ocr_languages() -> Result<Vec<OcrLanguageInfo>, GlissError> {
+    tokio::task::spawn_blocking(gliss_core::platform::ocr_win::list_available_ocr_languages)
         .await
         .map_err(|err| {
-            GlossaError::new(
+            GlissError::new(
                 ErrorCode::Internal,
                 format!("Failed to list installed Windows OCR languages: {err}"),
             )
@@ -211,7 +211,7 @@ pub fn get_config(state: State<'_, AppState>) -> AppConfig {
 pub fn save_config(
     state: State<'_, AppState>,
     config: AppConfig,
-) -> Result<AppConfig, GlossaError> {
+) -> Result<AppConfig, GlissError> {
     state.save_config_with_sync(&config)
 }
 
@@ -226,7 +226,7 @@ pub fn patch_translate_preferences(
     target_lang: Option<String>,
     secondary_target_lang: Option<String>,
     recent_languages: Option<Vec<String>>,
-) -> Result<AppConfig, GlossaError> {
+) -> Result<AppConfig, GlissError> {
     state.patch_translate_preferences_ext(
         tech_safe,
         default_direction,

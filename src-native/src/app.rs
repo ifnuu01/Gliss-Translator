@@ -1,4 +1,4 @@
-//! Main Iced application shell (`glossa-native.exe`) with Raycast Monochrome Dark/Light UI,
+//! Main Iced application shell (`gliss-native.exe`) with Raycast Monochrome Dark/Light UI,
 //! Win32 HWND DWM styling, deterministic `WindowCoordinator` anchoring, and `AppState` wiring.
 
 use std::collections::BTreeSet;
@@ -29,14 +29,14 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
 };
 
-use glossa_core::config::{
+use gliss_core::config::{
     AppConfig, Direction, DockSide, ReplyTone, ShortcutConfig, ThemeMode,
 };
-use glossa_core::ipc::{
-    AppState, ErrorCode, GlossaError, TranslateRequest, TranslateResponse, WordEntry,
+use gliss_core::ipc::{
+    AppState, ErrorCode, GlissError, TranslateRequest, TranslateResponse, WordEntry,
     WordbookFilter, WordbookPayload,
 };
-use glossa_core::platform::window_shell::{
+use gliss_core::platform::window_shell::{
     apply_dwm_window_shell, compute_popup_anchor, monitor_metrics_for_point, scale_dip_px,
     AnchorTrigger, BlurAction, DwmCornerStyle, DwmShellStyle, PointPx, PopupAnchorRequest, SizePx,
     ToggleAction, WindowCoordinator,
@@ -142,7 +142,7 @@ pub enum Message {
     SwapLanguages,
     SetTone(ReplyTone),
     DebounceTick(u64),
-    TranslationFinished(u64, Result<TranslateResponse, GlossaError>),
+    TranslationFinished(u64, Result<TranslateResponse, GlissError>),
     AnimationFrame(Instant),
     OutputScrolled(OutputScrollMetrics),
     CancelTranslation,
@@ -159,7 +159,7 @@ pub enum Message {
     WordbookLoaded {
         req_seq: u64,
         append: bool,
-        result: Result<WordbookPayload, GlossaError>,
+        result: Result<WordbookPayload, GlissError>,
     },
     WordbookToggleSelectMode,
     WordbookToggleSelectRow(i64),
@@ -176,11 +176,11 @@ pub enum Message {
     WordbookSingleDeleted {
         id: i64,
         term: String,
-        result: Result<(), GlossaError>,
+        result: Result<(), GlissError>,
     },
     WordbookBulkDeleted {
         ids: Vec<i64>,
-        result: Result<u64, GlossaError>,
+        result: Result<u64, GlissError>,
     },
     TriggerSnapOcr,
     StartTypingFromNotice,
@@ -207,7 +207,7 @@ pub enum FlashKind {
     Saved,
 }
 
-pub struct GlossaNativeApp {
+pub struct GlissNativeApp {
     state: Arc<AppState>,
     bridge: Arc<Win32Bridge>,
     clock_start: Instant,
@@ -280,12 +280,12 @@ fn shared_tokio_handle() -> TokioHandle {
         .clone()
 }
 
-impl GlossaNativeApp {
+impl GlissNativeApp {
     pub fn bootstrap() -> (Self, Task<Message>) {
         let tokio = shared_tokio_handle();
         let state = Arc::new(AppState::from_env());
         let (bridge, rx) = Win32Bridge::start(Arc::clone(&state), tokio);
-        state.attach_bridge(Arc::clone(&bridge) as Arc<dyn glossa_core::ipc::PlatformBridge>);
+        state.attach_bridge(Arc::clone(&bridge) as Arc<dyn gliss_core::ipc::PlatformBridge>);
         install_bridge_receiver(rx);
 
         let config = state.config_snapshot();
@@ -369,7 +369,7 @@ impl GlossaNativeApp {
     }
 
     pub fn title(&self) -> String {
-        "Glossa".to_owned()
+        "Gliss".to_owned()
     }
 
     pub fn theme(&self) -> Theme {
@@ -462,7 +462,7 @@ impl GlossaNativeApp {
                 }
                 window::Event::Unfocused => {
                     self.shift_held = false;
-                    if std::env::var_os("GLOSSA_QA_HOLD").is_some()
+                    if std::env::var_os("GLISS_QA_HOLD").is_some()
                         || !self.was_focused_since_show
                         || self.now_ms().saturating_sub(self.last_show_ms) < 250
                     {
@@ -1031,7 +1031,7 @@ impl GlossaNativeApp {
                 match self.coordinator.on_toggle(self.now_ms()) {
                     ToggleAction::Show { .. } => {
                         let show_task = self.position_and_show(trigger);
-                        let qa_task = match std::env::var("GLOSSA_QA_VIEW").as_deref() {
+                        let qa_task = match std::env::var("GLISS_QA_VIEW").as_deref() {
                             Ok("expanded") => self.update(Message::ToggleCompactMode),
                             Ok("settings") => self.switch_view(ActiveView::Settings),
                             Ok("wordbook") => self.switch_view(ActiveView::Wordbook),
@@ -2149,7 +2149,7 @@ fn bridge_event_stream() -> impl iced::futures::Stream<Item = NativeShellEvent> 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use glossa_core::platform::window_shell::RectPx;
+    use gliss_core::platform::window_shell::RectPx;
 
     #[test]
     fn window_bounds_match_spec_dimensions() {

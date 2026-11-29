@@ -8,7 +8,7 @@ import {
 import { ScrollMaskArea } from "./ScrollMaskArea";
 import {
   getDueReviewCards,
-  normalizeGlossaError,
+  normalizeGlissError,
   submitWordReview,
 } from "../lib/ipc";
 import { getLanguageShortCode, getTtsLangTag } from "../lib/languages";
@@ -69,7 +69,7 @@ export const WordbookReviewPanel: Component<WordbookReviewPanelProps> = (props) 
       setRevealed(false);
     } catch (err: unknown) {
       if (!isDisposed) {
-        setErrorMessage(normalizeGlossaError(err).message);
+        setErrorMessage(normalizeGlissError(err).message);
       }
     } finally {
       if (!isDisposed) {
@@ -101,7 +101,7 @@ export const WordbookReviewPanel: Component<WordbookReviewPanelProps> = (props) 
       props.onReviewed?.();
     } catch (err: unknown) {
       if (!isDisposed) {
-        setErrorMessage(normalizeGlossaError(err).message);
+        setErrorMessage(normalizeGlissError(err).message);
       }
     } finally {
       if (!isDisposed) {

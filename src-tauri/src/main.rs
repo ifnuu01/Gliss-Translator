@@ -27,25 +27,25 @@ use windows::Win32::UI::WindowsAndMessaging::{
     TranslateMessage, MSG, PM_REMOVE, WM_HOTKEY, WM_QUIT, WM_USER,
 };
 
-use glossa_core::config::{
+use gliss_core::config::{
     parse_shortcut, Direction, EdgeDockConfig, ParsedShortcut, ReplyTone, ShortcutConfig, ThemeMode,
 };
-use glossa_core::ipc::{AppState, ErrorCode, PlatformBridge, TranslateRequest};
-use glossa_core::platform::edge_dock::{EdgeDock, EdgeDockEvent};
-use glossa_core::platform::extractor::extract_selected_text;
-use glossa_core::platform::mini_capsule::{CapsuleAction, DismissReason, MiniCapsuleHandle};
-use glossa_core::platform::selection_hook::{SelectionHookEvent, SelectionHookHandle};
-use glossa_core::platform::window_shell::{
+use gliss_core::ipc::{AppState, ErrorCode, PlatformBridge, TranslateRequest};
+use gliss_core::platform::edge_dock::{EdgeDock, EdgeDockEvent};
+use gliss_core::platform::extractor::extract_selected_text;
+use gliss_core::platform::mini_capsule::{CapsuleAction, DismissReason, MiniCapsuleHandle};
+use gliss_core::platform::selection_hook::{SelectionHookEvent, SelectionHookHandle};
+use gliss_core::platform::window_shell::{
     compute_popup_anchor, monitor_metrics_for_point, scale_dip_px, AnchorTrigger, BlurAction,
     DwmShellStyle, PointPx, PopupAnchorRequest, RectPx, SizePx, ToggleAction, WindowCoordinator,
 };
-use glossa_core::platform::z_order_keeper::ZOrderKeeper;
+use gliss_core::platform::z_order_keeper::ZOrderKeeper;
 use crate::platform::window_shell::{
     apply_dwm_to_webview_window, resume_webview, try_suspend_webview,
 };
 
 const MAIN_WINDOW_LABEL: &str = "main";
-const TRAY_ICON_ID: &str = "glossa-tray";
+const TRAY_ICON_ID: &str = "gliss-tray";
 
 const MENU_OPEN_TRANSLATE: &str = "open-translate";
 const MENU_OPEN_WORDBOOK: &str = "open-wordbook";
@@ -53,15 +53,15 @@ const MENU_TOGGLE_EDGE_DOC: &str = "toggle-edge-dock";
 const MENU_SETTINGS: &str = "open-settings";
 const MENU_QUIT: &str = "quit";
 
-const EVENT_OPEN_TRANSLATE: &str = "glossa://open-translate";
-const EVENT_OPEN_WORDBOOK: &str = "glossa://open-wordbook";
-const EVENT_OPEN_SETTINGS: &str = "glossa://open-settings";
-const EVENT_ELEVATED_RESTRICTED: &str = "glossa://elevated-restricted";
-const EVENT_WORD_SAVED: &str = "glossa://word-saved";
-const EVENT_STATUS_WARNING: &str = "glossa://status-warning";
-const EVENT_WINDOW_ANIMATE_IN: &str = "glossa://window-animate-in";
-const EVENT_WINDOW_ANIMATE_OUT: &str = "glossa://window-animate-out";
-const EVENT_CONFIG_UPDATED: &str = "glossa://config-updated";
+const EVENT_OPEN_TRANSLATE: &str = "gliss://open-translate";
+const EVENT_OPEN_WORDBOOK: &str = "gliss://open-wordbook";
+const EVENT_OPEN_SETTINGS: &str = "gliss://open-settings";
+const EVENT_ELEVATED_RESTRICTED: &str = "gliss://elevated-restricted";
+const EVENT_WORD_SAVED: &str = "gliss://word-saved";
+const EVENT_STATUS_WARNING: &str = "gliss://status-warning";
+const EVENT_WINDOW_ANIMATE_IN: &str = "gliss://window-animate-in";
+const EVENT_WINDOW_ANIMATE_OUT: &str = "gliss://window-animate-out";
+const EVENT_CONFIG_UPDATED: &str = "gliss://config-updated";
 
 const HOTKEY_TRANSLATE_SELECTION: i32 = 1;
 const HOTKEY_OPEN_WORDBOOK: i32 = 2;
@@ -402,7 +402,7 @@ impl ShellRuntime {
         let app = self.app.clone();
         let hide_seq = Arc::clone(&self.hide_seq);
         let _ = thread::Builder::new()
-            .name("glossa-smooth-hide".to_owned())
+            .name("gliss-smooth-hide".to_owned())
             .spawn(move || {
                 thread::sleep(Duration::from_millis(HIDE_ANIMATION_DELAY_MS));
                 if !should_commit_delayed_hide(&hide_seq, seq) {
@@ -519,7 +519,7 @@ impl ShellRuntime {
     }
 
     fn emit_status_warning(&self, message: String) {
-        eprintln!("Glossa warning: {message}");
+        eprintln!("Gliss warning: {message}");
         let _ = self
             .app
             .emit(EVENT_STATUS_WARNING, StatusWarningPayload { message });
@@ -671,7 +671,7 @@ impl ShellRuntime {
             .unwrap_or_else(PoisonError::into_inner) = Some(cmd_tx);
 
         if let Ok(handle) = thread::Builder::new()
-            .name("glossa-platform-shell".to_owned())
+            .name("gliss-platform-shell".to_owned())
             .spawn(move || {
                 // SAFETY: Queries current thread ID so shutdown/config updates can post messages.
                 let tid = unsafe { GetCurrentThreadId() };
@@ -868,7 +868,7 @@ impl ShellRuntime {
         let capsule_for_sel = Arc::clone(&capsule);
         let runtime_for_sel = Arc::clone(self);
         if let Ok(sel_thread) = thread::Builder::new()
-            .name("glossa-selection-router".to_owned())
+            .name("gliss-selection-router".to_owned())
             .spawn(move || {
                 while let Ok(event) = sel_rx.recv() {
                     if runtime_for_sel.shutdown_flag.load(Ordering::Acquire) {
@@ -903,7 +903,7 @@ impl ShellRuntime {
 
         let runtime_for_cap = Arc::clone(self);
         if let Ok(cap_thread) = thread::Builder::new()
-            .name("glossa-capsule-router".to_owned())
+            .name("gliss-capsule-router".to_owned())
             .spawn(move || {
                 while let Ok(action) = cap_rx.recv() {
                     if runtime_for_cap.shutdown_flag.load(Ordering::Acquire) {
@@ -966,7 +966,7 @@ impl ShellRuntime {
     fn start_idle_suspend_watcher(self: &Arc<Self>) {
         let runtime = Arc::clone(self);
         if let Ok(handle) = thread::Builder::new()
-            .name("glossa-idle-suspend".to_owned())
+            .name("gliss-idle-suspend".to_owned())
             .spawn(move || {
                 let (lock, cvar) = &runtime.shutdown_pair;
                 let mut stopped = lock.lock().unwrap_or_else(PoisonError::into_inner);
@@ -1228,7 +1228,7 @@ fn setup_system_tray(app: &tauri::App, runtime: &Arc<ShellRuntime>) -> tauri::Re
         let mut builder = TrayIconBuilder::with_id(TRAY_ICON_ID)
             .menu(&menu)
             .show_menu_on_left_click(false)
-            .tooltip("Glossa");
+            .tooltip("Gliss");
         if let Some(icon) = app.default_window_icon().cloned() {
             builder = builder.icon(icon);
         }
@@ -1304,7 +1304,7 @@ fn main() {
                     runtime.handle_window_moved(*pos);
                 }
                 WindowEvent::CloseRequested { api, .. } => {
-                    // Keep Glossa resident in System Tray + Edge Dock until explicit Quit.
+                    // Keep Gliss resident in System Tray + Edge Dock until explicit Quit.
                     api.prevent_close();
                     runtime.hide_explicit();
                 }
@@ -1340,7 +1340,7 @@ fn main() {
             ipc::patch_translate_preferences,
         ])
         .build(tauri::generate_context!())
-        .expect("Glossa failed to build the Tauri application")
+        .expect("Gliss failed to build the Tauri application")
         .run(move |_app, event| {
             if matches!(event, tauri::RunEvent::Exit | tauri::RunEvent::ExitRequested { .. }) {
                 if let Some(runtime) = runtime_holder

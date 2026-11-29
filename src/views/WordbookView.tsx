@@ -24,7 +24,7 @@ import {
   getStudyPulse,
   importWordbookJson,
   listWordbookLanguages,
-  normalizeGlossaError,
+  normalizeGlissError,
   queryWordbook,
   updateWordNotes,
 } from "../lib/ipc";
@@ -301,7 +301,7 @@ export const WordbookView: Component<WordbookViewProps> = (props) => {
       if (isDisposed || reqSeq !== activeRequestSeq) {
         return;
       }
-      const normalized = normalizeGlossaError(err);
+      const normalized = normalizeGlissError(err);
       setErrorMessage(normalized.message);
     } finally {
       if (!isDisposed && reqSeq === activeRequestSeq) {
@@ -350,7 +350,7 @@ export const WordbookView: Component<WordbookViewProps> = (props) => {
       if (isDisposed || reqSeq !== activeRequestSeq) {
         return;
       }
-      const normalized = normalizeGlossaError(err);
+      const normalized = normalizeGlissError(err);
       setErrorMessage(normalized.message);
     } finally {
       if (!isDisposed && reqSeq === activeRequestSeq) {
@@ -461,7 +461,7 @@ export const WordbookView: Component<WordbookViewProps> = (props) => {
       setStatusMessage(`Saved note for ${updated.term}`);
     } catch (err: unknown) {
       if (!isDisposed) {
-        setErrorMessage(normalizeGlossaError(err).message);
+        setErrorMessage(normalizeGlissError(err).message);
       }
     } finally {
       if (!isDisposed) {
@@ -473,20 +473,20 @@ export const WordbookView: Component<WordbookViewProps> = (props) => {
   const handleExportTsv = async (): Promise<void> => {
     try {
       const tsv = await exportWordbookTsv();
-      triggerTextDownload("glossa-anki.tsv", tsv, "text/tab-separated-values;charset=utf-8");
+      triggerTextDownload("gliss-anki.tsv", tsv, "text/tab-separated-values;charset=utf-8");
       setStatusMessage("Exported Anki (.tsv)");
     } catch (err: unknown) {
-      setErrorMessage(normalizeGlossaError(err).message);
+      setErrorMessage(normalizeGlissError(err).message);
     }
   };
 
   const handleExportJson = async (): Promise<void> => {
     try {
       const json = await exportWordbookJson();
-      triggerTextDownload("glossa-wordbook.json", json, "application/json;charset=utf-8");
+      triggerTextDownload("gliss-wordbook.json", json, "application/json;charset=utf-8");
       setStatusMessage("Exported Wordbook (.json)");
     } catch (err: unknown) {
-      setErrorMessage(normalizeGlossaError(err).message);
+      setErrorMessage(normalizeGlissError(err).message);
     }
   };
 
@@ -506,7 +506,7 @@ export const WordbookView: Component<WordbookViewProps> = (props) => {
       void refreshWordbookMeta();
     } catch (err: unknown) {
       if (!isDisposed) {
-        setErrorMessage(normalizeGlossaError(err).message);
+        setErrorMessage(normalizeGlissError(err).message);
       }
     }
   };
@@ -606,7 +606,7 @@ export const WordbookView: Component<WordbookViewProps> = (props) => {
       if (isDisposed) {
         return;
       }
-      const normalized = normalizeGlossaError(err);
+      const normalized = normalizeGlissError(err);
       setErrorMessage(normalized.message);
     } finally {
       if (!isDisposed) {
@@ -653,7 +653,7 @@ export const WordbookView: Component<WordbookViewProps> = (props) => {
       if (isDisposed) {
         return;
       }
-      const normalized = normalizeGlossaError(err);
+      const normalized = normalizeGlissError(err);
       setErrorMessage(normalized.message);
     } finally {
       if (!isDisposed) {

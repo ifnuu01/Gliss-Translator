@@ -1,12 +1,12 @@
 [package]
-name = "glossa-native"
+name = "gliss-native"
 version = "0.1.0"
-description = "Glossa Native Edition: standalone pure-Rust floating translator and personal wordbook for Windows 11"
+description = "Gliss Native Edition: standalone pure-Rust floating translator and personal wordbook for Windows 11"
 edition = "2021"
 publish = false
 
 [dependencies]
-glossa-core = { path = "../crates/glossa-core" }
+gliss-core = { path = "../crates/gliss-core" }
 iced = { version = "0.13", default-features = false, features = ["tiny-skia", "tokio", "image", "advanced"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
 serde = { version = "1", features = ["derive"] }

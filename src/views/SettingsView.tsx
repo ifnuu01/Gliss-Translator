@@ -16,7 +16,7 @@ import { ScrollMaskArea } from "../components/ScrollMaskArea";
 import {
   getConfig,
   listOcrLanguages,
-  normalizeGlossaError,
+  normalizeGlissError,
   saveConfig,
   setEdgeDockState,
 } from "../lib/ipc";
@@ -142,7 +142,7 @@ export const SettingsView: Component<SettingsViewProps> = (props) => {
       if (isDisposed || reqSeq !== saveSeq) {
         return;
       }
-      const normalized = normalizeGlossaError(err);
+      const normalized = normalizeGlissError(err);
       setErrorMessage(normalized.message);
     }
   };
@@ -170,7 +170,7 @@ export const SettingsView: Component<SettingsViewProps> = (props) => {
     try {
       await setEdgeDockState(nextDock);
     } catch (err: unknown) {
-      dockErr = normalizeGlossaError(err).message;
+      dockErr = normalizeGlissError(err).message;
     }
 
     await persistConfig(nextConfig, notice);
@@ -330,7 +330,7 @@ export const SettingsView: Component<SettingsViewProps> = (props) => {
         })
         .catch((err: unknown) => {
           if (!isDisposed) {
-            setErrorMessage(normalizeGlossaError(err).message);
+            setErrorMessage(normalizeGlissError(err).message);
           }
         });
     }
@@ -427,7 +427,7 @@ export const SettingsView: Component<SettingsViewProps> = (props) => {
         id="settings-scroll-area"
         role="region"
         tabIndex={0}
-        ariaLabel="Glossa settings"
+        ariaLabel="Gliss settings"
         class="px-4 py-3.5 flex-1 min-h-0 space-y-4"
       >
         {/* General */}
@@ -462,7 +462,7 @@ export const SettingsView: Component<SettingsViewProps> = (props) => {
                   Open at Login
                 </span>
                 <span class="text-xs" style={{ color: "var(--text-muted)" }}>
-                  Launch Glossa automatically when Windows starts
+                  Launch Gliss automatically when Windows starts
                 </span>
               </span>
               <span
@@ -911,7 +911,7 @@ export const SettingsView: Component<SettingsViewProps> = (props) => {
                 data-testid="settings-glossary-term"
                 aria-label="Glossary term"
                 value={glossaryTerm()}
-                placeholder="Term to protect (e.g. Glossa Core)"
+                placeholder="Term to protect (e.g. Gliss Core)"
                 onInput={(event) => {
                   setGlossaryTerm(event.currentTarget.value);
                   setGlossaryError(null);

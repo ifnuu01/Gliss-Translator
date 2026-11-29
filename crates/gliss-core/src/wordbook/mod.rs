@@ -1,6 +1,6 @@
 //! Personal wordbook persistence backed by embedded SQLite (`rusqlite`).
 //!
-//! Stores saved vocabulary permanently at `%APPDATA%\Glossa\wordbook.db` in WAL mode with
+//! Stores saved vocabulary permanently at `%APPDATA%\Gliss\wordbook.db` in WAL mode with
 //! case-insensitive duplicate upsert, LIKE-safe substring search, and local-time chronological
 //! grouping (`Today`, `Yesterday`, `Earlier`).
 

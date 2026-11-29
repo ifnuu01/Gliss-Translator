@@ -1,4 +1,4 @@
-//! Resolution-independent monochrome vector icons for `glossa-native`.
+//! Resolution-independent monochrome vector icons for `gliss-native`.
 //!
 //! Rasterizes all 18 vector icons at `32x32` (`4x4` subpixel AA)
 //! and caches them per `(IconKind, rgba32)` into `iced::widget::image::Handle`.

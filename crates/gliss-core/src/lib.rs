@@ -1,4 +1,4 @@
-//! Shared core library for Glossa (`glossa.exe` and `glossa-native.exe`).
+//! Shared core library for Gliss (`gliss.exe` and `gliss-native.exe`).
 
 pub mod config;
 pub mod ipc;

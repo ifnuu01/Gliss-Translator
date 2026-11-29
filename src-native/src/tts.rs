@@ -82,7 +82,7 @@ fn speech_sender() -> Option<&'static Sender<SpeechRequest>> {
         .get_or_init(|| {
             let (tx, rx) = mpsc::channel::<SpeechRequest>();
             let spawned = thread::Builder::new()
-                .name("glossa-native-tts".to_owned())
+                .name("gliss-native-tts".to_owned())
                 .spawn(move || {
                     let Ok(_com) = ComApartmentGuard::init_sta() else {
                         return;

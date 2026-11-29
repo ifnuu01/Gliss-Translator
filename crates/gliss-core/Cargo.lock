@@ -205,7 +205,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "glossa-core"
+name = "gliss-core"
 version = "0.1.0"
 dependencies = [
  "reqwest",

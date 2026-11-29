@@ -836,13 +836,13 @@ mod tests {
 
     #[test]
     fn masks_windows_and_unix_file_paths() {
-        let input = "Open C:\\Users\\dev\\config.json or %APPDATA%\\Glossa\\wordbook.db and src-tauri/src/ipc.rs now.";
+        let input = "Open C:\\Users\\dev\\config.json or %APPDATA%\\Gliss\\wordbook.db and src-tauri/src/ipc.rs now.";
         let protected = protect_tokens(input);
         assert_eq!(
             protected.tokens,
             vec![
                 "C:\\Users\\dev\\config.json",
-                "%APPDATA%\\Glossa\\wordbook.db",
+                "%APPDATA%\\Gliss\\wordbook.db",
                 "src-tauri/src/ipc.rs"
             ]
         );
@@ -862,7 +862,7 @@ mod tests {
     fn protects_multibyte_cjk_korean_and_arabic_without_char_boundary_panics() {
         for sample in [
             "こんにちは世界",
-            "안녕하세요 https://glossa.dev/docs で --verbose を確認",
+            "안녕하세요 https://gliss.dev/docs で --verbose を確認",
             "مرحبا بالعالم `retry_handler`",
             "简体中文テスト cargo_clippy",
         ] {
@@ -875,12 +875,12 @@ mod tests {
     fn custom_glossary_supports_longest_first_overrides_replacements_and_utf8() {
         let rules = vec![
             GlossaryRule {
-                term: "Glossa".to_owned(),
+                term: "Gliss".to_owned(),
                 replacement: String::new(),
             },
             GlossaryRule {
-                term: "Glossa Core".to_owned(),
-                replacement: "Inti Glossa".to_owned(),
+                term: "Gliss Core".to_owned(),
+                replacement: "Inti Gliss".to_owned(),
             },
             GlossaryRule {
                 term: "retry handler".to_owned(),
@@ -892,15 +892,15 @@ mod tests {
             },
         ];
 
-        let input = "Glossa Core handles retry handler and café latte with Glossa!";
+        let input = "Gliss Core handles retry handler and café latte with Gliss!";
         let protected = protect_tokens_with_glossary(input, &rules);
         assert_eq!(
             protected.tokens,
-            vec!["Inti Glossa", "penangan retry khusus", "Kopi Susu", "Glossa"]
+            vec!["Inti Gliss", "penangan retry khusus", "Kopi Susu", "Gliss"]
         );
         assert_eq!(
             restore_tokens(&protected.masked_text, &protected),
-            "Inti Glossa handles penangan retry khusus and Kopi Susu with Glossa!"
+            "Inti Gliss handles penangan retry khusus and Kopi Susu with Gliss!"
         );
     }
 }

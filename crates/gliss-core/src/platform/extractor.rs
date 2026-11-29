@@ -46,7 +46,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
 
-use crate::ipc::{ErrorCode, GlossaError};
+use crate::ipc::{ErrorCode, GlissError};
 use crate::platform::mini_capsule::ScreenRect;
 
 /// Standard Win32 clipboard format identifier for UTF-16LE text (`CF_UNICODETEXT`).
@@ -126,9 +126,9 @@ pub fn is_uipi_restricted(current_elevated: bool, target: TargetElevationProbe) 
 }
 
 /// Enforces the UIPI elevation guard before any input synthesis or clipboard polling begins.
-pub fn guard_elevation(restricted: bool) -> Result<(), GlossaError> {
+pub fn guard_elevation(restricted: bool) -> Result<(), GlissError> {
     if restricted {
-        return Err(GlossaError::new(
+        return Err(GlissError::new(
             ErrorCode::ElevatedWindowRestricted,
             "Cannot capture text from an elevated window. Use Snap OCR instead.",
         ));
@@ -247,7 +247,7 @@ struct ComGuard {
 }
 
 impl ComGuard {
-    fn init_sta() -> Result<Self, GlossaError> {
+    fn init_sta() -> Result<Self, GlissError> {
         // SAFETY: Initializing COM for the current thread with STA concurrency.
         let hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
         if hr == S_OK || hr == S_FALSE {
@@ -259,7 +259,7 @@ impl ComGuard {
                 should_uninit: false,
             })
         } else {
-            Err(GlossaError::new(
+            Err(GlissError::new(
                 ErrorCode::Platform,
                 format!("COM initialization failed with HRESULT 0x{:08X}.", hr.0 as u32),
             ))
@@ -280,7 +280,7 @@ impl Drop for ComGuard {
 struct ClipboardLock;
 
 impl ClipboardLock {
-    fn open_with_retry() -> Result<Self, GlossaError> {
+    fn open_with_retry() -> Result<Self, GlissError> {
         for attempt in 0..CLIPBOARD_OPEN_RETRIES {
             // SAFETY: Passing None associates the open clipboard with the current task.
             if unsafe { OpenClipboard(None) }.is_ok() {
@@ -290,7 +290,7 @@ impl ClipboardLock {
                 thread::sleep(Duration::from_millis(CLIPBOARD_RETRY_BACKOFF_MS));
             }
         }
-        Err(GlossaError::new(
+        Err(GlissError::new(
             ErrorCode::Platform,
             "Clipboard is busy in another application.",
         ))
@@ -311,11 +311,11 @@ struct OwnedGlobalMem {
 }
 
 impl OwnedGlobalMem {
-    fn from_bytes(bytes: &[u8]) -> Result<Self, GlossaError> {
+    fn from_bytes(bytes: &[u8]) -> Result<Self, GlissError> {
         let alloc_len = bytes.len().max(1);
         // SAFETY: Allocating moveable global memory for Win32 clipboard APIs.
         let handle = unsafe { GlobalAlloc(GMEM_MOVEABLE, alloc_len) }.map_err(|err| {
-            GlossaError::new(
+            GlissError::new(
                 ErrorCode::Platform,
                 format!("Failed to allocate clipboard memory: {err}"),
             )
@@ -336,7 +336,7 @@ impl OwnedGlobalMem {
         Ok(owned)
     }
 
-    fn from_utf16(units: &[u16]) -> Result<Self, GlossaError> {
+    fn from_utf16(units: &[u16]) -> Result<Self, GlissError> {
         let byte_len = std::mem::size_of_val(units);
         // SAFETY: `units` is a contiguous slice of `u16` values with exact byte length `byte_len`.
         let bytes = unsafe { std::slice::from_raw_parts(units.as_ptr().cast::<u8>(), byte_len) };
@@ -369,11 +369,11 @@ struct GlobalLockGuard {
 }
 
 impl GlobalLockGuard {
-    fn lock(handle: HGLOBAL) -> Result<Self, GlossaError> {
+    fn lock(handle: HGLOBAL) -> Result<Self, GlissError> {
         // SAFETY: Locking a valid HGLOBAL handle.
         let ptr = unsafe { GlobalLock(handle) };
         if ptr.is_null() {
-            return Err(GlossaError::new(
+            return Err(GlissError::new(
                 ErrorCode::Platform,
                 "Failed to lock clipboard global memory.",
             ));
@@ -495,7 +495,7 @@ fn probe_foreground_elevation() -> TargetElevationProbe {
     }
 }
 
-/// Returns `true` if the current foreground window is elevated relative to Glossa (UIPI restricted).
+/// Returns `true` if the current foreground window is elevated relative to Gliss (UIPI restricted).
 pub fn is_foreground_elevated() -> bool {
     let current_elevated = is_current_process_elevated();
     let target = probe_foreground_elevation();
@@ -673,12 +673,12 @@ fn extract_text_pattern_selection(element: &IUIAutomationElement) -> Option<UiaS
 /// process or application names.
 pub fn try_extract_via_uia_with_rect_at(
     point: Option<(i32, i32)>,
-) -> Result<Option<UiaSelectionSnapshot>, GlossaError> {
+) -> Result<Option<UiaSelectionSnapshot>, GlissError> {
     let _com = ComGuard::init_sta()?;
     // SAFETY: Creating standard in-process UI Automation COM server on an STA thread.
     let automation: IUIAutomation =
         unsafe { CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER) }.map_err(|err| {
-            GlossaError::new(
+            GlissError::new(
                 ErrorCode::Platform,
                 format!("Failed to initialize UI Automation: {err}"),
             )
@@ -720,7 +720,7 @@ pub fn try_extract_via_uia_with_rect_at(
 
 /// Attempts to read the active text selection and its screen bounding rectangle via COM
 /// `IUIAutomationTextPattern::GetSelection` from the focused UIA element.
-pub fn try_extract_via_uia_with_rect() -> Result<Option<UiaSelectionSnapshot>, GlossaError> {
+pub fn try_extract_via_uia_with_rect() -> Result<Option<UiaSelectionSnapshot>, GlissError> {
     try_extract_via_uia_with_rect_at(None)
 }
 
@@ -728,7 +728,7 @@ pub fn try_extract_via_uia_with_rect() -> Result<Option<UiaSelectionSnapshot>, G
 ///
 /// Returns `Ok(Some(text))` when UIA exposes non-empty non-noise text, or `Ok(None)` when the
 /// focused control does not implement `TextPattern` or has no UIA selection.
-pub fn try_extract_via_uia() -> Result<Option<String>, GlossaError> {
+pub fn try_extract_via_uia() -> Result<Option<String>, GlissError> {
     try_extract_via_uia_with_rect().map(|opt| opt.map(|snap| snap.text))
 }
 
@@ -791,11 +791,11 @@ fn snapshot_safe_clipboard_formats_open() -> Vec<(u32, Vec<u8>)> {
     snapshots
 }
 
-fn set_clipboard_raw_format(fmt: u32, bytes: &[u8]) -> Result<(), GlossaError> {
+fn set_clipboard_raw_format(fmt: u32, bytes: &[u8]) -> Result<(), GlissError> {
     let mut mem = OwnedGlobalMem::from_bytes(bytes)?;
     // SAFETY: Clipboard is open; ownership transfers to Windows upon success.
     unsafe { SetClipboardData(fmt, mem.as_handle()) }.map_err(|err| {
-        GlossaError::new(
+        GlissError::new(
             ErrorCode::Platform,
             format!("Failed to restore clipboard format {fmt}: {err}"),
         )
@@ -840,11 +840,11 @@ fn read_clipboard_utf16_open() -> Option<Vec<u16>> {
     Some(copy)
 }
 
-fn set_clipboard_utf16(units: &[u16]) -> Result<(), GlossaError> {
+fn set_clipboard_utf16(units: &[u16]) -> Result<(), GlissError> {
     let mut mem = OwnedGlobalMem::from_utf16(units)?;
     // SAFETY: Clipboard is open; Windows assumes ownership of `mem` only if `SetClipboardData` succeeds.
     unsafe { SetClipboardData(CF_UNICODETEXT, mem.as_handle()) }.map_err(|err| {
-        GlossaError::new(
+        GlissError::new(
             ErrorCode::Platform,
             format!("Failed to write UTF-16 text to clipboard: {err}"),
         )
@@ -853,11 +853,11 @@ fn set_clipboard_utf16(units: &[u16]) -> Result<(), GlossaError> {
     Ok(())
 }
 
-fn set_clipboard_dword_format(format_name: PCWSTR, value: u32) -> Result<(), GlossaError> {
+fn set_clipboard_dword_format(format_name: PCWSTR, value: u32) -> Result<(), GlissError> {
     // SAFETY: Registering standard Windows Clipboard History control format name.
     let fmt = unsafe { RegisterClipboardFormatW(format_name) };
     if fmt == 0 {
-        return Err(GlossaError::new(
+        return Err(GlissError::new(
             ErrorCode::Platform,
             "Failed to register Windows clipboard exclusion format.",
         ));
@@ -865,7 +865,7 @@ fn set_clipboard_dword_format(format_name: PCWSTR, value: u32) -> Result<(), Glo
     let mut mem = OwnedGlobalMem::from_bytes(&value.to_ne_bytes())?;
     // SAFETY: Clipboard is open; ownership transfers to Windows upon success.
     unsafe { SetClipboardData(fmt, mem.as_handle()) }.map_err(|err| {
-        GlossaError::new(
+        GlissError::new(
             ErrorCode::Platform,
             format!("Failed to set clipboard exclusion format: {err}"),
         )
@@ -875,7 +875,7 @@ fn set_clipboard_dword_format(format_name: PCWSTR, value: u32) -> Result<(), Glo
 }
 
 /// Registers and writes Windows 10/11 Clipboard History exclusion markers on an open clipboard.
-fn set_clipboard_history_exclusion_markers() -> Result<(), GlossaError> {
+fn set_clipboard_history_exclusion_markers() -> Result<(), GlissError> {
     set_clipboard_dword_format(w!("ExcludeClipboardContentFromMonitorProcessing"), 0)?;
     set_clipboard_dword_format(w!("CanIncludeInClipboardHistory"), 0)?;
     Ok(())
@@ -901,14 +901,14 @@ fn is_key_currently_down(vk: VIRTUAL_KEY) -> bool {
     (unsafe { GetAsyncKeyState(i32::from(vk.0)) } as u16 & 0x8000) != 0
 }
 
-fn send_keyboard_inputs(inputs: &[INPUT]) -> Result<(), GlossaError> {
+fn send_keyboard_inputs(inputs: &[INPUT]) -> Result<(), GlissError> {
     if inputs.is_empty() {
         return Ok(());
     }
     // SAFETY: `inputs` is a valid contiguous slice of `INPUT` structs.
     let sent = unsafe { SendInput(inputs, size_of::<INPUT>() as i32) };
     if sent as usize != inputs.len() {
-        return Err(GlossaError::new(
+        return Err(GlissError::new(
             ErrorCode::Platform,
             "SendInput was blocked or partially delivered.",
         ));
@@ -918,7 +918,7 @@ fn send_keyboard_inputs(inputs: &[INPUT]) -> Result<(), GlossaError> {
 
 /// Explicitly releases Alt (`VK_MENU` / `VK_LMENU` / `VK_RMENU`) if held so `Ctrl+C` never turns
 /// into `Ctrl+Alt+C` when invoked from the `Alt+Q` hotkey.
-fn release_alt_if_pressed(from_hotkey: bool) -> Result<(), GlossaError> {
+fn release_alt_if_pressed(from_hotkey: bool) -> Result<(), GlissError> {
     let mut releases = Vec::with_capacity(3);
     if from_hotkey || is_key_currently_down(VK_MENU) {
         releases.push(keyboard_input(VK_MENU, KEYEVENTF_KEYUP));
@@ -932,7 +932,7 @@ fn release_alt_if_pressed(from_hotkey: bool) -> Result<(), GlossaError> {
     send_keyboard_inputs(&releases)
 }
 
-fn send_ctrl_c() -> Result<(), GlossaError> {
+fn send_ctrl_c() -> Result<(), GlissError> {
     // SAFETY: Zeroed flags represent key-down events.
     let key_down: KEYBD_EVENT_FLAGS = unsafe { zeroed() };
     let seq = [
@@ -944,7 +944,7 @@ fn send_ctrl_c() -> Result<(), GlossaError> {
     send_keyboard_inputs(&seq)
 }
 
-fn extract_via_clipboard_fallback(from_hotkey: bool) -> Result<String, GlossaError> {
+fn extract_via_clipboard_fallback(from_hotkey: bool) -> Result<String, GlissError> {
     // 1. Open clipboard with retry, back up safe multi-format payloads, mark exclusion formats,
     //    then release the clipboard lock so the foreground window can write into it.
     let prior_formats = {
@@ -976,7 +976,7 @@ fn extract_via_clipboard_fallback(from_hotkey: bool) -> Result<String, GlossaErr
         {
             PollDecision::Changed => break,
             PollDecision::TimedOut => {
-                return Err(GlossaError::new(
+                return Err(GlissError::new(
                     ErrorCode::EmptyInput,
                     "No selected text was detected.",
                 ));
@@ -996,7 +996,7 @@ fn extract_via_clipboard_fallback(from_hotkey: bool) -> Result<String, GlossaErr
     };
 
     let Some(units) = captured_units else {
-        return Err(GlossaError::new(
+        return Err(GlissError::new(
             ErrorCode::EmptyInput,
             "No selected text was detected.",
         ));
@@ -1004,7 +1004,7 @@ fn extract_via_clipboard_fallback(from_hotkey: bool) -> Result<String, GlossaErr
 
     let decoded = decode_utf16_nul(&units);
     normalize_extracted_text(&decoded).ok_or_else(|| {
-        GlossaError::new(
+        GlissError::new(
             ErrorCode::EmptyInput,
             "Selected text is empty or contains only symbols.",
         )
@@ -1016,7 +1016,7 @@ fn extract_via_clipboard_fallback(from_hotkey: bool) -> Result<String, GlossaErr
 /// 1. Rejects elevated foreground windows immediately with `ErrorCode::ElevatedWindowRestricted`.
 /// 2. Tries `IUIAutomationTextPattern::GetSelection` without touching the clipboard.
 /// 3. Falls back to zero-history `Ctrl+C` clipboard extraction with full RAII restoration.
-pub fn extract_selected_text(from_hotkey: bool) -> Result<String, GlossaError> {
+pub fn extract_selected_text(from_hotkey: bool) -> Result<String, GlissError> {
     guard_elevation(is_foreground_elevated())?;
 
     if let Ok(Some(text)) = try_extract_via_uia() {
@@ -1028,9 +1028,9 @@ pub fn extract_selected_text(from_hotkey: bool) -> Result<String, GlossaError> {
 
 /// Copies clean plain UTF-16 text to the Windows clipboard for the primary `Copy Translation`
 /// action (copy-only model, zero rich-text bloat, zero `Ctrl+V` paste injection).
-pub fn copy_clean_text(text: &str) -> Result<(), GlossaError> {
+pub fn copy_clean_text(text: &str) -> Result<(), GlissError> {
     if text.trim().is_empty() {
-        return Err(GlossaError::new(
+        return Err(GlissError::new(
             ErrorCode::EmptyInput,
             "Text to copy cannot be empty.",
         ));
@@ -1039,7 +1039,7 @@ pub fn copy_clean_text(text: &str) -> Result<(), GlossaError> {
     let _lock = ClipboardLock::open_with_retry()?;
     // SAFETY: Clipboard is open on this thread.
     unsafe { EmptyClipboard() }.map_err(|err| {
-        GlossaError::new(
+        GlissError::new(
             ErrorCode::Platform,
             format!("Failed to clear clipboard before copying: {err}"),
         )
@@ -1059,7 +1059,7 @@ mod tests {
         assert!(is_uipi_restricted(false, TargetElevationProbe::Elevated));
         assert!(is_uipi_restricted(false, TargetElevationProbe::AccessDenied));
         assert!(!is_uipi_restricted(false, TargetElevationProbe::Unavailable));
-        // If Glossa itself runs elevated, UIPI does not block elevated windows.
+        // If Gliss itself runs elevated, UIPI does not block elevated windows.
         assert!(!is_uipi_restricted(true, TargetElevationProbe::Elevated));
         assert!(!is_uipi_restricted(true, TargetElevationProbe::AccessDenied));
     }
@@ -1103,7 +1103,7 @@ mod tests {
 
     #[test]
     fn utf16_roundtrip_preserves_unicode_and_strips_nul() {
-        let text = "Hello \u{201C}Glossa\u{201D} \u{65E5}\u{672C}\u{8A9E}";
+        let text = "Hello \u{201C}Gliss\u{201D} \u{65E5}\u{672C}\u{8A9E}";
         let encoded = encode_utf16_nul(text);
         assert_eq!(encoded.last().copied(), Some(0));
         assert_eq!(decode_utf16_nul(&encoded), text);

@@ -1,4 +1,4 @@
-//! Reusable Raycast Monochrome UI components for `glossa-native`.
+//! Reusable Raycast Monochrome UI components for `gliss-native`.
 
 use iced::alignment::{Horizontal, Vertical};
 use iced::widget::{button, container, horizontal_space, text, tooltip, Row};

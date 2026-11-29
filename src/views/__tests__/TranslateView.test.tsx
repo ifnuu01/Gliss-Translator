@@ -54,7 +54,7 @@ describe("TranslateView & StatusNoticeView", () => {
     vi.useRealTimers();
   });
 
-  it("renders 100% English UI chrome, Raycast split layout, and zero Glossa title or Indonesian labels", () => {
+  it("renders 100% English UI chrome, Raycast split layout, and zero Gliss title or Indonesian labels", () => {
     const { container, getByText, getByPlaceholderText, getByTestId, queryByTestId } = render(() => (
       <TranslateView savedWordCount={6} />
     ));
@@ -81,7 +81,7 @@ describe("TranslateView & StatusNoticeView", () => {
     expect(getByText("Swap Languages")).toBeTruthy();
 
     const fullText = container.textContent ?? "";
-    expect(fullText).not.toContain("Glossa");
+    expect(fullText).not.toContain("Gliss");
     expect(fullText).not.toContain("Simpan Kata");
     expect(fullText).not.toContain("Kosakata");
     expect(fullText).not.toContain("Aksi Cepat");

@@ -30,7 +30,7 @@ const FORBIDDEN_INDONESIAN_CHROME = [
   "salin terjemahan",
 ];
 
-describe("Glossa App E2E Integration", () => {
+describe("Gliss App E2E Integration", () => {
   beforeEach(() => {
     resetMockBridgeState();
     mockedTauriListeners.clear();
@@ -45,7 +45,7 @@ describe("Glossa App E2E Integration", () => {
   it("navigates cleanly across Translate, Wordbook, and Settings with 100% English chrome", async () => {
     render(() => <App />);
 
-    const shell = screen.getByTestId("glossa-app-shell");
+    const shell = screen.getByTestId("gliss-app-shell");
     expect(shell.getAttribute("data-active-view")).toBe("translate");
     expect(document.documentElement.getAttribute("data-theme")).toBe("dark");
     expect(screen.getByText("English to Indonesian")).toBeTruthy();
@@ -101,7 +101,7 @@ describe("Glossa App E2E Integration", () => {
   it("syncs live theme switching and persists Settings changes into TranslateView", async () => {
     render(() => <App />);
 
-    const shell = screen.getByTestId("glossa-app-shell");
+    const shell = screen.getByTestId("gliss-app-shell");
     const settingsBtn = screen.getByTestId("bottom-settings-btn");
     await fireEvent.click(settingsBtn);
 
@@ -139,7 +139,7 @@ describe("Glossa App E2E Integration", () => {
   it("routes Elevated Window Notice Snap OCR result directly into TranslateView with immediate translation", async () => {
     render(() => <App initialView="elevated" />);
 
-    const shell = screen.getByTestId("glossa-app-shell");
+    const shell = screen.getByTestId("gliss-app-shell");
     expect(shell.getAttribute("data-active-view")).toBe("elevated");
     expect(screen.getByTestId("status-notice-elevated")).toBeTruthy();
     expect(screen.getByText("Elevated Window Notice")).toBeTruthy();
@@ -164,7 +164,7 @@ describe("Glossa App E2E Integration", () => {
   it("supports Ready status notice flow into Indonesian to English typing mode", async () => {
     render(() => <App initialView="ready" />);
 
-    const shell = screen.getByTestId("glossa-app-shell");
+    const shell = screen.getByTestId("gliss-app-shell");
     expect(shell.getAttribute("data-active-view")).toBe("ready");
     expect(screen.getByText("Ready to Translate")).toBeTruthy();
 
@@ -180,7 +180,7 @@ describe("Glossa App E2E Integration", () => {
   it("supports Alt+W shortcut to open Wordbook and Alt+Q to return to Translate", async () => {
     render(() => <App />);
 
-    const shell = screen.getByTestId("glossa-app-shell");
+    const shell = screen.getByTestId("gliss-app-shell");
     expect(shell.getAttribute("data-active-view")).toBe("translate");
 
     await fireEvent.keyDown(window, { key: "w", altKey: true });
@@ -198,7 +198,7 @@ describe("Glossa App E2E Integration", () => {
     const pinSpy = vi.spyOn(ipc, "setWindowPinned").mockResolvedValue();
     render(() => <App initialView="ready" />);
 
-    const shell = screen.getByTestId("glossa-app-shell");
+    const shell = screen.getByTestId("gliss-app-shell");
     expect(shell.classList.contains("w-screen")).toBe(true);
     expect(shell.classList.contains("h-screen")).toBe(true);
     expect(shell.classList.contains("bg-transparent")).toBe(true);
@@ -259,16 +259,16 @@ describe("Glossa App E2E Integration", () => {
     expect(stage.getAttribute("data-stage")).toBe("open");
 
     await waitFor(() => {
-      expect(mockedTauriListeners.has("glossa://window-animate-in")).toBe(true);
-      expect(mockedTauriListeners.has("glossa://window-animate-out")).toBe(true);
+      expect(mockedTauriListeners.has("gliss://window-animate-in")).toBe(true);
+      expect(mockedTauriListeners.has("gliss://window-animate-out")).toBe(true);
     });
 
     // Trigger close fade-out motion
-    mockedTauriListeners.get("glossa://window-animate-out")?.({});
+    mockedTauriListeners.get("gliss://window-animate-out")?.({});
     expect(stage.getAttribute("data-stage")).toBe("closing");
 
     // Re-open triggers entering keyframe -> next animation frame transitions cleanly to open
-    mockedTauriListeners.get("glossa://window-animate-in")?.({});
+    mockedTauriListeners.get("gliss://window-animate-in")?.({});
     expect(stage.getAttribute("data-stage")).toBe("entering");
     expect(queuedFrames.length).toBe(1);
 
@@ -288,13 +288,13 @@ describe("Glossa App E2E Integration", () => {
     render(() => <App />);
 
     await waitFor(() => {
-      expect(mockedTauriListeners.has("glossa://open-translate")).toBe(true);
+      expect(mockedTauriListeners.has("gliss://open-translate")).toBe(true);
     });
 
-    const openTranslate = mockedTauriListeners.get("glossa://open-translate");
+    const openTranslate = mockedTauriListeners.get("gliss://open-translate");
     const sourceInput = screen.getByTestId("source-textarea") as HTMLTextAreaElement;
 
-    // 1. Emit glossa://open-translate with text X
+    // 1. Emit gliss://open-translate with text X
     openTranslate?.({ payload: { text: "Ensure every retry handler remains idempotent." } });
     await waitFor(() => {
       expect(sourceInput.value).toBe("Ensure every retry handler remains idempotent.");
@@ -311,7 +311,7 @@ describe("Glossa App E2E Integration", () => {
       "Type on the left to translate.",
     );
 
-    // 3. Re-emit glossa://open-translate with identical text X -> must paste and translate again
+    // 3. Re-emit gliss://open-translate with identical text X -> must paste and translate again
     openTranslate?.({ payload: { text: "Ensure every retry handler remains idempotent." } });
     await waitFor(() => {
       expect(sourceInput.value).toBe("Ensure every retry handler remains idempotent.");
@@ -326,7 +326,7 @@ describe("Glossa App E2E Integration", () => {
     expect(sourceInput.value).toBe("");
 
     await fireEvent.keyDown(window, { key: "w", altKey: true });
-    const shell = screen.getByTestId("glossa-app-shell");
+    const shell = screen.getByTestId("gliss-app-shell");
     await waitFor(() => {
       expect(shell.getAttribute("data-active-view")).toBe("wordbook");
     });
@@ -340,7 +340,7 @@ describe("Glossa App E2E Integration", () => {
     expect(translateSpy).toHaveBeenCalledTimes(2);
   });
 
-  it("preserves left Edge Dock side when toggling Casual/Formal after glossa://config-updated and prevents word count double-counting on upsert", async () => {
+  it("preserves left Edge Dock side when toggling Casual/Formal after gliss://config-updated and prevents word count double-counting on upsert", async () => {
     vi.spyOn(ipc, "isTauriRuntime").mockReturnValue(true);
     let storedConfig = createDefaultConfig();
     let totalSaved = 6;
@@ -376,7 +376,7 @@ describe("Glossa App E2E Integration", () => {
     render(() => <App initialText="tolong cek log sekarang" />);
 
     await waitFor(() => {
-      expect(mockedTauriListeners.has("glossa://config-updated")).toBe(true);
+      expect(mockedTauriListeners.has("gliss://config-updated")).toBe(true);
     });
 
     // Backend drags Edge Dock to left and emits config update.
@@ -384,7 +384,7 @@ describe("Glossa App E2E Integration", () => {
       ...storedConfig,
       edgeDock: { ...storedConfig.edgeDock, side: "left", yRatio: 0.25 },
     };
-    mockedTauriListeners.get("glossa://config-updated")?.({ payload: storedConfig });
+    mockedTauriListeners.get("gliss://config-updated")?.({ payload: storedConfig });
 
     // Switch tone from Casual -> Formal via HeaderBar drawer (must keep left dock side intact).
     await fireEvent.click(screen.getByRole("radio", { name: "Formal" }));

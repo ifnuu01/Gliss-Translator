@@ -1,4 +1,4 @@
-//! Dedicated Win32 background bridge for `glossa-native`.
+//! Dedicated Win32 background bridge for `gliss-native`.
 //!
 //! Runs a hidden Win32 message loop thread owning:
 //! - Global hotkeys (`Alt+Q`, `Alt+W`, `Alt+Shift+Q`) via `RegisterHotKey`
@@ -41,15 +41,15 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_QUIT, WM_RBUTTONUP, WM_USER, WNDCLASSEXW, WS_POPUP,
 };
 
-use glossa_core::config::{DockSide, EdgeDockConfig, ReplyTone};
-use glossa_core::ipc::{AppState, ErrorCode, PlatformBridge, TranslateRequest};
-use glossa_core::platform::edge_dock::{EdgeDock, EdgeDockEvent};
-use glossa_core::platform::extractor::extract_selected_text;
-use glossa_core::platform::mini_capsule::{CapsuleAction, DismissReason, MiniCapsuleHandle};
-use glossa_core::platform::ocr_win::trigger_snap_ocr;
-use glossa_core::platform::selection_hook::{SelectionHookEvent, SelectionHookHandle};
-use glossa_core::platform::window_shell::{AnchorTrigger, PointPx, RectPx};
-use glossa_core::platform::z_order_keeper::ZOrderKeeper;
+use gliss_core::config::{DockSide, EdgeDockConfig, ReplyTone};
+use gliss_core::ipc::{AppState, ErrorCode, PlatformBridge, TranslateRequest};
+use gliss_core::platform::edge_dock::{EdgeDock, EdgeDockEvent};
+use gliss_core::platform::extractor::extract_selected_text;
+use gliss_core::platform::mini_capsule::{CapsuleAction, DismissReason, MiniCapsuleHandle};
+use gliss_core::platform::ocr_win::trigger_snap_ocr;
+use gliss_core::platform::selection_hook::{SelectionHookEvent, SelectionHookHandle};
+use gliss_core::platform::window_shell::{AnchorTrigger, PointPx, RectPx};
+use gliss_core::platform::z_order_keeper::ZOrderKeeper;
 
 const HOTKEY_TRANSLATE_SELECTION: i32 = 1;
 const HOTKEY_OPEN_WORDBOOK: i32 = 2;
@@ -61,9 +61,9 @@ const VK_W: u32 = 0x57;
 const WM_PLATFORM_COMMAND: u32 = WM_USER + 101;
 const WM_TRAY_CALLBACK: u32 = WM_USER + 102;
 const TRAY_ICON_UID: u32 = 1;
-const TRAY_WINDOW_CLASS: PCWSTR = w!("GlossaNativeTrayWindowClass");
+const TRAY_WINDOW_CLASS: PCWSTR = w!("GlissNativeTrayWindowClass");
 
-const ID_TRAY_OPEN_GLOSSA: usize = 1001;
+const ID_TRAY_OPEN_GLISS: usize = 1001;
 const ID_TRAY_WORDBOOK: usize = 1002;
 const ID_TRAY_SETTINGS: usize = 1003;
 const ID_TRAY_DOCK_LEFT: usize = 1004;
@@ -190,7 +190,7 @@ impl PlatformBridge for Win32Bridge {
 
     fn on_minimize_to_edge_dock(&self) {}
 
-    fn on_theme_changed(&self, _theme: glossa_core::config::ThemeMode) {}
+    fn on_theme_changed(&self, _theme: gliss_core::config::ThemeMode) {}
 
     fn on_set_compact_mode(&self, _compact: bool) {}
 }
@@ -248,7 +248,7 @@ impl OwnedTrayIcon {
             hIcon: icon.as_ref().map(|i| i.0).unwrap_or_default(),
             ..Default::default()
         };
-        let tip: Vec<u16> = "Glossa".encode_utf16().chain(std::iter::once(0)).collect();
+        let tip: Vec<u16> = "Gliss".encode_utf16().chain(std::iter::once(0)).collect();
         let copy_len = tip.len().min(nid.szTip.len());
         nid.szTip[..copy_len].copy_from_slice(&tip[..copy_len]);
 
@@ -331,7 +331,7 @@ impl BridgeInner {
     }
 
     fn emit_warning(&self, message: String) {
-        eprintln!("Glossa warning: {message}");
+        eprintln!("Gliss warning: {message}");
         self.emit(NativeShellEvent::StatusWarning(message));
     }
 
@@ -449,7 +449,7 @@ impl BridgeInner {
 
     fn handle_tray_menu_selection(self: &Arc<Self>, cmd_id: usize) {
         match cmd_id {
-            ID_TRAY_OPEN_GLOSSA => {
+            ID_TRAY_OPEN_GLISS => {
                 let trigger = self.preferred_dock_trigger();
                 self.emit(NativeShellEvent::OpenTranslate {
                     trigger,
@@ -497,7 +497,7 @@ impl BridgeInner {
             .unwrap_or_else(PoisonError::into_inner) = Some(cmd_tx);
 
         if let Ok(handle) = thread::Builder::new()
-            .name("glossa-native-platform".to_owned())
+            .name("gliss-native-platform".to_owned())
             .spawn(move || {
                 // SAFETY: Queries thread ID so shutdown/config updates can post messages.
                 let tid = unsafe { GetCurrentThreadId() };
@@ -688,7 +688,7 @@ impl BridgeInner {
         let capsule_for_sel = Arc::clone(&capsule);
         let inner_for_sel = Arc::clone(self);
         if let Ok(sel_thread) = thread::Builder::new()
-            .name("glossa-native-sel-router".to_owned())
+            .name("gliss-native-sel-router".to_owned())
             .spawn(move || {
                 while let Ok(event) = sel_rx.recv() {
                     if inner_for_sel.shutdown_flag.load(Ordering::Acquire) {
@@ -718,7 +718,7 @@ impl BridgeInner {
 
         let inner_for_cap = Arc::clone(self);
         if let Ok(cap_thread) = thread::Builder::new()
-            .name("glossa-native-cap-router".to_owned())
+            .name("gliss-native-cap-router".to_owned())
             .spawn(move || {
                 while let Ok(action) = cap_rx.recv() {
                     if inner_for_cap.shutdown_flag.load(Ordering::Acquire) {
@@ -854,7 +854,7 @@ fn create_tray_message_window(ctx_ptr: *mut TrayContext) -> Option<OwnedTrayWind
         CreateWindowExW(
             Default::default(),
             TRAY_WINDOW_CLASS,
-            w!("GlossaTrayOwner"),
+            w!("GlissTrayOwner"),
             WS_POPUP,
             0,
             0,
@@ -928,7 +928,7 @@ fn show_tray_context_menu(hwnd: HWND, inner: &Arc<BridgeInner>) {
     };
 
     let dock_side = inner.state.config_snapshot().edge_dock.side;
-    append_menu_item(menu, MF_STRING.0, ID_TRAY_OPEN_GLOSSA, "Open Glossa");
+    append_menu_item(menu, MF_STRING.0, ID_TRAY_OPEN_GLISS, "Open Gliss");
     append_menu_item(menu, MF_STRING.0, ID_TRAY_WORDBOOK, "Wordbook");
     append_menu_item(menu, MF_STRING.0, ID_TRAY_SETTINGS, "Settings");
     append_menu_item(menu, MF_SEPARATOR.0, 0, "");

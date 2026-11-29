@@ -1,4 +1,4 @@
-//! Dedicated native UI view modules for `glossa-native`.
+//! Dedicated native UI view modules for `gliss-native`.
 
 pub mod settings;
 pub mod status_notice;

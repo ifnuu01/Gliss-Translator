@@ -24,7 +24,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     IDC_IBEAM, MSG, PM_REMOVE, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_QUIT, WM_TIMER,
 };
 
-use crate::ipc::{ErrorCode, GlossaError};
+use crate::ipc::{ErrorCode, GlissError};
 use crate::platform::extractor::{is_noise_or_empty, try_extract_via_uia_with_rect_at};
 use crate::platform::mini_capsule::{scale_dip, ScreenRect};
 use crate::platform::window_shell::{monitor_metrics_for_point, PointPx, BASE_DPI};
@@ -214,7 +214,7 @@ pub struct GestureCandidate {
 /// Pure pointer gesture detector polled on a 40ms timer (zero `WH_MOUSE_LL` / `WH_KEYBOARD_LL`).
 ///
 /// Detects drag selections (`>= 6px`) and double-click word selections (`<= 450ms`, `<= 6px`),
-/// ignores tiny single clicks (`< 6px`), and skips gestures whenever Glossa owns the foreground.
+/// ignores tiny single clicks (`< 6px`), and skips gestures whenever Gliss owns the foreground.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct PointerSelectionGesture {
     was_down: bool,
@@ -432,8 +432,8 @@ impl OwnedWinEventHook {
         event_min: u32,
         event_max: u32,
         callback: unsafe extern "system" fn(HWINEVENTHOOK, u32, HWND, i32, i32, u32, u32),
-    ) -> Result<Self, GlossaError> {
-        // SAFETY: Out-of-context WinEventHook requires no DLL injection and skips Glossa's own PID.
+    ) -> Result<Self, GlissError> {
+        // SAFETY: Out-of-context WinEventHook requires no DLL injection and skips Gliss's own PID.
         let hook = unsafe {
             SetWinEventHook(
                 event_min,
@@ -446,7 +446,7 @@ impl OwnedWinEventHook {
             )
         };
         if hook.is_invalid() || hook.0.is_null() {
-            return Err(GlossaError::new(
+            return Err(GlissError::new(
                 ErrorCode::Platform,
                 format!("Failed to install SetWinEventHook for event 0x{event_min:04X}."),
             ));
@@ -688,13 +688,13 @@ pub struct SelectionHookHandle {
 
 impl SelectionHookHandle {
     /// Starts the selection hook watcher on a dedicated Win32 message-pump thread.
-    pub fn start(sender: Sender<SelectionHookEvent>) -> Result<Self, GlossaError> {
+    pub fn start(sender: Sender<SelectionHookEvent>) -> Result<Self, GlissError> {
         let stop_flag = Arc::new(AtomicBool::new(false));
         let stop_worker = Arc::clone(&stop_flag);
-        let (ready_tx, ready_rx) = mpsc::channel::<Result<u32, GlossaError>>();
+        let (ready_tx, ready_rx) = mpsc::channel::<Result<u32, GlissError>>();
 
         let join_handle = thread::Builder::new()
-            .name("glossa-selection-hook".to_owned())
+            .name("gliss-selection-hook".to_owned())
             .spawn(move || {
                 // SAFETY: Reading current Win32 thread identifier for shutdown signaling.
                 let tid = unsafe { GetCurrentThreadId() };
@@ -783,14 +783,14 @@ impl SelectionHookHandle {
                 drop(selection_hook);
             })
             .map_err(|err| {
-                GlossaError::new(
+                GlissError::new(
                     ErrorCode::Platform,
                     format!("Failed to spawn selection hook thread: {err}"),
                 )
             })?;
 
         let thread_id = ready_rx.recv().map_err(|_| {
-            GlossaError::new(
+            GlissError::new(
                 ErrorCode::Platform,
                 "Selection hook thread exited before initialization completed.",
             )
@@ -948,7 +948,7 @@ mod tests {
             })
         );
 
-        // 4. Gestures inside Glossa's own foreground PID are always skipped.
+        // 4. Gestures inside Gliss's own foreground PID are always skipped.
         assert_eq!(
             g.poll(700, true, SelectionPoint { x: 100, y: 100 }, true, true),
             None

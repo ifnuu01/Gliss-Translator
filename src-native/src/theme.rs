@@ -7,7 +7,7 @@ use iced::overlay::menu;
 use iced::widget::{button, checkbox, container, pick_list, scrollable, text_editor, text_input};
 use iced::{Background, Border, Color, Gradient, Radians, Shadow, Theme, Vector};
 
-use glossa_core::config::ThemeMode;
+use gliss_core::config::ThemeMode;
 
 /// Constructs an opaque `iced::Color` from 8-bit RGB channels.
 pub const fn rgb8(r: u8, g: u8, b: u8) -> Color {

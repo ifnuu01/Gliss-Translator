@@ -11,8 +11,8 @@ describe("shared UI primitives", () => {
   });
 
   it("renders the locked Folded Monolith G vector in BrandMark", () => {
-    const { container } = render(() => <BrandMark size={20} title="Glossa mark" />);
-    const svg = screen.getByRole("img", { name: "Glossa mark" });
+    const { container } = render(() => <BrandMark size={20} title="Gliss mark" />);
+    const svg = screen.getByRole("img", { name: "Gliss mark" });
     expect(svg.getAttribute("width")).toBe("20");
     expect(svg.getAttribute("height")).toBe("20");
     const path = container.querySelector("path");

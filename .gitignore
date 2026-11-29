@@ -3,7 +3,7 @@ node_modules/
 dist/
 src-tauri/target/
 src-tauri/gen/
-crates/glossa-core/target/
+crates/gliss-core/target/
 src-native/target/
 
 # Local runtime databases & logs

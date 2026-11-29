@@ -9,7 +9,7 @@ use serde_json::{json, Value};
 use crate::config::{
     language_display_name, AiProviderConfig, Direction, ReplyTone, TranslationProvider,
 };
-use crate::ipc::{ErrorCode, GlossaError};
+use crate::ipc::{ErrorCode, GlissError};
 use crate::translator::gtx_client::{
     build_http_client, map_http_status, map_reqwest_error, split_into_chunks, MAX_CHUNK_CHARS,
 };
@@ -34,7 +34,7 @@ pub struct LlmClient {
 }
 
 impl LlmClient {
-    pub fn new() -> Result<Self, GlossaError> {
+    pub fn new() -> Result<Self, GlissError> {
         Ok(Self {
             client: build_http_client()?,
         })
@@ -47,7 +47,7 @@ impl LlmClient {
         tone: ReplyTone,
         config: &AiProviderConfig,
         preserve_placeholders: bool,
-    ) -> Result<String, GlossaError> {
+    ) -> Result<String, GlissError> {
         let (source_lang, target_lang) = match direction {
             Direction::EnId => ("en", "id"),
             Direction::IdEn => ("id", "en"),
@@ -71,9 +71,9 @@ impl LlmClient {
         tone: ReplyTone,
         config: &AiProviderConfig,
         preserve_placeholders: bool,
-    ) -> Result<String, GlossaError> {
+    ) -> Result<String, GlissError> {
         if text.trim().is_empty() {
-            return Err(GlossaError::new(
+            return Err(GlissError::new(
                 ErrorCode::EmptyInput,
                 "Text to translate cannot be empty.",
             ));
@@ -110,7 +110,7 @@ impl LlmClient {
             }
 
             let payload: Value = response.json().await.map_err(|err| {
-                GlossaError::new(
+                GlissError::new(
                     ErrorCode::Network,
                     format!("{} returned invalid JSON: {err}", prepared.provider_label),
                 )
@@ -133,7 +133,7 @@ pub async fn translate_with_tone(
     direction: Direction,
     tone: ReplyTone,
     config: &AiProviderConfig,
-) -> Result<String, GlossaError> {
+) -> Result<String, GlissError> {
     let client = LlmClient::new()?;
     client
         .translate_with_tone(text, direction, tone, config, true)
@@ -197,7 +197,7 @@ pub fn prepare_request(
     tone: ReplyTone,
     config: &AiProviderConfig,
     preserve_placeholders: bool,
-) -> Result<PreparedLlmRequest, GlossaError> {
+) -> Result<PreparedLlmRequest, GlissError> {
     let (source_lang, target_lang) = match direction {
         Direction::EnId => ("en", "id"),
         Direction::IdEn => ("id", "en"),
@@ -220,10 +220,10 @@ pub fn prepare_request_langs(
     tone: ReplyTone,
     config: &AiProviderConfig,
     preserve_placeholders: bool,
-) -> Result<PreparedLlmRequest, GlossaError> {
+) -> Result<PreparedLlmRequest, GlissError> {
     let model = config.model.trim();
     if model.is_empty() {
-        return Err(GlossaError::new(
+        return Err(GlissError::new(
             ErrorCode::Config,
             "AI provider model cannot be empty.",
         ));
@@ -234,7 +234,7 @@ pub fn prepare_request_langs(
     let api_key = config.api_key.trim();
 
     match config.provider {
-        TranslationProvider::Gtx => Err(GlossaError::new(
+        TranslationProvider::Gtx => Err(GlissError::new(
             ErrorCode::Config,
             "GTX provider should be handled by gtx_client, not llm_client.",
         )),
@@ -242,7 +242,7 @@ pub fn prepare_request_langs(
             let url = resolve_openai_url(&config.endpoint)?;
             let is_local = is_localhost_url(&url);
             if api_key.is_empty() && !is_local {
-                return Err(GlossaError::new(
+                return Err(GlissError::new(
                     ErrorCode::Config,
                     "API key is required for remote OpenAI-compatible endpoints.",
                 ));
@@ -265,7 +265,7 @@ pub fn prepare_request_langs(
         }
         TranslationProvider::Gemini => {
             if api_key.is_empty() {
-                return Err(GlossaError::new(
+                return Err(GlissError::new(
                     ErrorCode::Config,
                     "API key is required for Gemini.",
                 ));
@@ -321,7 +321,7 @@ pub fn prepare_request_langs(
 pub fn parse_llm_response(
     provider: TranslationProvider,
     payload: &Value,
-) -> Result<String, GlossaError> {
+) -> Result<String, GlissError> {
     let raw = match provider {
         TranslationProvider::OpenaiCompatible => payload
             .get("choices")
@@ -356,7 +356,7 @@ pub fn parse_llm_response(
 
     let trimmed = raw.map(|s| s.trim().to_owned()).unwrap_or_default();
     if trimmed.is_empty() {
-        return Err(GlossaError::new(
+        return Err(GlissError::new(
             ErrorCode::Network,
             "LLM provider returned an empty translation response.",
         ));
@@ -364,7 +364,7 @@ pub fn parse_llm_response(
     Ok(trimmed)
 }
 
-fn resolve_openai_url(endpoint: &str) -> Result<String, GlossaError> {
+fn resolve_openai_url(endpoint: &str) -> Result<String, GlissError> {
     let raw = endpoint.trim();
     let candidate = if raw.is_empty() {
         DEFAULT_OPENAI_ENDPOINT.to_owned()
@@ -382,7 +382,7 @@ fn resolve_openai_url(endpoint: &str) -> Result<String, GlossaError> {
     Ok(candidate)
 }
 
-fn resolve_gemini_url(endpoint: &str, model: &str) -> Result<String, GlossaError> {
+fn resolve_gemini_url(endpoint: &str, model: &str) -> Result<String, GlissError> {
     let raw = endpoint.trim();
     let candidate = if raw.is_empty() {
         format!("{DEFAULT_GEMINI_ENDPOINT}/v1beta/models/{model}:generateContent")
@@ -400,7 +400,7 @@ fn resolve_gemini_url(endpoint: &str, model: &str) -> Result<String, GlossaError
     Ok(candidate)
 }
 
-fn resolve_ollama_url(endpoint: &str) -> Result<String, GlossaError> {
+fn resolve_ollama_url(endpoint: &str) -> Result<String, GlissError> {
     let raw = endpoint.trim();
     let candidate = if raw.is_empty() {
         format!("{DEFAULT_OLLAMA_ENDPOINT}/api/chat")
@@ -413,9 +413,9 @@ fn resolve_ollama_url(endpoint: &str) -> Result<String, GlossaError> {
     Ok(candidate)
 }
 
-fn validate_url(url: &str) -> Result<Url, GlossaError> {
+fn validate_url(url: &str) -> Result<Url, GlissError> {
     Url::parse(url).map_err(|err| {
-        GlossaError::new(
+        GlissError::new(
             ErrorCode::Config,
             format!("Invalid AI provider endpoint URL '{url}': {err}"),
         )

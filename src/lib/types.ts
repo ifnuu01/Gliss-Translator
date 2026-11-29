@@ -151,7 +151,7 @@ export interface AppConfig {
   customGlossary?: GlossaryRule[];
 }
 
-export type GlossaErrorCode =
+export type GlissErrorCode =
   | "EMPTY_INPUT"
   | "INVALID_INPUT"
   | "CANCELLED"
@@ -164,8 +164,8 @@ export type GlossaErrorCode =
   | "OCR_CANCELLED"
   | "INTERNAL";
 
-export interface GlossaError {
-  code: GlossaErrorCode;
+export interface GlissError {
+  code: GlissErrorCode;
   message: string;
 }
 

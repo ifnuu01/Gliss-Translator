@@ -373,7 +373,7 @@ function wireEvents() {
   });
 
   document.getElementById("demo-hide-btn").addEventListener("click", () => {
-    announce("In the desktop app, Hide Window minimizes Glossa to the Magnetic Edge Dock.");
+    announce("In the desktop app, Hide Window minimizes Gliss to the Magnetic Edge Dock.");
   });
 
   const copyLabel = document.getElementById("demo-copy-label");

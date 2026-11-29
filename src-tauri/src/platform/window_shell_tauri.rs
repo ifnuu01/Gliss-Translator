@@ -8,19 +8,19 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use windows::core::{GUID, HRESULT};
 use windows::Win32::Foundation::{BOOL, E_NOINTERFACE, HWND, S_OK};
 
-use glossa_core::ipc::{ErrorCode, GlossaError};
-use glossa_core::platform::window_shell::{apply_dwm_window_shell, DwmShellStyle};
+use gliss_core::ipc::{ErrorCode, GlissError};
+use gliss_core::platform::window_shell::{apply_dwm_window_shell, DwmShellStyle};
 
 /// Applies Windows 11 DWM shell styling and transparent WebView2 surface color to a Tauri
 /// `WebviewWindow`.
 pub fn apply_dwm_to_webview_window(
     window: &tauri::WebviewWindow,
     style: DwmShellStyle,
-) -> Result<(), GlossaError> {
+) -> Result<(), GlissError> {
     // Ensure the underlying WebView2 surface stays RGBA(0, 0, 0, 0) behind the rounded CSS shell.
     let _ = window.set_background_color(Some(tauri::window::Color(0, 0, 0, 0)));
     let raw_hwnd = window.hwnd().map_err(|err| {
-        GlossaError::new(
+        GlissError::new(
             ErrorCode::Platform,
             format!("Failed to read HWND from Tauri window: {err}"),
         )
@@ -184,7 +184,7 @@ unsafe extern "system" fn handler_invoke(
     let succeeded = error_code.is_ok() && is_successful.as_bool();
     if !succeeded {
         eprintln!(
-            "Glossa: WebView2 TrySuspend declined or busy (hr={:#010x}, ok={}); continuing active",
+            "Gliss: WebView2 TrySuspend declined or busy (hr={:#010x}, ok={}); continuing active",
             error_code.0 as u32,
             is_successful.as_bool()
         );
@@ -226,7 +226,7 @@ fn extract_transparent_com_ptr<T>(iface: &T) -> Option<*mut c_void> {
 ///
 /// Failures (busy, visible, audio playing, or older runtime) are logged and reported via
 /// `on_complete(false)` without blocking future wake-ups.
-pub fn try_suspend_webview<F>(window: &tauri::WebviewWindow, on_complete: F) -> Result<(), GlossaError>
+pub fn try_suspend_webview<F>(window: &tauri::WebviewWindow, on_complete: F) -> Result<(), GlissError>
 where
     F: FnOnce(bool) + Send + 'static,
 {
@@ -268,7 +268,7 @@ where
 
             if hr.is_err() {
                 eprintln!(
-                    "Glossa: WebView2 TrySuspend call returned {:#010x}; ignoring cleanly",
+                    "Gliss: WebView2 TrySuspend call returned {:#010x}; ignoring cleanly",
                     hr.0 as u32
                 );
                 // If TrySuspend failed synchronously, invoke the completion callback if still held.
@@ -282,7 +282,7 @@ where
             }
         })
         .map_err(|err| {
-            GlossaError::new(
+            GlissError::new(
                 ErrorCode::Platform,
                 format!("with_webview(TrySuspend) dispatch failed: {err}"),
             )
@@ -290,7 +290,7 @@ where
 }
 
 /// Resumes a suspended WebView2 instance immediately so wake-up is never blocked.
-pub fn resume_webview(window: &tauri::WebviewWindow) -> Result<(), GlossaError> {
+pub fn resume_webview(window: &tauri::WebviewWindow) -> Result<(), GlissError> {
     window
         .with_webview(|webview| {
             let controller = webview.controller();
@@ -320,7 +320,7 @@ pub fn resume_webview(window: &tauri::WebviewWindow) -> Result<(), GlossaError> 
             }
         })
         .map_err(|err| {
-            GlossaError::new(
+            GlissError::new(
                 ErrorCode::Platform,
                 format!("with_webview(Resume) dispatch failed: {err}"),
             )

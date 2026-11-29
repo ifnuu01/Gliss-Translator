@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::config::CONFIG_DIR_NAME;
 use crate::ipc::{
-    DateBucket, DueReviewPayload, ErrorCode, GlossaError, ImportWordbookResult, MasteryFilter,
+    DateBucket, DueReviewPayload, ErrorCode, GlissError, ImportWordbookResult, MasteryFilter,
     ReviewRating, StudyPulse, WordEntry, WordbookFilter, WordbookPayload,
 };
 
@@ -64,12 +64,12 @@ const MONTH_ABBRS: [&str; 12] = [
     "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
 ];
 
-/// Resolves `%APPDATA%\Glossa\wordbook.db`.
-pub fn default_db_path() -> Result<PathBuf, GlossaError> {
+/// Resolves `%APPDATA%\Gliss\wordbook.db`.
+pub fn default_db_path() -> Result<PathBuf, GlissError> {
     let app_data = std::env::var_os("APPDATA").ok_or_else(|| {
-        GlossaError::new(
+        GlissError::new(
             ErrorCode::Database,
-            "APPDATA is not set, so the Glossa wordbook folder cannot be located.",
+            "APPDATA is not set, so the Gliss wordbook folder cannot be located.",
         )
     })?;
     Ok(PathBuf::from(app_data)
@@ -153,11 +153,11 @@ struct LocalClock<'a> {
     epoch: i64,
 }
 
-fn db_error(err: rusqlite::Error) -> GlossaError {
-    GlossaError::new(ErrorCode::Database, format!("Wordbook database error: {err}"))
+fn db_error(err: rusqlite::Error) -> GlissError {
+    GlissError::new(ErrorCode::Database, format!("Wordbook database error: {err}"))
 }
 
-fn query_local_clock(conn: &Connection) -> Result<(String, String, i64), GlossaError> {
+fn query_local_clock(conn: &Connection) -> Result<(String, String, i64), GlissError> {
     conn.query_row(
         "SELECT date('now', 'localtime'), date('now', 'localtime', '-1 day'), CAST(strftime('%s', 'now') AS INTEGER)",
         [],
@@ -211,7 +211,7 @@ pub fn compute_next_srs_state(current_ease: u8, rating: ReviewRating) -> (u8, i6
     }
 }
 
-fn read_table_columns(conn: &Connection) -> Result<Vec<String>, GlossaError> {
+fn read_table_columns(conn: &Connection) -> Result<Vec<String>, GlissError> {
     let mut stmt = conn
         .prepare("PRAGMA table_info(saved_words)")
         .map_err(db_error)?;
@@ -225,7 +225,7 @@ fn read_table_columns(conn: &Connection) -> Result<Vec<String>, GlossaError> {
     Ok(cols)
 }
 
-fn migrate_saved_words_if_needed(conn: &mut Connection) -> Result<(), GlossaError> {
+fn migrate_saved_words_if_needed(conn: &mut Connection) -> Result<(), GlissError> {
     let mut cols = read_table_columns(conn)?;
 
     if !cols.iter().any(|c| c == "source_lang") {
@@ -320,26 +320,26 @@ fn normalize_word_lang(raw: &str, fallback: &str) -> String {
     }
 }
 
-/// Thread-safe handle to the local Glossa SQLite wordbook.
+/// Thread-safe handle to the local Gliss SQLite wordbook.
 pub struct WordbookDb {
     conn: Mutex<Connection>,
     path: Option<PathBuf>,
 }
 
 impl WordbookDb {
-    /// Opens `%APPDATA%\Glossa\wordbook.db`, creating the folder and schema if missing.
-    pub fn from_env() -> Result<Self, GlossaError> {
+    /// Opens `%APPDATA%\Gliss\wordbook.db`, creating the folder and schema if missing.
+    pub fn from_env() -> Result<Self, GlissError> {
         let path = default_db_path()?;
         Self::open(path)
     }
 
     /// Opens a file-backed SQLite wordbook at `path` with WAL mode enabled.
-    pub fn open(path: impl AsRef<Path>) -> Result<Self, GlossaError> {
+    pub fn open(path: impl AsRef<Path>) -> Result<Self, GlissError> {
         let path = path.as_ref().to_path_buf();
         if let Some(dir) = path.parent() {
             if !dir.as_os_str().is_empty() {
                 fs::create_dir_all(dir).map_err(|err| {
-                    GlossaError::new(
+                    GlissError::new(
                         ErrorCode::Database,
                         format!(
                             "Failed to create wordbook directory {}: {err}",
@@ -362,7 +362,7 @@ impl WordbookDb {
     }
 
     /// Opens an isolated in-memory SQLite wordbook for unit tests.
-    pub fn open_in_memory() -> Result<Self, GlossaError> {
+    pub fn open_in_memory() -> Result<Self, GlissError> {
         let mut conn = Connection::open_in_memory().map_err(db_error)?;
         conn.execute_batch(MEMORY_PRAGMAS_SQL).map_err(db_error)?;
         conn.execute_batch(SCHEMA_SQL).map_err(db_error)?;
@@ -389,7 +389,7 @@ impl WordbookDb {
         meaning: &str,
         phonetic: Option<&str>,
         pos: Option<&str>,
-    ) -> Result<WordEntry, GlossaError> {
+    ) -> Result<WordEntry, GlissError> {
         self.save_word_with_langs(term, meaning, phonetic, pos, "en", "id")
     }
 
@@ -403,7 +403,7 @@ impl WordbookDb {
         pos: Option<&str>,
         source_lang: &str,
         target_lang: &str,
-    ) -> Result<WordEntry, GlossaError> {
+    ) -> Result<WordEntry, GlissError> {
         self.save_word_full(term, meaning, phonetic, pos, source_lang, target_lang, None)
     }
 
@@ -418,7 +418,7 @@ impl WordbookDb {
         source_lang: &str,
         target_lang: &str,
         example_sentence: Option<&str>,
-    ) -> Result<WordEntry, GlossaError> {
+    ) -> Result<WordEntry, GlissError> {
         let conn = self.lock_conn();
         let (today, yesterday, epoch) = query_local_clock(&conn)?;
         let clock = LocalClock {
@@ -454,10 +454,10 @@ impl WordbookDb {
         example_sentence: Option<&str>,
         saved_date: &str,
         clock: LocalClock<'_>,
-    ) -> Result<WordEntry, GlossaError> {
+    ) -> Result<WordEntry, GlissError> {
         let clean_term = truncate_term(term, MAX_TERM_CHARS);
         if clean_term.is_empty() {
-            return Err(GlossaError::new(
+            return Err(GlissError::new(
                 ErrorCode::EmptyInput,
                 "Word cannot be empty.",
             ));
@@ -465,7 +465,7 @@ impl WordbookDb {
 
         let clean_meaning = meaning.trim();
         if clean_meaning.is_empty() {
-            return Err(GlossaError::new(
+            return Err(GlissError::new(
                 ErrorCode::EmptyInput,
                 "Meaning cannot be empty.",
             ));
@@ -534,7 +534,7 @@ impl WordbookDb {
         &self,
         query: &str,
         filter: WordbookFilter,
-    ) -> Result<WordbookPayload, GlossaError> {
+    ) -> Result<WordbookPayload, GlissError> {
         self.query_wordbook_page(query, filter, WORDBOOK_QUERY_LIMIT, 0)
     }
 
@@ -546,7 +546,7 @@ impl WordbookDb {
         filter: WordbookFilter,
         limit: usize,
         offset: usize,
-    ) -> Result<WordbookPayload, GlossaError> {
+    ) -> Result<WordbookPayload, GlissError> {
         self.query_wordbook_filtered(query, filter, limit, offset, None, MasteryFilter::All)
     }
 
@@ -559,7 +559,7 @@ impl WordbookDb {
         offset: usize,
         lang_filter: Option<&str>,
         mastery_filter: MasteryFilter,
-    ) -> Result<WordbookPayload, GlossaError> {
+    ) -> Result<WordbookPayload, GlissError> {
         let conn = self.lock_conn();
         let (today, yesterday, _) = query_local_clock(&conn)?;
         Self::query_wordbook_filtered_on_conn(
@@ -584,7 +584,7 @@ impl WordbookDb {
         yesterday: &str,
         limit: usize,
         offset: usize,
-    ) -> Result<WordbookPayload, GlossaError> {
+    ) -> Result<WordbookPayload, GlissError> {
         Self::query_wordbook_filtered_on_conn(
             conn,
             query,
@@ -609,7 +609,7 @@ impl WordbookDb {
         offset: usize,
         lang_filter: Option<&str>,
         mastery_filter: MasteryFilter,
-    ) -> Result<WordbookPayload, GlossaError> {
+    ) -> Result<WordbookPayload, GlissError> {
         let trimmed_query = query.trim();
         let clamped_limit = limit.clamp(1, WORDBOOK_QUERY_LIMIT) as i64;
         let offset_i64 = i64::try_from(offset).unwrap_or(i64::MAX);
@@ -692,9 +692,9 @@ impl WordbookDb {
 
     /// Deletes a saved word by primary key, returning [`ErrorCode::InvalidInput`] for non-positive
     /// ids and [`ErrorCode::NotFound`] when no row matches.
-    pub fn delete_word(&self, id: i64) -> Result<(), GlossaError> {
+    pub fn delete_word(&self, id: i64) -> Result<(), GlissError> {
         if id <= 0 {
-            return Err(GlossaError::new(
+            return Err(GlissError::new(
                 ErrorCode::InvalidInput,
                 format!("Word id {id} is not valid."),
             ));
@@ -705,7 +705,7 @@ impl WordbookDb {
             .execute("DELETE FROM saved_words WHERE id = ?1", params![id])
             .map_err(db_error)?;
         if affected == 0 {
-            return Err(GlossaError::new(
+            return Err(GlissError::new(
                 ErrorCode::NotFound,
                 format!("Word id {id} was not found."),
             ));
@@ -717,16 +717,16 @@ impl WordbookDb {
     ///
     /// Rejects empty lists or any non-positive id with [`ErrorCode::InvalidInput`] before opening
     /// a transaction, and returns the exact number of deleted rows.
-    pub fn delete_words(&self, ids: &[i64]) -> Result<u64, GlossaError> {
+    pub fn delete_words(&self, ids: &[i64]) -> Result<u64, GlissError> {
         if ids.is_empty() {
-            return Err(GlossaError::new(
+            return Err(GlissError::new(
                 ErrorCode::InvalidInput,
                 "At least one word id is required for bulk deletion.",
             ));
         }
         for &id in ids {
             if id <= 0 {
-                return Err(GlossaError::new(
+                return Err(GlissError::new(
                     ErrorCode::InvalidInput,
                     format!("Word id {id} is not valid."),
                 ));
@@ -751,7 +751,7 @@ impl WordbookDb {
 
     /// Returns cards due for spaced-repetition review (`next_review_date = '' OR <= today`),
     /// prioritizing never-reviewed cards first, then earliest due date and lowest ease level.
-    pub fn get_due_review_cards(&self, limit: usize) -> Result<DueReviewPayload, GlossaError> {
+    pub fn get_due_review_cards(&self, limit: usize) -> Result<DueReviewPayload, GlissError> {
         let conn = self.lock_conn();
         let (today, yesterday, _) = query_local_clock(&conn)?;
         let clamped_limit = limit.clamp(1, WORDBOOK_QUERY_LIMIT) as i64;
@@ -798,9 +798,9 @@ impl WordbookDb {
         &self,
         id: i64,
         rating: ReviewRating,
-    ) -> Result<WordEntry, GlossaError> {
+    ) -> Result<WordEntry, GlissError> {
         if id <= 0 {
-            return Err(GlossaError::new(
+            return Err(GlissError::new(
                 ErrorCode::InvalidInput,
                 format!("Word id {id} is not valid."),
             ));
@@ -816,7 +816,7 @@ impl WordbookDb {
                 |row| row.get(0),
             )
             .map_err(|err| match err {
-                rusqlite::Error::QueryReturnedNoRows => GlossaError::new(
+                rusqlite::Error::QueryReturnedNoRows => GlissError::new(
                     ErrorCode::NotFound,
                     format!("Word id {id} was not found."),
                 ),
@@ -853,7 +853,7 @@ impl WordbookDb {
     }
 
     /// Lists distinct non-empty source languages present in the saved wordbook, sorted alphabetically.
-    pub fn list_wordbook_languages(&self) -> Result<Vec<String>, GlossaError> {
+    pub fn list_wordbook_languages(&self) -> Result<Vec<String>, GlissError> {
         let conn = self.lock_conn();
         let mut stmt = conn
             .prepare("SELECT DISTINCT source_lang FROM saved_words ORDER BY source_lang ASC")
@@ -878,9 +878,9 @@ impl WordbookDb {
         id: i64,
         notes: &str,
         tags: &str,
-    ) -> Result<WordEntry, GlossaError> {
+    ) -> Result<WordEntry, GlissError> {
         if id <= 0 {
-            return Err(GlossaError::new(
+            return Err(GlissError::new(
                 ErrorCode::InvalidInput,
                 format!("Word id {id} is not valid."),
             ));
@@ -903,7 +903,7 @@ impl WordbookDb {
             |row| map_word_row(row, &today, &yesterday),
         )
         .map_err(|err| match err {
-            rusqlite::Error::QueryReturnedNoRows => GlossaError::new(
+            rusqlite::Error::QueryReturnedNoRows => GlissError::new(
                 ErrorCode::NotFound,
                 format!("Word id {id} was not found."),
             ),
@@ -912,7 +912,7 @@ impl WordbookDb {
     }
 
     /// Computes local study pulse metrics (`saved_today` and consecutive local-date streak).
-    pub fn query_study_pulse(&self) -> Result<StudyPulse, GlossaError> {
+    pub fn query_study_pulse(&self) -> Result<StudyPulse, GlissError> {
         let conn = self.lock_conn();
         let (today, _, _) = query_local_clock(&conn)?;
 
@@ -951,7 +951,7 @@ impl WordbookDb {
     }
 
     /// Exports saved words as clean 3-column Anki TSV (`Term\tMeaning\tTags`) with sanitized tabs/newlines.
-    pub fn export_anki_tsv(&self) -> Result<String, GlossaError> {
+    pub fn export_anki_tsv(&self) -> Result<String, GlissError> {
         let conn = self.lock_conn();
         let mut stmt = conn
             .prepare(
@@ -1002,7 +1002,7 @@ impl WordbookDb {
     }
 
     /// Exports the full personal Wordbook as pretty versioned JSON.
-    pub fn export_wordbook_json(&self) -> Result<String, GlossaError> {
+    pub fn export_wordbook_json(&self) -> Result<String, GlissError> {
         let conn = self.lock_conn();
         let mut stmt = conn
             .prepare(
@@ -1035,7 +1035,7 @@ impl WordbookDb {
         }
         let envelope = WordbookExportEnvelope { version: 1, items };
         serde_json::to_string_pretty(&envelope).map_err(|err| {
-            GlossaError::new(
+            GlissError::new(
                 ErrorCode::Internal,
                 format!("Failed to serialize Wordbook JSON: {err}"),
             )
@@ -1043,16 +1043,16 @@ impl WordbookDb {
     }
 
     /// Validates and atomically imports Wordbook JSON using idempotent `(term_lower, source_lang, target_lang)` upsert.
-    pub fn import_wordbook_json(&self, raw_json: &str) -> Result<ImportWordbookResult, GlossaError> {
+    pub fn import_wordbook_json(&self, raw_json: &str) -> Result<ImportWordbookResult, GlissError> {
         if raw_json.len() > MAX_IMPORT_JSON_BYTES {
-            return Err(GlossaError::new(
+            return Err(GlissError::new(
                 ErrorCode::InvalidInput,
                 "Wordbook JSON exceeds the 5 MB limit.",
             ));
         }
 
         let parsed: WordbookImportInput = serde_json::from_str(raw_json).map_err(|err| {
-            GlossaError::new(
+            GlissError::new(
                 ErrorCode::InvalidInput,
                 format!("Invalid Wordbook JSON format: {err}"),
             )
@@ -1062,7 +1062,7 @@ impl WordbookDb {
             WordbookImportInput::Array(items) => items,
         };
         if items.len() > MAX_IMPORT_ITEMS {
-            return Err(GlossaError::new(
+            return Err(GlissError::new(
                 ErrorCode::InvalidInput,
                 format!("Wordbook import is limited to {MAX_IMPORT_ITEMS} entries."),
             ));
@@ -1086,7 +1086,7 @@ impl WordbookDb {
             let clean_term = truncate_term(&item.term, MAX_TERM_CHARS);
             let clean_meaning = item.meaning.trim().to_owned();
             if clean_term.is_empty() || clean_meaning.is_empty() {
-                return Err(GlossaError::new(
+                return Err(GlissError::new(
                     ErrorCode::InvalidInput,
                     "Every imported entry must include non-empty term and meaning.",
                 ));
@@ -1284,7 +1284,7 @@ pub fn compute_streak_days(today: &str, active_dates_desc: &[String]) -> u64 {
 
 fn collect_rows(
     rows: impl Iterator<Item = rusqlite::Result<WordEntry>>,
-) -> Result<Vec<WordEntry>, GlossaError> {
+) -> Result<Vec<WordEntry>, GlissError> {
     let mut items = Vec::new();
     for row in rows {
         items.push(row.map_err(db_error)?);
@@ -1432,7 +1432,7 @@ mod tests {
     }
 
     #[test]
-    fn default_db_path_points_to_appdata_glossa_wordbook() {
+    fn default_db_path_points_to_appdata_gliss_wordbook() {
         let Ok(path) = default_db_path() else {
             return;
         };

@@ -1215,16 +1215,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "glob"
-version = "0.3.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e4eba85ea1d0a966a983acd07deee566e67395d2d96b6fb39e62b5a833f1eb0b"
-
-[[package]]
-name = "glossa"
+name = "gliss"
 version = "0.1.0"
 dependencies = [
- "glossa-core",
+ "gliss-core",
  "serde",
  "tauri",
  "tauri-build",
@@ -1233,7 +1227,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "glossa-core"
+name = "gliss-core"
 version = "0.1.0"
 dependencies = [
  "reqwest 0.12.28",
@@ -1245,6 +1239,12 @@ dependencies = [
  "tokio-util",
  "windows 0.58.0",
 ]
+
+[[package]]
+name = "glob"
+version = "0.3.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e4eba85ea1d0a966a983acd07deee566e67395d2d96b6fb39e62b5a833f1eb0b"
 
 [[package]]
 name = "gobject-sys"

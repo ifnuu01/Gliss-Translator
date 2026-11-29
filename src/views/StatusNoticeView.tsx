@@ -1,8 +1,8 @@
 import { Show, createSignal, onCleanup, onMount, type Component } from "solid-js";
 import { BottomCapsuleBar } from "../components/BottomCapsuleBar";
 import { HeaderBar } from "../components/HeaderBar";
-import { normalizeGlossaError, triggerSnapOcr } from "../lib/ipc";
-import type { Direction, GlossaError } from "../lib/types";
+import { normalizeGlissError, triggerSnapOcr } from "../lib/ipc";
+import type { Direction, GlissError } from "../lib/types";
 
 export type StatusNoticeMode = "ready" | "elevated";
 
@@ -15,7 +15,7 @@ export interface StatusNoticeViewProps {
   onStartTyping?: (direction: Direction) => void;
   onBackToTranslate?: () => void;
   onSnapOcrResult?: (ocrText: string) => void;
-  onSnapOcrError?: (error: GlossaError) => void;
+  onSnapOcrError?: (error: GlissError) => void;
 }
 
 export const StatusNoticeView: Component<StatusNoticeViewProps> = (props) => {
@@ -55,7 +55,7 @@ export const StatusNoticeView: Component<StatusNoticeViewProps> = (props) => {
       const capturedText = await triggerSnapOcr();
       props.onSnapOcrResult?.(capturedText);
     } catch (err: unknown) {
-      const normalized = normalizeGlossaError(err);
+      const normalized = normalizeGlissError(err);
       if (normalized.code !== "OCR_CANCELLED") {
         setOcrError(normalized.message);
         props.onSnapOcrError?.(normalized);

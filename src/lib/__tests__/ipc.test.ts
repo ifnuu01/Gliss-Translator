@@ -10,7 +10,7 @@ import {
   getMockRuntimeSnapshot,
   isTauriRuntime,
   minimizeToEdgeDock,
-  normalizeGlossaError,
+  normalizeGlissError,
   queryWordbook,
   resetMockBridgeState,
   saveConfig,
@@ -247,11 +247,11 @@ describe("ipc dual-mode bridge", () => {
   });
 
   it("normalizes unknown errors cleanly without suppressing context", () => {
-    expect(normalizeGlossaError(new Error("Network down"))).toEqual({
+    expect(normalizeGlissError(new Error("Network down"))).toEqual({
       code: "INTERNAL",
       message: "Network down",
     });
-    expect(normalizeGlossaError("Custom failure")).toEqual({
+    expect(normalizeGlissError("Custom failure")).toEqual({
       code: "INTERNAL",
       message: "Custom failure",
     });

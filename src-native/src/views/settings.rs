@@ -7,7 +7,7 @@ use iced::widget::{
 };
 use iced::{Element, Font, Length, Padding};
 
-use glossa_core::config::{
+use gliss_core::config::{
     AppConfig, DockSide, ShortcutConfig, ThemeMode, TranslationProvider,
 };
 
@@ -110,7 +110,7 @@ pub fn view<'a>(p: RaycastPalette, props: SettingsViewProps<'a>) -> Element<'a, 
         toggle_row(
             p,
             "Open at Login",
-            "Launch Glossa automatically when Windows starts",
+            "Launch Gliss automatically when Windows starts",
             props.switch_progress.open_at_login,
             Message::SettingsToggleOpenAtLogin,
         ),

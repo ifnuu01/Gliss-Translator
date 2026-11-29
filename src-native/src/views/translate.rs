@@ -9,7 +9,7 @@ use iced::widget::{
 };
 use iced::{Element, Length, Padding};
 
-use glossa_core::config::Direction;
+use gliss_core::config::Direction;
 
 use crate::app::{ActiveView, Message};
 use crate::components::keycap;

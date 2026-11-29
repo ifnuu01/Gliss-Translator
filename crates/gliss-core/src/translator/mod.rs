@@ -25,7 +25,7 @@ use crate::config::{
     TranslationProvider, DEFAULT_SECONDARY_TARGET_LANG,
 };
 use crate::ipc::{
-    ErrorCode, GlossaError, InspectWordResponse, LexiconInfo, TranslateRequest, TranslateResponse,
+    ErrorCode, GlissError, InspectWordResponse, LexiconInfo, TranslateRequest, TranslateResponse,
 };
 use crate::translator::gtx_client::{GtxClient, GtxOutput};
 use crate::translator::llm_client::LlmClient;
@@ -304,7 +304,7 @@ pub struct TranslatorService {
 }
 
 impl TranslatorService {
-    pub fn new() -> Result<Self, GlossaError> {
+    pub fn new() -> Result<Self, GlissError> {
         Ok(Self {
             gtx: GtxClient::new()?,
             llm: LlmClient::new()?,
@@ -342,7 +342,7 @@ impl TranslatorService {
         req: TranslateRequest,
         ai_config: &AiProviderConfig,
         direction_locked_by_user: bool,
-    ) -> Result<TranslateResponse, GlossaError> {
+    ) -> Result<TranslateResponse, GlissError> {
         self.translate_with_secondary(
             req,
             ai_config,
@@ -359,7 +359,7 @@ impl TranslatorService {
         ai_config: &AiProviderConfig,
         direction_locked_by_user: bool,
         secondary_target_lang: &str,
-    ) -> Result<TranslateResponse, GlossaError> {
+    ) -> Result<TranslateResponse, GlissError> {
         self.translate_with_glossary(
             req,
             ai_config,
@@ -378,7 +378,7 @@ impl TranslatorService {
         direction_locked_by_user: bool,
         secondary_target_lang: &str,
         custom_glossary: &[GlossaryRule],
-    ) -> Result<TranslateResponse, GlossaError> {
+    ) -> Result<TranslateResponse, GlissError> {
         let gtx = self.gtx.clone();
         let llm = self.llm.clone();
         let cfg = ai_config.clone();
@@ -434,7 +434,7 @@ impl TranslatorService {
         source_lang: &str,
         target_lang: &str,
         ai_config: &AiProviderConfig,
-    ) -> Result<InspectWordResponse, GlossaError> {
+    ) -> Result<InspectWordResponse, GlissError> {
         let gtx = self.gtx.clone();
         let llm = self.llm.clone();
         let cfg = ai_config.clone();
@@ -490,15 +490,15 @@ impl TranslatorService {
         target_lang: &str,
         ai_config: &AiProviderConfig,
         runner: F,
-    ) -> Result<InspectWordResponse, GlossaError>
+    ) -> Result<InspectWordResponse, GlissError>
     where
         F: Fn(String, String, String) -> Fut,
-        Fut: Future<Output = Result<ProviderTranslation, GlossaError>>,
+        Fut: Future<Output = Result<ProviderTranslation, GlissError>>,
     {
         let cleaned = sanitizer::clean_source_text(word);
         let clean_word = cleaned.trim();
         if clean_word.is_empty() {
-            return Err(GlossaError::new(
+            return Err(GlissError::new(
                 ErrorCode::EmptyInput,
                 "Word to inspect cannot be empty.",
             ));
@@ -523,7 +523,7 @@ impl TranslatorService {
                 )
                 .await
                 .map_err(|_| {
-                    GlossaError::new(
+                    GlissError::new(
                         ErrorCode::Network,
                         "Word inspect timed out. Please try again.",
                     )
@@ -553,10 +553,10 @@ impl TranslatorService {
         req: TranslateRequest,
         direction_locked_by_user: bool,
         runner: F,
-    ) -> Result<TranslateResponse, GlossaError>
+    ) -> Result<TranslateResponse, GlissError>
     where
         F: Fn(String, Direction, ReplyTone) -> Fut,
-        Fut: Future<Output = Result<ProviderTranslation, GlossaError>>,
+        Fut: Future<Output = Result<ProviderTranslation, GlissError>>,
     {
         self.translate_with_config_runner(
             req,
@@ -575,10 +575,10 @@ impl TranslatorService {
         ai_config: &AiProviderConfig,
         direction_locked_by_user: bool,
         runner: F,
-    ) -> Result<TranslateResponse, GlossaError>
+    ) -> Result<TranslateResponse, GlissError>
     where
         F: Fn(String, Direction, ReplyTone) -> Fut,
-        Fut: Future<Output = Result<ProviderTranslation, GlossaError>>,
+        Fut: Future<Output = Result<ProviderTranslation, GlissError>>,
     {
         self.translate_with_langs_runner(
             req,
@@ -601,10 +601,10 @@ impl TranslatorService {
         direction_locked_by_user: bool,
         secondary_target_lang: &str,
         runner: F,
-    ) -> Result<TranslateResponse, GlossaError>
+    ) -> Result<TranslateResponse, GlissError>
     where
         F: Fn(String, String, String, ReplyTone) -> Fut,
-        Fut: Future<Output = Result<ProviderTranslation, GlossaError>>,
+        Fut: Future<Output = Result<ProviderTranslation, GlissError>>,
     {
         self.translate_with_langs_and_glossary_runner(
             req,
@@ -626,13 +626,13 @@ impl TranslatorService {
         secondary_target_lang: &str,
         custom_glossary: &[GlossaryRule],
         runner: F,
-    ) -> Result<TranslateResponse, GlossaError>
+    ) -> Result<TranslateResponse, GlissError>
     where
         F: Fn(String, String, String, ReplyTone) -> Fut,
-        Fut: Future<Output = Result<ProviderTranslation, GlossaError>>,
+        Fut: Future<Output = Result<ProviderTranslation, GlissError>>,
     {
         if req.text.trim().is_empty() {
-            return Err(GlossaError::new(
+            return Err(GlissError::new(
                 ErrorCode::EmptyInput,
                 "Text to translate cannot be empty.",
             ));
@@ -640,7 +640,7 @@ impl TranslatorService {
 
         let cleaned = sanitizer::clean_source_text(&req.text);
         if cleaned.trim().is_empty() {
-            return Err(GlossaError::new(
+            return Err(GlissError::new(
                 ErrorCode::EmptyInput,
                 "Text to translate cannot be empty.",
             ));
@@ -921,14 +921,14 @@ async fn run_cancellable<Fut>(
     token: &CancellationToken,
     req_id: u64,
     provider_fut: Fut,
-) -> Result<ProviderTranslation, GlossaError>
+) -> Result<ProviderTranslation, GlissError>
 where
-    Fut: Future<Output = Result<ProviderTranslation, GlossaError>>,
+    Fut: Future<Output = Result<ProviderTranslation, GlissError>>,
 {
     let raw_output = tokio::select! {
         biased;
         () = token.cancelled() => {
-            return Err(GlossaError::new(
+            return Err(GlissError::new(
                 ErrorCode::Cancelled,
                 format!("Translation request {req_id} was cancelled."),
             ));
@@ -937,7 +937,7 @@ where
     };
 
     if token.is_cancelled() {
-        return Err(GlossaError::new(
+        return Err(GlissError::new(
             ErrorCode::Cancelled,
             format!("Translation request {req_id} was cancelled."),
         ));

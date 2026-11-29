@@ -5,8 +5,8 @@ import {
   type AppConfig,
   type DueReviewPayload,
   type EdgeDockConfig,
-  type GlossaError,
-  type GlossaErrorCode,
+  type GlissError,
+  type GlissErrorCode,
   type ImportWordbookResult,
   type InspectWordResponse,
   type MasteryFilter,
@@ -25,7 +25,7 @@ const MAX_WORDBOOK_TERM_CHARS = 240;
 const DEFAULT_WORDBOOK_PAGE_SIZE = 25;
 const MAX_WORDBOOK_PAGE_SIZE = 300;
 
-const VALID_ERROR_CODES: ReadonlySet<GlossaErrorCode> = new Set([
+const VALID_ERROR_CODES: ReadonlySet<GlissErrorCode> = new Set([
   "EMPTY_INPUT",
   "INVALID_INPUT",
   "CANCELLED",
@@ -43,12 +43,12 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
 }
 
-function isGlossaErrorCode(value: unknown): value is GlossaErrorCode {
-  return typeof value === "string" && VALID_ERROR_CODES.has(value as GlossaErrorCode);
+function isGlissErrorCode(value: unknown): value is GlissErrorCode {
+  return typeof value === "string" && VALID_ERROR_CODES.has(value as GlissErrorCode);
 }
 
-export function normalizeGlossaError(err: unknown): GlossaError {
-  if (isRecord(err) && isGlossaErrorCode(err.code) && typeof err.message === "string") {
+export function normalizeGlissError(err: unknown): GlissError {
+  if (isRecord(err) && isGlissErrorCode(err.code) && typeof err.message === "string") {
     return { code: err.code, message: err.message };
   }
   if (err instanceof Error) {
@@ -215,14 +215,14 @@ function detectMockScriptLang(text: string): string | null {
 function buildMockTranslation(req: TranslateRequest): TranslateResponse {
   const trimmed = req.text.trim();
   if (trimmed.length === 0) {
-    const err: GlossaError = {
+    const err: GlissError = {
       code: "EMPTY_INPUT",
       message: "Source text cannot be empty.",
     };
     throw err;
   }
   if (mockState.cancelledReqIds.has(req.reqId)) {
-    const err: GlossaError = {
+    const err: GlissError = {
       code: "CANCELLED",
       message: "Translation request was cancelled.",
     };
@@ -356,7 +356,7 @@ function mockSaveWord(
   const cleanedTerm = truncateCodepoints(term.trim(), MAX_WORDBOOK_TERM_CHARS);
   const cleanedMeaning = meaning.trim();
   if (cleanedTerm.length === 0 || cleanedMeaning.length === 0) {
-    const err: GlossaError = {
+    const err: GlissError = {
       code: "INVALID_INPUT",
       message: "Term and meaning are required.",
     };
@@ -448,7 +448,7 @@ function mockGetDueReviewCards(limit = 20): DueReviewPayload {
 
 function mockSubmitWordReview(id: number, rating: ReviewRating): WordEntry {
   if (!Number.isInteger(id) || id <= 0) {
-    const err: GlossaError = {
+    const err: GlissError = {
       code: "INVALID_INPUT",
       message: `Word id ${id} is not valid.`,
     };
@@ -456,7 +456,7 @@ function mockSubmitWordReview(id: number, rating: ReviewRating): WordEntry {
   }
   const idx = mockState.words.findIndex((entry) => entry.id === id);
   if (idx < 0) {
-    const err: GlossaError = {
+    const err: GlissError = {
       code: "NOT_FOUND",
       message: `Word entry ${id} was not found.`,
     };
@@ -562,7 +562,7 @@ function mockListWordbookLanguages(): string[] {
 function mockUpdateWordNotes(id: number, notes: string, tags: string): WordEntry {
   const idx = mockState.words.findIndex((entry) => entry.id === id);
   if (idx < 0) {
-    const err: GlossaError = {
+    const err: GlissError = {
       code: "NOT_FOUND",
       message: `Word entry ${id} was not found.`,
     };
@@ -632,7 +632,7 @@ function mockImportWordbookJson(rawJson: string): ImportWordbookResult {
   try {
     parsed = JSON.parse(rawJson);
   } catch {
-    const err: GlossaError = {
+    const err: GlissError = {
       code: "INVALID_INPUT",
       message: "Invalid Wordbook JSON payload.",
     };
@@ -646,7 +646,7 @@ function mockImportWordbookJson(rawJson: string): ImportWordbookResult {
       ? (parsed as { items: unknown[] }).items
       : null;
   if (rows === null) {
-    const err: GlossaError = {
+    const err: GlissError = {
       code: "INVALID_INPUT",
       message: "Wordbook JSON must be an array or an object with items.",
     };
@@ -657,7 +657,7 @@ function mockImportWordbookJson(rawJson: string): ImportWordbookResult {
   let updated = 0;
   for (const item of rows) {
     if (typeof item !== "object" || item === null) {
-      const err: GlossaError = {
+      const err: GlissError = {
         code: "INVALID_INPUT",
         message: "Wordbook import entry must be an object.",
       };
@@ -667,7 +667,7 @@ function mockImportWordbookJson(rawJson: string): ImportWordbookResult {
     const term = typeof rec.term === "string" ? rec.term.trim() : "";
     const meaning = typeof rec.meaning === "string" ? rec.meaning.trim() : "";
     if (term === "" || meaning === "") {
-      const err: GlossaError = {
+      const err: GlissError = {
         code: "INVALID_INPUT",
         message: "Imported words must include non-empty term and meaning.",
       };
@@ -713,7 +713,7 @@ function mockImportWordbookJson(rawJson: string): ImportWordbookResult {
 function mockDeleteWord(id: number): void {
   const idx = mockState.words.findIndex((entry) => entry.id === id);
   if (idx < 0) {
-    const err: GlossaError = {
+    const err: GlissError = {
       code: "NOT_FOUND",
       message: `Word entry ${id} was not found.`,
     };
@@ -724,7 +724,7 @@ function mockDeleteWord(id: number): void {
 
 function mockBulkDeleteWords(ids: number[]): number {
   if (ids.length === 0) {
-    const err: GlossaError = {
+    const err: GlissError = {
       code: "INVALID_INPUT",
       message: "At least one word id is required for bulk deletion.",
     };
@@ -732,7 +732,7 @@ function mockBulkDeleteWords(ids: number[]): number {
   }
   for (const id of ids) {
     if (!Number.isInteger(id) || id <= 0) {
-      const err: GlossaError = {
+      const err: GlissError = {
         code: "INVALID_INPUT",
         message: `Word id ${id} is not valid.`,
       };
@@ -749,7 +749,7 @@ async function runIpc<T>(command: string, args?: Record<string, unknown>): Promi
   try {
     return await invoke<T>(command, args);
   } catch (err) {
-    throw normalizeGlossaError(err);
+    throw normalizeGlissError(err);
   }
 }
 
@@ -768,7 +768,7 @@ export async function inspectWord(
   if (!isTauriRuntime()) {
     const clean = word.trim();
     if (clean.length === 0) {
-      const err: GlossaError = {
+      const err: GlissError = {
         code: "EMPTY_INPUT",
         message: "Word cannot be empty.",
       };
@@ -807,7 +807,7 @@ export async function copyCleanText(text: string): Promise<void> {
   if (!isTauriRuntime()) {
     const trimmed = text.trim();
     if (trimmed.length === 0) {
-      const err: GlossaError = {
+      const err: GlissError = {
         code: "EMPTY_INPUT",
         message: "Cannot copy empty text.",
       };

@@ -1,4 +1,4 @@
-//! Lightweight persistence for `%APPDATA%\Glossa\config.json`.
+//! Lightweight persistence for `%APPDATA%\Gliss\config.json`.
 //!
 //! Writes are atomic: the payload is written to `config.json.tmp`, flushed to disk, then renamed
 //! over `config.json`. A missing file yields defaults. A corrupt file is moved aside to
@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-pub const CONFIG_DIR_NAME: &str = "Glossa";
+pub const CONFIG_DIR_NAME: &str = "Gliss";
 pub const CONFIG_FILE_NAME: &str = "config.json";
 
 pub const DOCK_Y_RATIO_MIN: f64 = 0.05;
@@ -33,7 +33,7 @@ pub struct GlossaryRule {
     pub replacement: String,
 }
 
-/// Metadata for a curated translation language supported by Glossa.
+/// Metadata for a curated translation language supported by Gliss.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SupportedLanguageSpec {
     pub code: &'static str,
@@ -135,7 +135,7 @@ pub const SUPPORTED_LANGUAGES: &[SupportedLanguageSpec] = &[
     },
 ];
 
-/// Normalizes a language code into Glossa's canonical code (or `None` if unsupported).
+/// Normalizes a language code into Gliss's canonical code (or `None` if unsupported).
 pub fn normalize_language_code(raw: &str, allow_auto: bool) -> Option<String> {
     let trimmed = raw.trim().replace('_', "-");
     if trimmed.is_empty() {
@@ -615,7 +615,7 @@ pub fn clamp_dock_y_ratio(ratio: f64) -> f64 {
 
 #[derive(Debug, thiserror::Error)]
 pub enum ConfigError {
-    #[error("APPDATA is not set, so the Glossa config folder cannot be located")]
+    #[error("APPDATA is not set, so the Gliss config folder cannot be located")]
     MissingAppData,
     #[error("config file I/O failed at {path}: {source}")]
     Io {
@@ -653,7 +653,7 @@ impl ConfigStore {
         Self { path }
     }
 
-    /// `%APPDATA%\Glossa\config.json`.
+    /// `%APPDATA%\Gliss\config.json`.
     pub fn from_env() -> Result<Self, ConfigError> {
         let app_data = std::env::var_os("APPDATA").ok_or(ConfigError::MissingAppData)?;
         Ok(Self::new(
@@ -894,7 +894,7 @@ mod tests {
     }
 
     #[test]
-    fn from_env_points_at_appdata_glossa_config() {
+    fn from_env_points_at_appdata_gliss_config() {
         let Ok(store) = ConfigStore::from_env() else {
             return;
         };
@@ -966,11 +966,11 @@ mod tests {
     fn custom_glossary_sanitizes_deduplicates_and_caps_at_200_rules() {
         let mut raw_rules = vec![
             GlossaryRule {
-                term: "  Glossa   Engine  ".to_owned(),
-                replacement: " Glossa Core ".to_owned(),
+                term: "  Gliss   Engine  ".to_owned(),
+                replacement: " Gliss Core ".to_owned(),
             },
             GlossaryRule {
-                term: "glossa engine".to_owned(),
+                term: "gliss engine".to_owned(),
                 replacement: "DuplicateIgnored".to_owned(),
             },
             GlossaryRule {
@@ -992,7 +992,7 @@ mod tests {
         .sanitized();
 
         assert_eq!(cfg.custom_glossary.len(), MAX_CUSTOM_GLOSSARY_RULES);
-        assert_eq!(cfg.custom_glossary[0].term, "Glossa Engine");
-        assert_eq!(cfg.custom_glossary[0].replacement, "Glossa Core");
+        assert_eq!(cfg.custom_glossary[0].term, "Gliss Engine");
+        assert_eq!(cfg.custom_glossary[0].replacement, "Gliss Core");
     }
 }

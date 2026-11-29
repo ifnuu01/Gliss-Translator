@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Glossa",
+  "productName": "Gliss",
   "version": "0.1.0",
-  "identifier": "app.glossa.desktop",
+  "identifier": "app.gliss.desktop",
   "build": {
     "beforeDevCommand": "npm run dev",
     "devUrl": "http://localhost:1420",
@@ -14,7 +14,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "Glossa",
+        "title": "Gliss",
         "width": 680,
         "height": 340,
         "minWidth": 500,
@@ -31,10 +31,10 @@
       }
     ],
     "trayIcon": {
-      "id": "glossa-tray",
+      "id": "gliss-tray",
       "iconPath": "icons/32x32.png",
       "iconAsTemplate": false,
-      "tooltip": "Glossa"
+      "tooltip": "Gliss"
     },
     "security": {
       "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' ipc: http://ipc.localhost"

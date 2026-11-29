@@ -1,18 +1,18 @@
-//! Native Win32 UTF-16 (`CF_UNICODETEXT`) clipboard writer for `glossa-native`.
+//! Native Win32 UTF-16 (`CF_UNICODETEXT`) clipboard writer for `gliss-native`.
 
-use glossa_core::ipc::GlossaError;
-use glossa_core::platform::extractor::copy_clean_text;
+use gliss_core::ipc::GlissError;
+use gliss_core::platform::extractor::copy_clean_text;
 
 /// Copies clean plain UTF-16 text (`CF_UNICODETEXT`) to the Windows clipboard using
-/// `OpenClipboard` / `EmptyClipboard` / `SetClipboardData` via `glossa-core`.
-pub fn copy_text(text: &str) -> Result<(), GlossaError> {
+/// `OpenClipboard` / `EmptyClipboard` / `SetClipboardData` via `gliss-core`.
+pub fn copy_text(text: &str) -> Result<(), GlissError> {
     copy_clean_text(text)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use glossa_core::ipc::ErrorCode;
+    use gliss_core::ipc::ErrorCode;
 
     #[test]
     fn empty_or_whitespace_text_is_rejected() {

@@ -49,7 +49,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
-use crate::ipc::{ErrorCode, GlossaError};
+use crate::ipc::{ErrorCode, GlissError};
 
 /// Standard DIP height of the Selection Mini-Capsule pill.
 pub const CAPSULE_HEIGHT_DIP: i32 = 34;
@@ -706,11 +706,11 @@ impl Drop for OwnedHwnd {
 struct OwnedMemDc(HDC);
 
 impl OwnedMemDc {
-    fn create() -> Result<Self, GlossaError> {
+    fn create() -> Result<Self, GlissError> {
         // SAFETY: Passing None creates a memory DC compatible with the primary screen.
         let dc = unsafe { CreateCompatibleDC(None) };
         if dc.is_invalid() || dc.0.is_null() {
-            return Err(GlossaError::new(
+            return Err(GlissError::new(
                 ErrorCode::Platform,
                 "CreateCompatibleDC failed for Selection Mini-Capsule.",
             ));
@@ -741,7 +741,7 @@ struct OwnedDib {
 }
 
 impl OwnedDib {
-    fn create(hdc: HDC, width: i32, height: i32) -> Result<Self, GlossaError> {
+    fn create(hdc: HDC, width: i32, height: i32) -> Result<Self, GlissError> {
         let bmi = BITMAPINFO {
             bmiHeader: BITMAPINFOHEADER {
                 biSize: size_of::<BITMAPINFOHEADER>() as u32,
@@ -758,7 +758,7 @@ impl OwnedDib {
         // SAFETY: `bmi` is properly initialized and `bits` receives the allocated DIB buffer.
         let bitmap = unsafe { CreateDIBSection(hdc, &bmi, DIB_RGB_COLORS, &mut bits, None, 0) }
             .map_err(|err| {
-                GlossaError::new(
+                GlissError::new(
                     ErrorCode::Platform,
                     format!("CreateDIBSection failed for Selection Mini-Capsule: {err}"),
                 )
@@ -766,7 +766,7 @@ impl OwnedDib {
         if bits.is_null() {
             // SAFETY: Free bitmap if Windows failed to return a valid pixel pointer.
             let _ = unsafe { DeleteObject(bitmap) };
-            return Err(GlossaError::new(
+            return Err(GlissError::new(
                 ErrorCode::Platform,
                 "CreateDIBSection returned a null pixel pointer.",
             ));
@@ -822,7 +822,7 @@ impl Drop for SelectedGdiObject {
 struct OwnedFont(HFONT);
 
 impl OwnedFont {
-    fn create(height_px: i32, weight: i32) -> Result<Self, GlossaError> {
+    fn create(height_px: i32, weight: i32) -> Result<Self, GlissError> {
         // SAFETY: Creating a standard Segoe UI GDI font for anti-aliased alpha-mask text rendering.
         let font = unsafe {
             CreateFontW(
@@ -843,7 +843,7 @@ impl OwnedFont {
             )
         };
         if font.is_invalid() || font.0.is_null() {
-            return Err(GlossaError::new(
+            return Err(GlissError::new(
                 ErrorCode::Platform,
                 "CreateFontW failed for Selection Mini-Capsule.",
             ));
@@ -877,7 +877,7 @@ fn draw_premultiplied_text(
     font: &OwnedFont,
     color_rgb: (u8, u8, u8),
     centered: bool,
-) -> Result<(), GlossaError> {
+) -> Result<(), GlissError> {
     let box_w = (rect.right - rect.left).max(1);
     let box_h = (rect.bottom - rect.top).max(1);
 
@@ -952,7 +952,7 @@ fn render_capsule_layered(
     dpi: u32,
     hover: CapsuleHitZone,
     save_state: SaveButtonState,
-) -> Result<(), GlossaError> {
+) -> Result<(), GlissError> {
     let mem_dc = OwnedMemDc::create()?;
     let mut dib = OwnedDib::create(mem_dc.raw(), layout.width, layout.height)?;
     let _sel_bmp = SelectedGdiObject::select(mem_dc.raw(), HGDIOBJ(dib.bitmap.0));
@@ -1043,7 +1043,7 @@ fn render_capsule_layered(
         )
     }
     .map_err(|err| {
-        GlossaError::new(
+        GlissError::new(
             ErrorCode::Platform,
             format!("UpdateLayeredWindow failed for Selection Mini-Capsule: {err}"),
         )
@@ -1382,14 +1382,14 @@ pub struct MiniCapsuleHandle {
 
 impl MiniCapsuleHandle {
     /// Spawns the Selection Mini-Capsule layered window on its own dedicated UI thread.
-    pub fn spawn(action_tx: Sender<CapsuleAction>) -> Result<Self, GlossaError> {
+    pub fn spawn(action_tx: Sender<CapsuleAction>) -> Result<Self, GlissError> {
         let (cmd_tx, cmd_rx) = mpsc::channel::<CapsuleCommand>();
-        let (ready_tx, ready_rx) = mpsc::channel::<Result<isize, GlossaError>>();
+        let (ready_tx, ready_rx) = mpsc::channel::<Result<isize, GlissError>>();
 
         let join_handle = thread::Builder::new()
-            .name("glossa-mini-capsule".to_owned())
+            .name("gliss-mini-capsule".to_owned())
             .spawn(move || {
-                let class_name = w!("GlossaSelectionMiniCapsuleClass");
+                let class_name = w!("GlissSelectionMiniCapsuleClass");
                 let wc = WNDCLASSEXW {
                     cbSize: size_of::<WNDCLASSEXW>() as u32,
                     lpfnWndProc: Some(capsule_wnd_proc),
@@ -1407,7 +1407,7 @@ impl MiniCapsuleHandle {
                     CreateWindowExW(
                         ex_style,
                         class_name,
-                        w!("Glossa Selection Capsule"),
+                        w!("Gliss Selection Capsule"),
                         WS_POPUP,
                         0,
                         0,
@@ -1421,7 +1421,7 @@ impl MiniCapsuleHandle {
                 } {
                     Ok(h) => h,
                     Err(err) => {
-                        let _ = ready_tx.send(Err(GlossaError::new(
+                        let _ = ready_tx.send(Err(GlissError::new(
                             ErrorCode::Platform,
                             format!("CreateWindowExW failed for Selection Mini-Capsule: {err}"),
                         )));
@@ -1478,14 +1478,14 @@ impl MiniCapsuleHandle {
                 drop(owned_hwnd);
             })
             .map_err(|err| {
-                GlossaError::new(
+                GlissError::new(
                     ErrorCode::Platform,
                     format!("Failed to spawn Selection Mini-Capsule thread: {err}"),
                 )
             })?;
 
         let hwnd_raw = ready_rx.recv().map_err(|_| {
-            GlossaError::new(
+            GlissError::new(
                 ErrorCode::Platform,
                 "Selection Mini-Capsule thread exited before window creation.",
             )

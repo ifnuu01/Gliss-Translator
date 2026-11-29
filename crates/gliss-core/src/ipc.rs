@@ -28,8 +28,8 @@ use crate::wordbook::{
 
 /// Windows Run registry subkey under `HKEY_CURRENT_USER` for `Open at Login`.
 pub const RUN_REGISTRY_SUBKEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
-/// Windows Run registry value name for Glossa autostart.
-pub const RUN_REGISTRY_VALUE_NAME: &str = "Glossa";
+/// Windows Run registry value name for Gliss autostart.
+pub const RUN_REGISTRY_VALUE_NAME: &str = "Gliss";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -210,7 +210,7 @@ pub struct WordbookPayload {
     pub has_more: bool,
 }
 
-/// Mirrors `GlossaErrorCode` in `src/lib/types.ts`.
+/// Mirrors `GlissErrorCode` in `src/lib/types.ts`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum ErrorCode {
@@ -227,15 +227,15 @@ pub enum ErrorCode {
     Internal,
 }
 
-/// Serialized as `{ "code": "...", "message": "..." }`, the shape `normalizeGlossaError` accepts.
+/// Serialized as `{ "code": "...", "message": "..." }`, the shape `normalizeGlissError` accepts.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, thiserror::Error)]
 #[error("{message}")]
-pub struct GlossaError {
+pub struct GlissError {
     pub code: ErrorCode,
     pub message: String,
 }
 
-impl GlossaError {
+impl GlissError {
     pub fn new(code: ErrorCode, message: impl Into<String>) -> Self {
         Self {
             code,
@@ -244,16 +244,16 @@ impl GlossaError {
     }
 }
 
-impl From<ConfigError> for GlossaError {
+impl From<ConfigError> for GlissError {
     fn from(err: ConfigError) -> Self {
         Self::new(ErrorCode::Config, err.to_string())
     }
 }
 
 /// Validates that `value` is non-empty after trimming whitespace.
-pub fn require_text(value: &str, what: &str) -> Result<(), GlossaError> {
+pub fn require_text(value: &str, what: &str) -> Result<(), GlissError> {
     if value.trim().is_empty() {
-        return Err(GlossaError::new(
+        return Err(GlissError::new(
             ErrorCode::EmptyInput,
             format!("{what} cannot be empty."),
         ));
@@ -295,11 +295,11 @@ impl Drop for OwnedRegKey {
     }
 }
 
-/// Synchronizes `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\Glossa` for `Open at Login`.
+/// Synchronizes `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\Gliss` for `Open at Login`.
 pub fn sync_open_at_login_registry(
     enabled: bool,
     exe_override: Option<&Path>,
-) -> Result<(), GlossaError> {
+) -> Result<(), GlissError> {
     let subkey = to_utf16_nul(RUN_REGISTRY_SUBKEY);
     let value_name = to_utf16_nul(RUN_REGISTRY_VALUE_NAME);
     let mut hkey = HKEY::default();
@@ -319,7 +319,7 @@ pub fn sync_open_at_login_registry(
         )
     };
     if open_status != ERROR_SUCCESS {
-        return Err(GlossaError::new(
+        return Err(GlissError::new(
             ErrorCode::Platform,
             format!(
                 "Failed to open Windows startup registry key (error {}).",
@@ -333,9 +333,9 @@ pub fn sync_open_at_login_registry(
         let exe_path = match exe_override {
             Some(p) => p.to_path_buf(),
             None => std::env::current_exe().map_err(|err| {
-                GlossaError::new(
+                GlissError::new(
                     ErrorCode::Platform,
-                    format!("Failed to resolve Glossa executable path: {err}"),
+                    format!("Failed to resolve Gliss executable path: {err}"),
                 )
             })?,
         };
@@ -356,22 +356,22 @@ pub fn sync_open_at_login_registry(
             )
         };
         if set_status != ERROR_SUCCESS {
-            return Err(GlossaError::new(
+            return Err(GlissError::new(
                 ErrorCode::Platform,
                 format!(
-                    "Failed to register Glossa Open at Login entry (error {}).",
+                    "Failed to register Gliss Open at Login entry (error {}).",
                     set_status.0
                 ),
             ));
         }
     } else {
-        // SAFETY: Removes Glossa value from HKCU Run; missing entry is treated as success.
+        // SAFETY: Removes Gliss value from HKCU Run; missing entry is treated as success.
         let del_status = unsafe { RegDeleteValueW(key_guard.0, PCWSTR(value_name.as_ptr())) };
         if del_status != ERROR_SUCCESS && del_status != ERROR_FILE_NOT_FOUND {
-            return Err(GlossaError::new(
+            return Err(GlissError::new(
                 ErrorCode::Platform,
                 format!(
-                    "Failed to remove Glossa Open at Login entry (error {}).",
+                    "Failed to remove Gliss Open at Login entry (error {}).",
                     del_status.0
                 ),
             ));
@@ -395,14 +395,14 @@ impl AppState {
     #[allow(dead_code)]
     pub fn new(store: ConfigStore, initial: AppConfig) -> Self {
         let wordbook = WordbookDb::open_in_memory().unwrap_or_else(|err| {
-            panic!("Glossa failed to initialize in-memory wordbook fallback: {err}")
+            panic!("Gliss failed to initialize in-memory wordbook fallback: {err}")
         });
         Self::with_wordbook(store, initial, wordbook)
     }
 
     fn with_wordbook(store: ConfigStore, initial: AppConfig, wordbook: WordbookDb) -> Self {
         let translator = TranslatorService::new()
-            .unwrap_or_else(|err| panic!("Glossa failed to initialize translator service: {err}"));
+            .unwrap_or_else(|err| panic!("Gliss failed to initialize translator service: {err}"));
         Self {
             store,
             config: Mutex::new(initial),
@@ -413,11 +413,11 @@ impl AppState {
         }
     }
 
-    /// Loads `%APPDATA%\Glossa\config.json` and `%APPDATA%\Glossa\wordbook.db`, falling back to
+    /// Loads `%APPDATA%\Gliss\config.json` and `%APPDATA%\Gliss\wordbook.db`, falling back to
     /// temporary locations on any failure so the app always starts cleanly.
     pub fn from_env() -> Self {
         let store = ConfigStore::from_env().unwrap_or_else(|err| {
-            eprintln!("Glossa: {err}; using a temporary config location");
+            eprintln!("Gliss: {err}; using a temporary config location");
             ConfigStore::new(
                 std::env::temp_dir()
                     .join(CONFIG_DIR_NAME)
@@ -425,12 +425,12 @@ impl AppState {
             )
         });
         let wordbook = WordbookDb::from_env().unwrap_or_else(|err| {
-            eprintln!("Glossa: {err}; using a temporary wordbook location");
+            eprintln!("Gliss: {err}; using a temporary wordbook location");
             let temp_db = std::env::temp_dir()
                 .join(CONFIG_DIR_NAME)
                 .join(WORDBOOK_FILE_NAME);
             WordbookDb::open(temp_db).unwrap_or_else(|inner| {
-                eprintln!("Glossa: {inner}; falling back to in-memory wordbook");
+                eprintln!("Gliss: {inner}; falling back to in-memory wordbook");
                 WordbookDb::open_in_memory().expect("in-memory wordbook")
             })
         });
@@ -451,7 +451,7 @@ impl AppState {
         match store.load() {
             Ok(LoadOutcome::RecoveredFromCorrupt(cfg)) => {
                 eprintln!(
-                    "Glossa: {} was unreadable; moved it to {} and loaded defaults",
+                    "Gliss: {} was unreadable; moved it to {} and loaded defaults",
                     store.path().display(),
                     store.corrupt_backup_path().display()
                 );
@@ -459,7 +459,7 @@ impl AppState {
             }
             Ok(outcome) => outcome.into_config(),
             Err(err) => {
-                eprintln!("Glossa: {err}; loading defaults");
+                eprintln!("Gliss: {err}; loading defaults");
                 AppConfig::default()
             }
         }
@@ -496,7 +496,7 @@ impl AppState {
     /// Persists first, then updates memory, holding the lock so concurrent saves never interleave
     /// on the shared `.tmp` file. Skips redundant disk writes when the sanitized config matches
     /// the in-memory state.
-    pub fn replace_config(&self, next: &AppConfig) -> Result<AppConfig, GlossaError> {
+    pub fn replace_config(&self, next: &AppConfig) -> Result<AppConfig, GlissError> {
         let mut guard = self.lock_config();
         let sanitized = next.sanitized();
         if *guard == sanitized {
@@ -507,7 +507,7 @@ impl AppState {
         Ok(saved)
     }
 
-    pub fn update_edge_dock(&self, dock: &EdgeDockConfig) -> Result<EdgeDockConfig, GlossaError> {
+    pub fn update_edge_dock(&self, dock: &EdgeDockConfig) -> Result<EdgeDockConfig, GlissError> {
         let mut guard = self.lock_config();
         let sanitized_dock = dock.sanitized();
         if guard.edge_dock == sanitized_dock {
@@ -562,7 +562,7 @@ impl AppState {
         }
     }
 
-    pub async fn translate_request(&self, req: TranslateRequest) -> Result<TranslateResponse, GlossaError> {
+    pub async fn translate_request(&self, req: TranslateRequest) -> Result<TranslateResponse, GlissError> {
         require_text(&req.text, "Text to translate")?;
         let snapshot = self.config_snapshot();
         let direction_locked = req.direction_locked;
@@ -582,7 +582,7 @@ impl AppState {
         word: &str,
         source_lang: Option<&str>,
         target_lang: Option<&str>,
-    ) -> Result<InspectWordResponse, GlossaError> {
+    ) -> Result<InspectWordResponse, GlissError> {
         require_text(word, "Word")?;
         let snapshot = self.config_snapshot();
         let src = source_lang
@@ -609,7 +609,7 @@ impl AppState {
         meaning: &str,
         phonetic: Option<&str>,
         pos: Option<&str>,
-    ) -> Result<WordEntry, GlossaError> {
+    ) -> Result<WordEntry, GlissError> {
         self.save_word_with_langs(term, meaning, phonetic, pos, None, None)
     }
 
@@ -621,7 +621,7 @@ impl AppState {
         pos: Option<&str>,
         source_lang: Option<&str>,
         target_lang: Option<&str>,
-    ) -> Result<WordEntry, GlossaError> {
+    ) -> Result<WordEntry, GlissError> {
         self.save_word_full(term, meaning, phonetic, pos, source_lang, target_lang, None)
     }
 
@@ -635,7 +635,7 @@ impl AppState {
         source_lang: Option<&str>,
         target_lang: Option<&str>,
         example_sentence: Option<&str>,
-    ) -> Result<WordEntry, GlossaError> {
+    ) -> Result<WordEntry, GlissError> {
         require_text(term, "Word")?;
         let resolved_source = source_lang
             .and_then(|s| normalize_language_code(s, false))
@@ -660,7 +660,7 @@ impl AppState {
         filter: WordbookFilter,
         limit: Option<usize>,
         offset: Option<usize>,
-    ) -> Result<WordbookPayload, GlossaError> {
+    ) -> Result<WordbookPayload, GlissError> {
         self.query_wordbook_filtered(query, filter, limit, offset, None, MasteryFilter::All)
     }
 
@@ -672,7 +672,7 @@ impl AppState {
         offset: Option<usize>,
         lang_filter: Option<&str>,
         mastery_filter: MasteryFilter,
-    ) -> Result<WordbookPayload, GlossaError> {
+    ) -> Result<WordbookPayload, GlissError> {
         let clamped_limit = limit
             .unwrap_or(DEFAULT_WORDBOOK_PAGE_SIZE)
             .clamp(1, WORDBOOK_QUERY_LIMIT);
@@ -687,7 +687,7 @@ impl AppState {
         )
     }
 
-    pub fn list_wordbook_languages(&self) -> Result<Vec<String>, GlossaError> {
+    pub fn list_wordbook_languages(&self) -> Result<Vec<String>, GlissError> {
         self.wordbook().list_wordbook_languages()
     }
 
@@ -696,29 +696,29 @@ impl AppState {
         id: i64,
         notes: &str,
         tags: &str,
-    ) -> Result<WordEntry, GlossaError> {
+    ) -> Result<WordEntry, GlissError> {
         self.wordbook().update_word_notes(id, notes, tags)
     }
 
-    pub fn query_study_pulse(&self) -> Result<StudyPulse, GlossaError> {
+    pub fn query_study_pulse(&self) -> Result<StudyPulse, GlissError> {
         self.wordbook().query_study_pulse()
     }
 
-    pub fn export_anki_tsv(&self) -> Result<String, GlossaError> {
+    pub fn export_anki_tsv(&self) -> Result<String, GlissError> {
         self.wordbook().export_anki_tsv()
     }
 
-    pub fn export_wordbook_json(&self) -> Result<String, GlossaError> {
+    pub fn export_wordbook_json(&self) -> Result<String, GlissError> {
         self.wordbook().export_wordbook_json()
     }
 
-    pub fn import_wordbook_json(&self, json: &str) -> Result<ImportWordbookResult, GlossaError> {
+    pub fn import_wordbook_json(&self, json: &str) -> Result<ImportWordbookResult, GlissError> {
         self.wordbook().import_wordbook_json(json)
     }
 
-    pub fn delete_word_checked(&self, id: i64) -> Result<(), GlossaError> {
+    pub fn delete_word_checked(&self, id: i64) -> Result<(), GlissError> {
         if id <= 0 {
-            return Err(GlossaError::new(
+            return Err(GlissError::new(
                 ErrorCode::InvalidInput,
                 format!("Word id {id} is not valid."),
             ));
@@ -726,7 +726,7 @@ impl AppState {
         self.wordbook().delete_word(id)
     }
 
-    pub fn get_due_review_cards(&self, limit: Option<usize>) -> Result<DueReviewPayload, GlossaError> {
+    pub fn get_due_review_cards(&self, limit: Option<usize>) -> Result<DueReviewPayload, GlissError> {
         let clamped_limit = limit.unwrap_or(20).clamp(1, WORDBOOK_QUERY_LIMIT);
         self.wordbook().get_due_review_cards(clamped_limit)
     }
@@ -735,11 +735,11 @@ impl AppState {
         &self,
         id: i64,
         rating: ReviewRating,
-    ) -> Result<WordEntry, GlossaError> {
+    ) -> Result<WordEntry, GlissError> {
         self.wordbook().submit_word_review(id, rating)
     }
 
-    pub fn save_config_with_sync(&self, config: &AppConfig) -> Result<AppConfig, GlossaError> {
+    pub fn save_config_with_sync(&self, config: &AppConfig) -> Result<AppConfig, GlissError> {
         self.save_config_with_registry_sync(config, |enabled| {
             sync_open_at_login_registry(enabled, None)
         })
@@ -749,12 +749,12 @@ impl AppState {
         &self,
         config: &AppConfig,
         sync_registry: F,
-    ) -> Result<AppConfig, GlossaError>
+    ) -> Result<AppConfig, GlissError>
     where
-        F: FnOnce(bool) -> Result<(), GlossaError>,
+        F: FnOnce(bool) -> Result<(), GlissError>,
     {
         if let Err(msg) = config.shortcuts.validate() {
-            return Err(GlossaError::new(ErrorCode::InvalidInput, msg));
+            return Err(GlissError::new(ErrorCode::InvalidInput, msg));
         }
 
         let mut normalized = config.clone();
@@ -789,7 +789,7 @@ impl AppState {
         tech_safe: Option<bool>,
         default_direction: Option<Direction>,
         default_tone: Option<ReplyTone>,
-    ) -> Result<AppConfig, GlossaError> {
+    ) -> Result<AppConfig, GlissError> {
         self.patch_translate_preferences_ext(
             tech_safe,
             default_direction,
@@ -811,7 +811,7 @@ impl AppState {
         target_lang: Option<String>,
         secondary_target_lang: Option<String>,
         recent_languages: Option<Vec<String>>,
-    ) -> Result<AppConfig, GlossaError> {
+    ) -> Result<AppConfig, GlissError> {
         let mut guard = self.lock_config();
         let mut next = guard.clone();
         if let Some(ts) = tech_safe {
@@ -912,7 +912,7 @@ mod tests {
 
     #[test]
     fn error_serializes_to_frontend_shape() {
-        let err = GlossaError::new(ErrorCode::ElevatedWindowRestricted, "Run Snap OCR instead.");
+        let err = GlissError::new(ErrorCode::ElevatedWindowRestricted, "Run Snap OCR instead.");
         assert_eq!(
             serde_json::to_value(&err).expect("serialize"),
             json!({ "code": "ELEVATED_WINDOW_RESTRICTED", "message": "Run Snap OCR instead." })
@@ -1166,15 +1166,15 @@ mod tests {
 
     #[test]
     fn autostart_command_quotes_executable_path_cleanly() {
-        let path = PathBuf::from(r"C:\Users\rivol\AppData\Local\Glossa\glossa.exe");
+        let path = PathBuf::from(r"C:\Users\rivol\AppData\Local\Gliss\gliss.exe");
         assert_eq!(
             format_autostart_command(&path),
-            r#""C:\Users\rivol\AppData\Local\Glossa\glossa.exe""#
+            r#""C:\Users\rivol\AppData\Local\Gliss\gliss.exe""#
         );
-        let already_quoted = PathBuf::from(r#""C:\Program Files\Glossa\glossa.exe""#);
+        let already_quoted = PathBuf::from(r#""C:\Program Files\Gliss\gliss.exe""#);
         assert_eq!(
             format_autostart_command(&already_quoted),
-            r#""C:\Program Files\Glossa\glossa.exe""#
+            r#""C:\Program Files\Gliss\gliss.exe""#
         );
     }
 
@@ -1196,7 +1196,7 @@ mod tests {
         fail_reg.open_at_login = true;
         let reg_err = state
             .save_config_with_registry_sync(&fail_reg, |_| {
-                Err(GlossaError::new(ErrorCode::Platform, "registry denied"))
+                Err(GlissError::new(ErrorCode::Platform, "registry denied"))
             })
             .expect_err("registry failure must return error");
         assert_eq!(reg_err.code, ErrorCode::Platform);
