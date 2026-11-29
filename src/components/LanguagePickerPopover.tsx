@@ -6,6 +6,7 @@ import {
   createSignal,
   onCleanup,
   type Component,
+  type JSX,
 } from "solid-js";
 import { ScrollMaskArea } from "./ScrollMaskArea";
 import {
@@ -19,16 +20,64 @@ export interface LanguagePickerPopoverProps {
   mode: "source" | "target";
   selectedCode: string;
   recentCodes: readonly string[];
+  anchorEl?: () => HTMLElement | undefined;
   onSelect: (code: string) => void;
   onClose: () => void;
 }
 
+const POPOVER_WIDTH = 248;
+const POPOVER_EDGE_PAD = 8;
+const POPOVER_GAP = 6;
+const POPOVER_MAX_HEIGHT = 280;
+const POPOVER_MIN_HEIGHT = 150;
+
 export const LanguagePickerPopover: Component<LanguagePickerPopoverProps> = (props) => {
   const [search, setSearch] = createSignal("");
   const [highlightedIdx, setHighlightedIdx] = createSignal(0);
+  const [floatingStyle, setFloatingStyle] = createSignal<JSX.CSSProperties | undefined>(
+    undefined,
+  );
 
   let popoverRef: HTMLDivElement | undefined;
   let searchInputRef: HTMLInputElement | undefined;
+
+  const updatePosition = (): void => {
+    if (typeof window === "undefined") {
+      setFloatingStyle(undefined);
+      return;
+    }
+    const anchor = props.anchorEl?.();
+    const rect = anchor?.getBoundingClientRect();
+    if (!rect || (rect.width <= 0 && rect.height <= 0) || window.innerHeight <= 0) {
+      setFloatingStyle(undefined);
+      return;
+    }
+
+    const spaceAbove = rect.top - POPOVER_EDGE_PAD - POPOVER_GAP;
+    const spaceBelow = window.innerHeight - rect.bottom - POPOVER_EDGE_PAD - POPOVER_GAP;
+    const placeAbove = spaceAbove >= spaceBelow || spaceAbove >= 170;
+    const availableSpace = placeAbove ? spaceAbove : spaceBelow;
+    const maxH = Math.max(POPOVER_MIN_HEIGHT, Math.min(POPOVER_MAX_HEIGHT, availableSpace));
+    const rawLeft = rect.left + rect.width / 2 - POPOVER_WIDTH / 2;
+    const maxLeft = Math.max(POPOVER_EDGE_PAD, window.innerWidth - POPOVER_WIDTH - POPOVER_EDGE_PAD);
+    const clampedLeft = Math.max(POPOVER_EDGE_PAD, Math.min(rawLeft, maxLeft));
+
+    if (placeAbove) {
+      setFloatingStyle({
+        position: "fixed",
+        left: `${Math.round(clampedLeft)}px`,
+        bottom: `${Math.round(window.innerHeight - rect.top + POPOVER_GAP)}px`,
+        "max-height": `${Math.round(maxH)}px`,
+      });
+    } else {
+      setFloatingStyle({
+        position: "fixed",
+        left: `${Math.round(clampedLeft)}px`,
+        top: `${Math.round(rect.bottom + POPOVER_GAP)}px`,
+        "max-height": `${Math.round(maxH)}px`,
+      });
+    }
+  };
 
   const options = createMemo(() =>
     filterLanguages(search(), props.mode === "source"),
@@ -55,11 +104,17 @@ export const LanguagePickerPopover: Component<LanguagePickerPopoverProps> = (pro
       const currentList = filterLanguages("", props.mode === "source");
       const currentIdx = currentList.findIndex((opt) => opt.code === props.selectedCode);
       setHighlightedIdx(currentIdx >= 0 ? currentIdx : 0);
+      updatePosition();
       if (typeof queueMicrotask === "function") {
-        queueMicrotask(() => searchInputRef?.focus());
+        queueMicrotask(() => {
+          updatePosition();
+          searchInputRef?.focus();
+        });
       } else {
         searchInputRef?.focus();
       }
+    } else {
+      setFloatingStyle(undefined);
     }
   });
 
@@ -79,18 +134,32 @@ export const LanguagePickerPopover: Component<LanguagePickerPopoverProps> = (pro
 
     const handlePointerDown = (event: MouseEvent): void => {
       const target = event.target;
-      if (popoverRef && target instanceof Node && !popoverRef.contains(target)) {
-        props.onClose();
+      if (!(target instanceof Node)) {
+        return;
       }
+      if (popoverRef && popoverRef.contains(target)) {
+        return;
+      }
+      const anchor = props.anchorEl?.();
+      if (anchor && anchor.contains(target)) {
+        return;
+      }
+      props.onClose();
+    };
+
+    const handleViewportResize = (): void => {
+      updatePosition();
     };
 
     const timer = window.setTimeout(() => {
       window.addEventListener("mousedown", handlePointerDown);
+      window.addEventListener("resize", handleViewportResize);
     }, 0);
 
     onCleanup(() => {
       window.clearTimeout(timer);
       window.removeEventListener("mousedown", handlePointerDown);
+      window.removeEventListener("resize", handleViewportResize);
     });
   });
 
@@ -135,10 +204,15 @@ export const LanguagePickerPopover: Component<LanguagePickerPopoverProps> = (pro
         data-testid={`lang-picker-popover-${props.mode}`}
         role="dialog"
         aria-label={props.mode === "source" ? "Select source language" : "Select target language"}
-        class={[
-          "rc-lang-popover absolute bottom-10 z-40",
-          props.mode === "source" ? "left-2" : "right-2",
-        ].join(" ")}
+        style={floatingStyle()}
+        class={
+          floatingStyle()
+            ? "rc-lang-popover"
+            : [
+                "rc-lang-popover absolute bottom-10 z-60",
+                props.mode === "source" ? "left-2" : "right-2",
+              ].join(" ")
+        }
         onKeyDown={handleKeyDown}
       >
         <div
@@ -190,7 +264,7 @@ export const LanguagePickerPopover: Component<LanguagePickerPopoverProps> = (pro
         <ScrollMaskArea
           role="listbox"
           ariaLabel={props.mode === "source" ? "Source languages" : "Target languages"}
-          class="p-1.5 max-h-[196px] space-y-0.5"
+          class="p-1.5 flex-1 min-h-0 space-y-0.5"
         >
           <Show
             when={options().length > 0}

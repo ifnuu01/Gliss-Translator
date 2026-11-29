@@ -911,6 +911,41 @@ describe("TranslateView & StatusNoticeView", () => {
       "ja",
       "en",
     );
+
+    // LanguagePickerPopover is never clipped by split-pane containers and clamps to compact 680x340 viewport
+    const splitPane = document.querySelector(".raycast-split-pane");
+    const leftPane = document.querySelector(".rc-pane-left");
+    const rightPane = document.querySelector(".rc-pane-right");
+    expect(splitPane?.classList.contains("overflow-hidden")).toBe(false);
+    expect(leftPane?.classList.contains("overflow-hidden")).toBe(false);
+    expect(rightPane?.classList.contains("overflow-hidden")).toBe(false);
+
+    const origInnerWidth = window.innerWidth;
+    const origInnerHeight = window.innerHeight;
+    Object.defineProperty(window, "innerWidth", { value: 680, configurable: true });
+    Object.defineProperty(window, "innerHeight", { value: 340, configurable: true });
+    const srcPillBtn = getByTestId("src-lang-pill-btn");
+    vi.spyOn(srcPillBtn, "getBoundingClientRect").mockReturnValue({
+      top: 244,
+      bottom: 268,
+      left: 120,
+      right: 216,
+      width: 96,
+      height: 24,
+      x: 120,
+      y: 244,
+      toJSON: () => ({}),
+    });
+
+    fireEvent.click(srcPillBtn);
+    const srcPopover = getByTestId("lang-picker-popover-source");
+    expect(srcPopover.style.position).toBe("fixed");
+    const clampedMaxHeight = Number.parseInt(srcPopover.style.maxHeight, 10);
+    expect(clampedMaxHeight).toBeLessThanOrEqual(230);
+    expect(clampedMaxHeight).toBeGreaterThanOrEqual(150);
+
+    Object.defineProperty(window, "innerWidth", { value: origInnerWidth, configurable: true });
+    Object.defineProperty(window, "innerHeight", { value: origInnerHeight, configurable: true });
   });
 
   it("renders collapsible Lexicon strip, copies synonym chips, and omits exampleSentence on sub-selection save", async () => {

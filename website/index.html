@@ -4,10 +4,10 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Gliss - System-Wide Floating Translator for Windows 11</title>
-  <meta name="description" content="18-language floating translator, selection mini-capsule, magnetic edge dock, offline Snap OCR, and SM-2 flashcard wordbook for Windows 11.">
+  <meta name="description" content="18-language floating translator, selection mini-capsule, magnetic edge dock, offline Snap OCR, inline synonyms, and vocabulary word quiz for Windows 11.">
   <meta property="og:type" content="website">
   <meta property="og:title" content="Gliss - System-Wide Floating Translator for Windows 11">
-  <meta property="og:description" content="Highlight text anywhere on Windows 11, press Alt+Q, translate across 18 languages with Tech-Safe + Custom Glossary, and learn with SM-2 flashcards.">
+  <meta property="og:description" content="Highlight text anywhere on Windows 11, press Alt+Q, translate across 18 languages with inline synonyms and Tech-Safe + Custom Glossary, and practice with randomized 3-choice word quizzes.">
   <link rel="icon" type="image/svg+xml" href="./favicon.svg">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -71,12 +71,12 @@
           built for Windows 11
         </h1>
         <p class="hero-copy">
-          Highlight text in any window, press Alt+Q, copy tech-safe translations across 18 languages, and review saved words with built-in flashcards.
+          Highlight text in any window, press Alt+Q, copy tech-safe translations with inline synonyms across 18 languages, and practice saved words with a built-in quiz.
         </p>
 
         <div class="hero-cta-wrap">
-          <a href="#download" class="liquid-cta"><span>Download for Windows 11</span></a>
-          <p class="hero-meta">18 languages &middot; MIT License &middot; 2.73 MiB installer</p>
+          <a href="https://github.com/ifnuu01/Gliss-Translator/releases/latest" target="_blank" rel="noopener noreferrer" class="liquid-cta"><span>Download for Windows 11</span></a>
+          <p class="hero-meta">18 languages &middot; MIT License &middot; 2.75 MiB installer</p>
         </div>
 
         <!-- 1:1 Replica of Real Gliss Desktop App -->
@@ -300,7 +300,7 @@
               <li class="marquee-item">Google Gemini</li>
               <li class="marquee-item">Local Ollama</li>
               <li class="marquee-item">Windows.Media.Ocr</li>
-              <li class="marquee-item">SM-2 Flashcards</li>
+              <li class="marquee-item">Vocabulary Quiz</li>
               <li class="marquee-item">SQLite WAL</li>
               <li class="marquee-item">Win32 Direct2D</li>
             </ul>
@@ -313,7 +313,7 @@
               <li class="marquee-item">Google Gemini</li>
               <li class="marquee-item">Local Ollama</li>
               <li class="marquee-item">Windows.Media.Ocr</li>
-              <li class="marquee-item">SM-2 Flashcards</li>
+              <li class="marquee-item">Vocabulary Quiz</li>
               <li class="marquee-item">SQLite WAL</li>
               <li class="marquee-item">Win32 Direct2D</li>
             </ul>
@@ -433,29 +433,33 @@
             <article class="bento-card">
               <div class="bento-copy">
                 <h3>Local SQLite Wordbook</h3>
-                <p>Save words, examples, and personal notes to %APPDATA%\Gliss\wordbook.db. Filter by language or mastery, review with flashcards, and export to Anki.</p>
+                <p>Save words, sentences, examples, and personal notes to %APPDATA%\Gliss\wordbook.db. Filter by Words or Sentences and language, or back up via JSON and TSV Export/Import.</p>
               </div>
               <div class="bento-stage" aria-hidden="true">
                 <div class="mini-wb-shell">
                   <div class="mini-wb-search">
                     <span>Search saved words...</span>
-                    <span class="mini-wb-seg">
-                      <span class="mini-wb-seg-active">All</span>
-                      <span>Today</span>
+                    <span class="mini-wb-chips">
+                      <span class="mini-pill-btn">Review</span>
+                      <span class="mini-wb-seg">
+                        <span class="mini-wb-seg-active">All</span>
+                        <span>Today</span>
+                      </span>
                     </span>
                   </div>
                   <div class="mini-wb-filters">
                     <div class="mini-wb-chips">
                       <span class="mini-chip mini-chip--active">All</span>
-                      <span class="mini-chip">Learning</span>
-                      <span class="mini-chip">Mastered</span>
-                      <span class="mini-chip">Due</span>
+                      <span class="mini-chip">Words</span>
+                      <span class="mini-chip">Sentences</span>
+                      <span class="mini-wb-sep"></span>
+                      <span class="mini-chip mini-chip--active">All Langs</span>
                       <span class="mini-chip">EN</span>
                       <span class="mini-chip">JA</span>
                     </div>
                     <div class="mini-wb-chips">
-                      <span class="mini-pill-btn">Anki .tsv</span>
-                      <span class="mini-pill-btn">JSON</span>
+                      <span class="mini-pill-btn">Export</span>
+                      <span class="mini-pill-btn">Import</span>
                     </div>
                   </div>
                   <div class="mini-wb-bucket">Today</div>
@@ -541,11 +545,11 @@
                 <div class="mini-specs-shell">
                   <div class="mini-specs-grid">
                     <div class="mini-spec-cell">
-                      <span class="mini-spec-val">2.73 MiB</span>
+                      <span class="mini-spec-val">2.75 MiB</span>
                       <span class="mini-spec-lbl">NSIS Installer</span>
                     </div>
                     <div class="mini-spec-cell">
-                      <span class="mini-spec-val">7.60 MiB</span>
+                      <span class="mini-spec-val">7.65 MiB</span>
                       <span class="mini-spec-lbl">Portable .exe</span>
                     </div>
                     <div class="mini-spec-cell">
@@ -570,34 +574,29 @@
             </article>
           </div>
 
-          <!-- Unreleased cards hidden pending stabilization
-          <div class="bento-row bento-row-dual">
+          <div class="bento-row bento-row--1-1">
             <article class="bento-card">
               <div class="bento-copy">
-                <h3>Rich Lexicon &amp; Inline Inspect</h3>
-                <p>Short lookups surface definitions, synonyms, romanization, and plain-text examples. Double-click or Alt+Click any translated word to inspect and save it inline.</p>
+                <h3>Inline Synonyms &amp; Word Inspect</h3>
+                <p>Single-word and short lookups surface part of speech, phonetics, clickable synonyms, definitions, and examples directly inside the right pane. Double-click or Alt+Click any translated word to inspect and save it inline.</p>
               </div>
               <div class="bento-stage" aria-hidden="true">
                 <div class="mini-app-stack">
                   <div class="mini-lex-card">
-                    <div class="mini-lex-head">
-                      <span class="mini-lex-head-left">
-                        <span>Lexicon</span>
-                        <span class="mini-badge font-mono">/&#712;k&aelig;v.i.&aelig;t/</span>
-                      </span>
-                      <svg width="10" height="10" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" style="color:var(--text-muted)">
-                        <path d="M3 7.5L6 4.5L9 7.5"/>
-                      </svg>
-                    </div>
+                    <div class="mini-lex-output">peringatan</div>
                     <div class="mini-lex-body">
-                      <div class="mini-lex-def">A warning or proviso of specific stipulations.</div>
+                      <div class="mini-lex-head-left">
+                        <span class="mini-badge">noun</span>
+                        <span class="mini-badge font-mono">/&#712;k&aelig;v.i.&aelig;t/</span>
+                      </div>
                       <div class="mini-lex-syns">
                         <span>Synonyms</span>
                         <span class="mini-chip">warning</span>
                         <span class="mini-chip">caution</span>
                         <span class="mini-chip">proviso</span>
                       </div>
-                      <div class="mini-lex-ex">He added a caveat to the contract.</div>
+                      <div class="mini-lex-def">A warning or proviso of specific stipulations.</div>
+                      <div class="mini-lex-ex">He added a caveat to the agreement.</div>
                     </div>
                   </div>
 
@@ -618,37 +617,64 @@
 
             <article class="bento-card">
               <div class="bento-copy">
-                <h3>SM-2 Flashcards &amp; Anki Export</h3>
-                <p>Press Alt+R in Wordbook to drill due cards with Space reveal and 1/2/3 ratings, edit notes with E, or export clean Anki .tsv and JSON backups.</p>
+                <h3>Randomized Word Quiz</h3>
+                <p>Press Alt+R in Wordbook to quiz saved single words anytime while skipping sentences. Pick 5, 10, 15, or All words, shuffle with R, pronounce with S, and answer 3 randomized meaning choices via 1/2/3.</p>
               </div>
               <div class="bento-stage" aria-hidden="true">
-                <div class="mini-app-stack">
-                  <div class="mini-fc-head">
-                    <span>1 of 5 remaining</span>
-                    <span class="mini-badge">Ease 2</span>
-                  </div>
-                  <div class="mini-fc-card">
-                    <div class="mini-fc-term">serendipity</div>
-                    <div class="mini-fc-meta">
-                      <span class="font-mono">/&#716;ser.&#601;n&#712;d&#618;p.&#601;.ti/</span>
-                      <span class="mini-badge">noun</span>
+                <div class="mini-app-stack mini-quiz-shell">
+                  <div class="mini-quiz-top">
+                    <div class="mini-wb-chips">
+                      <span class="mini-quiz-progress">1 / 5</span>
                       <span class="mini-badge">EN -&gt; ID</span>
+                      <span class="mini-quiz-score">Score 1/1</span>
                     </div>
-                    <div class="mini-fc-answer">
-                      <div class="mini-fc-meaning">kebetulan yang menyenangkan</div>
-                      <div class="mini-lex-ex">Finding Gliss was pure serendipity.</div>
-                      <div class="mini-fc-ratings">
-                        <span class="mini-pill-btn"><span class="raycast-keycap">1</span> Again</span>
-                        <span class="mini-pill-btn"><span class="raycast-keycap">2</span> Good</span>
-                        <span class="mini-pill-btn"><span class="raycast-keycap">3</span> Easy</span>
+                    <div class="mini-wb-chips">
+                      <span class="mini-chip mini-chip--active">5</span>
+                      <span class="mini-chip">10</span>
+                      <span class="mini-chip">15</span>
+                      <span class="mini-chip">All</span>
+                    </div>
+                  </div>
+
+                  <div class="mini-quiz-prompt">
+                    <div>
+                      <div class="mini-fc-term">serendipity</div>
+                      <div class="mini-fc-meta">
+                        <span class="font-mono">/&#716;ser.&#601;n&#712;d&#618;p.&#601;.ti/</span>
+                        <span class="mini-badge">noun</span>
                       </div>
+                    </div>
+                    <span class="mini-pill-btn">
+                      <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
+                        <path d="M2.5 6v4h2.8L9 13V3L5.3 6H2.5z" stroke-linejoin="round"/>
+                        <path d="M11.5 5.5a3.5 3.5 0 010 5" stroke-linecap="round"/>
+                      </svg>
+                      <span class="raycast-keycap">S</span>
+                    </span>
+                  </div>
+
+                  <div class="mini-quiz-choices">
+                    <div class="mini-quiz-label">Choose the correct meaning</div>
+                    <div class="mini-quiz-choice mini-quiz-choice--correct">
+                      <span>kebetulan yang menyenangkan</span>
+                      <span class="mini-wb-chips">
+                        <span class="mini-quiz-correct-tag">Correct</span>
+                        <span class="raycast-keycap">1</span>
+                      </span>
+                    </div>
+                    <div class="mini-quiz-choice">
+                      <span>peringatan penting</span>
+                      <span class="raycast-keycap">2</span>
+                    </div>
+                    <div class="mini-quiz-choice">
+                      <span>perubahan bertahap</span>
+                      <span class="raycast-keycap">3</span>
                     </div>
                   </div>
                 </div>
               </div>
             </article>
           </div>
-          -->
         </div>
       </div>
     </section>
@@ -705,7 +731,7 @@
             >
               <span id="wf-tab-title-3" class="wf-tab-title">Clean output. Code stays intact.</span>
               <span class="wf-tab-body">
-                <span id="wf-tab-desc-3" class="wf-tab-body-inner">Tech-Safe and up to 200 Custom Glossary rules keep identifiers intact across 18 languages, while short lookups surface a collapsible Lexicon strip and Double-Click lets you inspect single words inline.</span>
+                <span id="wf-tab-desc-3" class="wf-tab-body-inner">Tech-Safe and up to 200 Custom Glossary rules keep identifiers intact across 18 languages, while short lookups surface inline synonyms, definitions, and phonetics right below the translation.</span>
               </span>
             </button>
 
@@ -721,7 +747,7 @@
             >
               <span id="wf-tab-title-4" class="wf-tab-title">Save once. Recall offline.</span>
               <span class="wf-tab-body">
-                <span id="wf-tab-desc-4" class="wf-tab-body-inner">Press Ctrl+S to save terms and examples to local SQLite. Open Alt+W to filter by language or mastery, press E for personal notes, review with Alt+R SM-2 flashcards, or export Anki .tsv decks.</span>
+                <span id="wf-tab-desc-4" class="wf-tab-body-inner">Press Ctrl+S to save words and sentences to local SQLite. Open Alt+W to filter by Words or Sentences and language, press E for personal notes, practice saved words with the Alt+R 3-choice quiz, or Export and Import JSON/TSV backups.</span>
               </span>
             </button>
           </div>
@@ -805,7 +831,7 @@
           <p class="download-copy">Single local install, zero accounts or telemetry. Download the release build or compile from source.</p>
 
           <div class="download-actions">
-            <a class="dl-btn dl-btn--primary" href="https://github.com/ifnuu01/Gliss-Translator/releases" target="_blank" rel="noopener noreferrer">
+            <a class="dl-btn dl-btn--primary" href="https://github.com/ifnuu01/Gliss-Translator/releases/latest" target="_blank" rel="noopener noreferrer">
               <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <path d="M8 2.25v7.5"/>
                 <path d="M4.75 6.75L8 10l3.25-3.25"/>
@@ -822,8 +848,8 @@
           </div>
 
           <ul class="download-meta-strip" aria-label="Release details">
-            <li>NSIS Installer 2.73 MiB</li>
-            <li>Portable .exe 7.60 MiB</li>
+            <li>NSIS Installer 2.75 MiB</li>
+            <li>Portable .exe 7.65 MiB</li>
             <li>MIT License</li>
             <li>Windows 11 x64</li>
           </ul>

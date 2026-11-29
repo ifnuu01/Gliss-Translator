@@ -541,6 +541,8 @@ export const TranslateView: Component<TranslateViewProps> = (props) => {
 
   let windowRef: HTMLDivElement | undefined;
   let textareaRef: HTMLTextAreaElement | undefined;
+  let srcPillBtnRef: HTMLButtonElement | undefined;
+  let tgtPillBtnRef: HTMLButtonElement | undefined;
   let currentReqId = 0;
   let inspectReqSeq = 0;
   let debounceTimer: ReturnType<typeof setTimeout> | undefined;
@@ -1500,7 +1502,7 @@ export const TranslateView: Component<TranslateViewProps> = (props) => {
       </span>
 
       <div class="p-4 flex-1 min-h-0 flex flex-col">
-        <div class="raycast-split-pane flex-1 min-h-[168px] flex flex-col overflow-hidden">
+        <div class="raycast-split-pane flex-1 min-h-[168px] flex flex-col">
           <div class="grid grid-cols-2 relative flex-1 min-h-0">
             <span
               aria-hidden="true"
@@ -1543,7 +1545,7 @@ export const TranslateView: Component<TranslateViewProps> = (props) => {
               </span>
             </button>
 
-            <div class="rc-pane-pad rc-pane-left px-5 pt-[18px] pb-[16px] pr-7 min-w-0 min-h-0 flex flex-col justify-between h-full overflow-hidden relative">
+            <div class="rc-pane-pad rc-pane-left px-5 pt-[18px] pb-[16px] pr-7 min-w-0 min-h-0 flex flex-col justify-between h-full relative">
               <Show when={sourceText().length > 0 || translatedText().length > 0 || errorMessage() !== null}>
                 <button
                   type="button"
@@ -1599,6 +1601,9 @@ export const TranslateView: Component<TranslateViewProps> = (props) => {
 
               <div class="mt-3 flex justify-center shrink-0 relative">
                 <button
+                  ref={(el) => {
+                    srcPillBtnRef = el;
+                  }}
                   type="button"
                   data-testid="src-lang-pill-btn"
                   aria-haspopup="dialog"
@@ -1634,13 +1639,14 @@ export const TranslateView: Component<TranslateViewProps> = (props) => {
                   mode="source"
                   selectedCode={sourceLang()}
                   recentCodes={recentLanguages()}
+                  anchorEl={() => srcPillBtnRef}
                   onSelect={handleSelectSourceLang}
                   onClose={() => setOpenPicker(null)}
                 />
               </div>
             </div>
 
-            <div class="rc-pane-pad rc-pane-right px-5 pt-[18px] pb-[16px] pl-7 min-w-0 min-h-0 flex flex-col justify-between h-full overflow-hidden relative">
+            <div class="rc-pane-pad rc-pane-right px-5 pt-[18px] pb-[16px] pl-7 min-w-0 min-h-0 flex flex-col justify-between h-full relative">
               <Show when={!isLoading() && translatedText().trim().length > 0}>
                 <button
                   type="button"
@@ -1863,6 +1869,9 @@ export const TranslateView: Component<TranslateViewProps> = (props) => {
 
               <div class="mt-3 flex justify-center shrink-0 relative">
                 <button
+                  ref={(el) => {
+                    tgtPillBtnRef = el;
+                  }}
                   type="button"
                   data-testid="tgt-lang-pill-btn"
                   aria-haspopup="dialog"
@@ -1898,6 +1907,7 @@ export const TranslateView: Component<TranslateViewProps> = (props) => {
                   mode="target"
                   selectedCode={targetLang()}
                   recentCodes={recentLanguages()}
+                  anchorEl={() => tgtPillBtnRef}
                   onSelect={handleSelectTargetLang}
                   onClose={() => setOpenPicker(null)}
                 />

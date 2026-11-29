@@ -116,6 +116,10 @@
   --row-active: rgba(255, 255, 255, 0.09);
   --capsule-bg: rgba(255, 255, 255, 0.03);
   --interactive-rim: #666666;
+  --chip-active-bg: #F5F5F5;
+  --chip-active-text: #141414;
+  --chip-idle-border: rgba(255, 255, 255, 0.14);
+  --popover-bg: linear-gradient(180deg, #262626 0%, #181818 100%);
   --keycap-bg: rgba(255, 255, 255, 0.06);
   --code-bg: rgba(255, 255, 255, 0.10);
   --error-bg: #291616;
@@ -149,6 +153,10 @@
   --row-active: rgba(0, 0, 0, 0.075);
   --capsule-bg: rgba(255, 255, 255, 0.85);
   --interactive-rim: #767676;
+  --chip-active-bg: #171717;
+  --chip-active-text: #FFFFFF;
+  --chip-idle-border: rgba(0, 0, 0, 0.16);
+  --popover-bg: linear-gradient(180deg, #FFFFFF 0%, #F7F7F8 100%);
   --keycap-bg: #EFEFEF;
   --code-bg: #EBEBEB;
   --error-bg: #FEF2F2;
@@ -869,9 +877,22 @@ button:hover .rc-swap-btn {
   transition: background-color 150ms ease, border-color 150ms ease, opacity 150ms ease;
 }
 
-.rc-pill-btn:hover:not(:disabled),
-.rc-pill-btn[data-active="true"] {
+.rc-pill-btn:hover:not(:disabled):not([data-active="true"]):not([aria-pressed="true"]) {
   background-color: var(--lang-pill-bg);
+}
+
+.rc-pill-btn[data-active="true"],
+.rc-pill-btn[aria-pressed="true"] {
+  background-color: var(--chip-active-bg);
+  border-color: var(--chip-active-bg);
+  color: var(--chip-active-text);
+}
+
+.rc-pill-btn[data-active="true"] .raycast-keycap,
+.rc-pill-btn[aria-pressed="true"] .raycast-keycap {
+  background-color: rgba(128, 128, 128, 0.18);
+  border-color: rgba(128, 128, 128, 0.38);
+  color: inherit;
 }
 
 .rc-pill-btn:disabled {
@@ -975,11 +996,11 @@ button:hover .rc-swap-btn {
   display: flex;
   flex-direction: column;
   border-radius: 12px;
-  background: var(--win-bg);
+  background: var(--popover-bg);
   border: 1px solid var(--win-border);
   box-shadow: 0 18px 40px rgba(0, 0, 0, 0.56), var(--win-shadow);
   overflow: hidden;
-  z-index: 40;
+  z-index: 60;
 }
 
 .rc-lang-chip {
@@ -991,15 +1012,24 @@ button:hover .rc-swap-btn {
   font-size: 11px;
   font-weight: 500;
   background-color: var(--capsule-bg);
-  border: 1px solid var(--interactive-rim);
+  border: 1px solid var(--chip-idle-border);
   color: var(--text-muted);
-  transition: background-color 140ms ease, color 140ms ease;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
 }
 
-.rc-lang-chip:hover,
-.rc-lang-chip[data-selected="true"] {
+.rc-lang-chip:hover:not([data-active="true"]):not([data-selected="true"]):not([aria-pressed="true"]) {
   background-color: var(--row-hover);
+  border-color: var(--interactive-rim);
   color: var(--text-primary);
+}
+
+.rc-lang-chip[data-active="true"],
+.rc-lang-chip[data-selected="true"],
+.rc-lang-chip[aria-pressed="true"] {
+  background-color: var(--chip-active-bg);
+  border-color: var(--chip-active-bg);
+  color: var(--chip-active-text);
+  font-weight: 600;
 }
 
 .rc-lang-option {
