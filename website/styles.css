@@ -1137,7 +1137,7 @@
     background-color: var(--divider);
   }
 
-  /* Section 2: Engines Strip with Monochrome Icons */
+  /* Section 2: Engines Strip */
   .engines-section {
     position: relative;
     padding-block: 36px 64px;
@@ -1179,32 +1179,19 @@
   .marquee-group {
     display: flex;
     align-items: center;
-    gap: 32px;
-    padding-inline-end: 32px;
+    gap: 44px;
+    padding-inline-end: 44px;
     flex-shrink: 0;
   }
 
   .marquee-item {
     display: inline-flex;
     align-items: center;
-    gap: 10px;
     white-space: nowrap;
-    font-size: 0.96875rem;
+    font-size: 1rem;
     font-weight: 600;
-    color: rgba(255, 255, 255, 0.9);
-  }
-
-  .engine-badge {
-    width: 30px;
-    height: 30px;
-    border-radius: 9px;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    background-color: rgba(255, 255, 255, 0.06);
-    border: 1px solid rgba(255, 255, 255, 0.14);
-    color: #f5f5f5;
-    flex-shrink: 0;
+    letter-spacing: -0.01em;
+    color: rgba(255, 255, 255, 0.88);
   }
 
   .marquee-viewport:hover .marquee-track {

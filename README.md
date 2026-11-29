@@ -1,5 +1,5 @@
 <div align="center">
-  <img src="./design-refs/glossa-logo.svg" alt="Glossa Logo" width="64" height="64" />
+  <img src="./website/favicon.svg" alt="Glossa Logo" width="64" height="64" />
   <h1>Glossa</h1>
   <p><strong>System-wide floating translator, selection mini-capsule, magnetic edge dock, offline Snap OCR, and local SQLite wordbook for Windows 11.</strong></p>
   <p>
@@ -18,7 +18,7 @@ Glossa is a free, open-source Windows 11 desktop utility built for fast bilingua
 - **Selection Mini-Capsule (`34px`)**: Non-activating Win32 Direct2D overlay (`WS_EX_NOACTIVATE`) anchored `10px` below highlighted text using out-of-context `SetWinEventHook` and `UIAutomation`, with zero-history clipboard fallback (`ExcludeClipboardContentFromMonitorProcessing`).
 - **Magnetic Edge Dock (`44x44`)**: Always-on-top native Direct2D tab docked to the left or right monitor work area (`rcWork`), turning into a floating pill during drag and tucking to a `6px` idle edge peek.
 - **Offline Snap OCR (`Alt+Shift+Q`)**: Drag to capture text from screenshots, images, dialog boxes, and non-selectable PDFs using Windows' built-in offline `Windows.Media.Ocr` engine.
-- **Lifelong Local Wordbook (`Alt+W`)**: Persistent SQLite database (`rusqlite` bundled, WAL mode) at `%APPDATA%\Glossa\wordbook.db` with instant search, `[ All | Today ]` filters, chronological groups (`Today`, `Yesterday`, `Earlier`), infinite scroll, sub-selection saving, bulk delete confirmation, and plain JSON export/import.
+- **Lifelong Local Wordbook (`Alt+W`)**: Persistent SQLite database (`rusqlite` bundled, WAL mode) at `%APPDATA%\Glossa\wordbook.db` with instant search, `[ All | Today ]` filters, chronological groups (`Today`, `Yesterday`, `Earlier`), infinite scroll, sub-selection saving, and bulk delete confirmation.
 
 ## Keyboard Shortcuts
 
@@ -119,7 +119,6 @@ cargo clippy --manifest-path src-tauri/Cargo.toml -- -D warnings
 ├── src-tauri/            # Tauri v2 desktop host, tray icon & release bundler
 ├── src-native/           # Experimental standalone iced (tiny-skia) edition (on hold)
 ├── website/              # Standalone static landing page (zero external dependencies)
-├── design-refs/          # Glossa SVG brand mark, UI prototype & architecture specs
 ├── LICENSE               # MIT License
 └── README.md
 ```
