@@ -170,7 +170,7 @@
 
   .container {
     width: 100%;
-    max-width: 1120px;
+    max-width: 1400px;
     margin-inline: auto;
     padding-inline: 20px;
   }
@@ -178,6 +178,12 @@
   @media (min-width: 768px) {
     .container {
       padding-inline: 32px;
+    }
+  }
+
+  @media (min-width: 900px) {
+    .container {
+      padding-inline: 40px;
     }
   }
 
@@ -273,7 +279,7 @@
   }
 
   .header-inner {
-    max-width: 1200px;
+    max-width: 1320px;
     margin-inline: auto;
     display: flex;
     align-items: center;
@@ -441,21 +447,6 @@
     }
   }
 
-  .hero-ambient {
-    position: absolute;
-    inset-inline: 0;
-    top: -120px;
-    height: 540px;
-    pointer-events: none;
-    z-index: 0;
-    background:
-      radial-gradient(54% 46% at 50% 0%, rgba(255, 255, 255, 0.16) 0%, rgba(255, 255, 255, 0.06) 38%, transparent 74%),
-      linear-gradient(112deg, transparent 34%, rgba(255, 255, 255, 0.045) 48%, rgba(255, 255, 255, 0.075) 50%, rgba(255, 255, 255, 0.03) 53%, transparent 66%),
-      linear-gradient(248deg, transparent 34%, rgba(255, 255, 255, 0.04) 48%, rgba(255, 255, 255, 0.065) 50%, rgba(255, 255, 255, 0.025) 53%, transparent 66%);
-    -webkit-mask-image: linear-gradient(180deg, #000 0%, #000 58%, transparent 100%);
-    mask-image: linear-gradient(180deg, #000 0%, #000 58%, transparent 100%);
-  }
-
   .hero-inner {
     position: relative;
     z-index: 1;
@@ -463,6 +454,13 @@
     flex-direction: column;
     align-items: center;
     text-align: center;
+  }
+
+  .hero-title,
+  .hero-copy,
+  .hero-cta-wrap {
+    position: relative;
+    z-index: 2;
   }
 
   .hero-title {
@@ -500,35 +498,61 @@
 
   .hero-meta {
     font-size: 0.8125rem;
-    color: var(--text-muted);
+    color: #c4c4c4;
   }
 
   /* 1:1 Replica of Real Glossa App Window */
   .hero-stage {
     position: relative;
     width: 100%;
-    max-width: 680px;
-    margin-top: 48px;
+    max-width: 740px;
+    margin-top: 52px;
   }
 
   @media (min-width: 900px) {
     .hero-stage {
-      margin-top: 60px;
+      margin-top: 62px;
     }
   }
 
+  /* Sweeping pure-white monochrome Sokudo dome light rising behind bezel and CTA */
   .hero-stage-glow {
     position: absolute;
-    top: -54px;
+    top: -210px;
     left: 50%;
     transform: translateX(-50%);
-    width: 108%;
-    height: 220px;
+    width: 118vw;
+    max-width: 1680px;
+    height: 460px;
     pointer-events: none;
-    background:
-      radial-gradient(56% 60% at 50% 48%, rgba(255, 255, 255, 0.32) 0%, rgba(255, 255, 255, 0.13) 38%, rgba(255, 255, 255, 0.03) 64%, transparent 80%);
-    filter: blur(34px);
     z-index: 0;
+    background:
+      radial-gradient(50% 62% at 50% 62%, rgba(255, 255, 255, 0.42) 0%, rgba(255, 255, 255, 0.24) 28%, rgba(255, 255, 255, 0.10) 54%, rgba(255, 255, 255, 0.03) 74%, transparent 88%);
+    filter: blur(44px);
+  }
+
+  .hero-stage-crown {
+    position: absolute;
+    top: -48px;
+    left: 50%;
+    transform: translateX(-50%);
+    width: 96%;
+    height: 150px;
+    pointer-events: none;
+    z-index: 0;
+    background:
+      radial-gradient(52% 68% at 50% 66%, rgba(255, 255, 255, 0.52) 0%, rgba(255, 255, 255, 0.20) 44%, transparent 78%);
+    filter: blur(26px);
+  }
+
+  .hero-app-bezel {
+    position: relative;
+    z-index: 1;
+    padding: 6px;
+    border-radius: 22px;
+    background: linear-gradient(180deg, rgba(255, 255, 255, 0.12) 0%, rgba(255, 255, 255, 0.03) 45%, rgba(255, 255, 255, 0.01) 100%);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    box-shadow: 0 -16px 64px rgba(255, 255, 255, 0.10), 0 36px 96px rgba(0, 0, 0, 0.88);
   }
 
   .raycast-window {
@@ -542,7 +566,7 @@
     background: var(--win-bg);
     border: 1px solid rgba(255, 255, 255, 0.22);
     border-radius: 16px;
-    box-shadow: var(--win-shadow), 0 -10px 44px rgba(255, 255, 255, 0.06), 0 32px 96px rgba(0, 0, 0, 0.85);
+    box-shadow: var(--win-shadow);
     color: var(--text-primary);
     text-align: left;
   }
@@ -1223,7 +1247,7 @@
     }
   }
 
-  /* Section 3: Symmetric Left-Right Real-UI Monochrome Bento Grid */
+  /* Section 3: Full-Width Asymmetric Real-UI Monochrome Bento Grid */
   .features-section {
     padding-block: 64px;
   }
@@ -1240,8 +1264,16 @@
   }
 
   @media (min-width: 900px) {
-    .bento-row {
-      grid-template-columns: repeat(2, minmax(0, 1fr));
+    .bento-row--3-2 {
+      grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+    }
+
+    .bento-row--1-1 {
+      grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    }
+
+    .bento-row--2-3 {
+      grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
     }
   }
 
