@@ -963,8 +963,9 @@
     display: inline-flex;
     align-items: center;
     justify-content: center;
+    gap: 5px;
     height: 23px;
-    padding: 0 11px;
+    padding: 0 8px 0 10px;
     border-radius: 6px;
     font-size: 12px;
     font-weight: 500;
@@ -972,6 +973,11 @@
     color: var(--lang-pill-text);
     cursor: default;
     user-select: none;
+  }
+
+  .raycast-lang-pill svg {
+    opacity: 0.8;
+    shrink: 0;
   }
 
   /* Exact Quick Actions Section */
