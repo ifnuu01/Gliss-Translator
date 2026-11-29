@@ -935,6 +935,16 @@ export const WordbookView: Component<WordbookViewProps> = (props) => {
                             >
                               {row.entry.meaning}
                             </p>
+                            <Show when={(row.entry.exampleSentence ?? "").trim().length > 0}>
+                              <p
+                                data-testid="wordbook-example-sentence"
+                                dir="auto"
+                                class="mt-1 text-xs italic leading-relaxed text-left break-words"
+                                style={{ color: "var(--text-muted)" }}
+                              >
+                                {row.entry.exampleSentence}
+                              </p>
+                            </Show>
                           </div>
 
                           <div class="flex items-center gap-1 shrink-0 pt-0.5">

@@ -278,6 +278,14 @@ function buildMockTranslation(req: TranslateRequest): TranslateResponse {
         effectiveTargetLang: "id",
         phonetic: matchedEntry.phonetic,
         partOfSpeech: matchedEntry.pos,
+        lexicon: singleWord
+          ? {
+              romanization: matchedEntry.phonetic || "/mock/",
+              definition: `Concise meaning for ${matchedEntry.term}.`,
+              synonyms: [matchedEntry.term, "proviso", "caution"],
+              example: `Always read every ${matchedEntry.term} before shipping.`,
+            }
+          : undefined,
       };
     }
 
@@ -289,6 +297,14 @@ function buildMockTranslation(req: TranslateRequest): TranslateResponse {
       effectiveTargetLang: "id",
       phonetic: singleWord ? "/mock/" : undefined,
       partOfSpeech: singleWord ? "noun" : undefined,
+      lexicon: singleWord
+        ? {
+            romanization: "/mock/",
+            definition: `Mock lexicon definition for ${trimmed}.`,
+            synonyms: ["term", "expression"],
+            example: `Example usage of ${trimmed} in a clean sentence.`,
+          }
+        : undefined,
     };
   }
 
@@ -331,6 +347,7 @@ function mockSaveWord(
   pos?: string,
   sourceLang?: string,
   targetLang?: string,
+  exampleSentence?: string,
 ): WordEntry {
   const cleanedTerm = truncateCodepoints(term.trim(), MAX_WORDBOOK_TERM_CHARS);
   const cleanedMeaning = meaning.trim();
@@ -344,6 +361,7 @@ function mockSaveWord(
 
   const resolvedSrc = normalizeLanguageCode(sourceLang, false) ?? "en";
   const resolvedTgt = normalizeLanguageCode(targetLang, false) ?? "id";
+  const cleanedExample = exampleSentence?.trim() ?? "";
   const lower = cleanedTerm.toLowerCase();
   const existingIdx = mockState.words.findIndex(
     (w) =>
@@ -367,6 +385,7 @@ function mockSaveWord(
       easeLevel: existing.easeLevel ?? 0,
       nextReviewDate: existing.nextReviewDate ?? "",
       lastReviewedEpoch: existing.lastReviewedEpoch ?? 0,
+      exampleSentence: cleanedExample !== "" ? cleanedExample : (existing.exampleSentence ?? ""),
     };
     mockState.words.splice(existingIdx, 1);
     mockState.words.unshift(updated);
@@ -387,6 +406,7 @@ function mockSaveWord(
     easeLevel: 0,
     nextReviewDate: "",
     lastReviewedEpoch: 0,
+    exampleSentence: cleanedExample,
   };
   mockState.words.unshift(created);
   return { ...created };
@@ -586,9 +606,18 @@ export async function saveWord(
   pos?: string,
   sourceLang?: string,
   targetLang?: string,
+  exampleSentence?: string,
 ): Promise<WordEntry> {
   if (!isTauriRuntime()) {
-    return mockSaveWord(term, meaning, phonetic, pos, sourceLang, targetLang);
+    return mockSaveWord(
+      term,
+      meaning,
+      phonetic,
+      pos,
+      sourceLang,
+      targetLang,
+      exampleSentence,
+    );
   }
   return runIpc<WordEntry>("save_word", {
     term,
@@ -597,6 +626,7 @@ export async function saveWord(
     pos: pos ?? null,
     sourceLang: sourceLang ?? null,
     targetLang: targetLang ?? null,
+    exampleSentence: exampleSentence ?? null,
   });
 }
 

@@ -25,6 +25,7 @@ pub fn copy_clean_text(text: String) -> Result<(), GlossaError> {
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub fn save_word(
     state: State<'_, AppState>,
     term: String,
@@ -33,14 +34,16 @@ pub fn save_word(
     pos: Option<String>,
     source_lang: Option<String>,
     target_lang: Option<String>,
+    example_sentence: Option<String>,
 ) -> Result<WordEntry, GlossaError> {
-    state.save_word_with_langs(
+    state.save_word_full(
         &term,
         &meaning,
         phonetic.as_deref(),
         pos.as_deref(),
         source_lang.as_deref(),
         target_lang.as_deref(),
+        example_sentence.as_deref(),
     )
 }
 

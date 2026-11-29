@@ -69,6 +69,28 @@ pub struct TranslateRequest {
     pub target_lang: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LexiconInfo {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub romanization: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub definition: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub synonyms: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub example: Option<String>,
+}
+
+impl LexiconInfo {
+    pub fn is_empty(&self) -> bool {
+        self.romanization.as_deref().unwrap_or("").trim().is_empty()
+            && self.definition.as_deref().unwrap_or("").trim().is_empty()
+            && self.synonyms.is_empty()
+            && self.example.as_deref().unwrap_or("").trim().is_empty()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TranslateResponse {
@@ -84,6 +106,8 @@ pub struct TranslateResponse {
     pub phonetic: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub part_of_speech: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lexicon: Option<LexiconInfo>,
 }
 
 fn default_word_source_lang() -> String {
@@ -116,6 +140,8 @@ pub struct WordEntry {
     pub next_review_date: String,
     #[serde(default)]
     pub last_reviewed_epoch: i64,
+    #[serde(default)]
+    pub example_sentence: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -526,6 +552,20 @@ impl AppState {
         source_lang: Option<&str>,
         target_lang: Option<&str>,
     ) -> Result<WordEntry, GlossaError> {
+        self.save_word_full(term, meaning, phonetic, pos, source_lang, target_lang, None)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn save_word_full(
+        &self,
+        term: &str,
+        meaning: &str,
+        phonetic: Option<&str>,
+        pos: Option<&str>,
+        source_lang: Option<&str>,
+        target_lang: Option<&str>,
+        example_sentence: Option<&str>,
+    ) -> Result<WordEntry, GlossaError> {
         require_text(term, "Word")?;
         let resolved_source = source_lang
             .and_then(|s| normalize_language_code(s, false))
@@ -533,13 +573,14 @@ impl AppState {
         let resolved_target = target_lang
             .and_then(|t| normalize_language_code(t, false))
             .unwrap_or_else(|| "id".to_owned());
-        self.wordbook().save_word_with_langs(
+        self.wordbook().save_word_full(
             term,
             meaning,
             phonetic,
             pos,
             &resolved_source,
             &resolved_target,
+            example_sentence,
         )
     }
 
@@ -821,6 +862,7 @@ mod tests {
             effective_target_lang: None,
             phonetic: Some("/həˈloʊ/".to_owned()),
             part_of_speech: None,
+            lexicon: None,
         };
         assert_eq!(
             serde_json::to_value(&resp).expect("serialize"),
@@ -845,6 +887,7 @@ mod tests {
                 ease_level: 0,
                 next_review_date: String::new(),
                 last_reviewed_epoch: 0,
+                example_sentence: String::new(),
             }],
             total_count: 10,
             has_more: true,

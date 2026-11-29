@@ -912,4 +912,76 @@ describe("TranslateView & StatusNoticeView", () => {
       "en",
     );
   });
+
+  it("renders collapsible Lexicon strip, copies synonym chips, and omits exampleSentence on sub-selection save", async () => {
+    vi.spyOn(ipc, "translateText").mockImplementation(async (req) => ({
+      reqId: req.reqId,
+      translatedText: "peringatan",
+      detectedDirection: "en-id",
+      detectedSourceLang: "en",
+      effectiveTargetLang: "id",
+      phonetic: "/ˈkæv.i.æt/",
+      partOfSpeech: "noun",
+      lexicon: {
+        romanization: "/ˈkæv.i.æt/",
+        definition: "A warning or proviso of specific stipulations.",
+        synonyms: ["warning", "caution"],
+        example: "He added a caveat to the agreement.",
+      },
+    }));
+    const copySpy = vi.spyOn(ipc, "copyCleanText");
+    const saveSpy = vi.spyOn(ipc, "saveWord");
+
+    const { getByTestId, getAllByTestId, queryByTestId } = render(() => (
+      <TranslateView initialText="caveat" />
+    ));
+    await flushMicrotasks();
+
+    // Collapsible strip appears collapsed by default
+    expect(getByTestId("lexicon-strip")).toBeTruthy();
+    expect(getByTestId("lexicon-romanization").textContent).toBe("/ˈkæv.i.æt/");
+    expect(queryByTestId("lexicon-body")).toBeNull();
+
+    // Expanding shows definition, clickable synonym chips, and example sentence
+    fireEvent.click(getByTestId("lexicon-toggle-btn"));
+    expect(getByTestId("lexicon-body")).toBeTruthy();
+    expect(getByTestId("lexicon-definition").textContent).toContain("proviso");
+    expect(getByTestId("lexicon-example").textContent).toBe(
+      "He added a caveat to the agreement.",
+    );
+
+    const chips = getAllByTestId("lexicon-synonym-chip");
+    expect(chips.map((c) => c.textContent)).toEqual(["warning", "caution"]);
+    fireEvent.click(chips[1]);
+    await flushMicrotasks();
+    expect(copySpy).toHaveBeenCalledWith("caution");
+
+    // Full-word save includes exampleSentence
+    fireEvent.click(getByTestId("capsule-save-btn"));
+    await flushMicrotasks();
+    expect(saveSpy).toHaveBeenLastCalledWith(
+      "caveat",
+      "peringatan",
+      "/ˈkæv.i.æt/",
+      "noun",
+      "en",
+      "id",
+      "He added a caveat to the agreement.",
+    );
+
+    // Sub-selection save omits exampleSentence (stays 6 arguments)
+    const textarea = getByTestId("source-textarea") as HTMLTextAreaElement;
+    textarea.selectionStart = 0;
+    textarea.selectionEnd = 4;
+    fireEvent.click(getByTestId("capsule-save-btn"));
+    await flushMicrotasks();
+    expect(saveSpy).toHaveBeenLastCalledWith(
+      "cave",
+      "peringatan",
+      "/ˈkæv.i.æt/",
+      "noun",
+      "en",
+      "id",
+    );
+  });
 });

@@ -10,7 +10,7 @@ use reqwest::{Client, StatusCode, Url};
 use serde_json::Value;
 
 use crate::config::{normalize_language_code, Direction};
-use crate::ipc::{ErrorCode, GlossaError};
+use crate::ipc::{ErrorCode, GlossaError, LexiconInfo};
 
 pub const GTX_DEFAULT_ENDPOINT: &str = "https://translate.googleapis.com/translate_a/single";
 pub const MYMEMORY_DEFAULT_ENDPOINT: &str = "https://api.mymemory.translated.net/get";
@@ -38,6 +38,7 @@ pub struct GtxOutput {
     pub phonetic: Option<String>,
     pub part_of_speech: Option<String>,
     pub detected_source_lang: Option<String>,
+    pub lexicon: Option<LexiconInfo>,
 }
 
 /// A chunk paired with the separator that precedes it during reassembly.
@@ -189,7 +190,13 @@ impl GtxClient {
         target_lang: &str,
         include_lexicon: bool,
     ) -> Result<GtxOutput, GlossaError> {
-        let url = build_gtx_url_langs(&self.endpoint, chunk_text, source_lang, target_lang)?;
+        let url = build_gtx_url_langs_with_lexicon(
+            &self.endpoint,
+            chunk_text,
+            source_lang,
+            target_lang,
+            include_lexicon,
+        )?;
         let first = self
             .execute_gtx_attempt(url.clone(), include_lexicon, false)
             .await;
@@ -255,6 +262,7 @@ impl GtxClient {
         let mut phonetic = None;
         let mut part_of_speech = None;
         let mut detected_source_lang = None;
+        let mut lexicon = None;
 
         for (idx, chunk) in chunks.iter().enumerate() {
             let parsed = self
@@ -277,6 +285,7 @@ impl GtxClient {
             if include_lexicon && idx == 0 {
                 phonetic = parsed.phonetic;
                 part_of_speech = parsed.part_of_speech;
+                lexicon = parsed.lexicon;
             }
         }
 
@@ -285,6 +294,7 @@ impl GtxClient {
             phonetic,
             part_of_speech,
             detected_source_lang,
+            lexicon,
         })
     }
 }
@@ -336,19 +346,32 @@ pub fn build_gtx_url_langs(
     source_lang: &str,
     target_lang: &str,
 ) -> Result<Url, GlossaError> {
-    Url::parse_with_params(
-        endpoint,
-        &[
-            ("client", "gtx"),
-            ("sl", source_lang),
-            ("tl", target_lang),
-            ("dt", "t"),
-            ("dt", "rm"),
-            ("dt", "bd"),
-            ("q", text),
-        ],
-    )
-    .map_err(|err| {
+    build_gtx_url_langs_with_lexicon(endpoint, text, source_lang, target_lang, false)
+}
+
+/// Builds a GTX request URL optionally including `dt=md` and `dt=ex` for short lexicon queries.
+pub fn build_gtx_url_langs_with_lexicon(
+    endpoint: &str,
+    text: &str,
+    source_lang: &str,
+    target_lang: &str,
+    include_lexicon: bool,
+) -> Result<Url, GlossaError> {
+    let mut params = vec![
+        ("client", "gtx"),
+        ("sl", source_lang),
+        ("tl", target_lang),
+        ("dt", "t"),
+        ("dt", "rm"),
+        ("dt", "bd"),
+    ];
+    if include_lexicon {
+        params.push(("dt", "md"));
+        params.push(("dt", "ex"));
+    }
+    params.push(("q", text));
+
+    Url::parse_with_params(endpoint, &params).map_err(|err| {
         GlossaError::new(
             ErrorCode::Config,
             format!("Invalid GTX endpoint URL '{endpoint}': {err}"),
@@ -423,7 +446,133 @@ pub fn parse_mymemory_response(payload: &Value) -> Result<GtxOutput, GlossaError
         phonetic: None,
         part_of_speech: None,
         detected_source_lang: None,
+        lexicon: None,
     })
+}
+
+/// Strips inline HTML tags (`<b>`, `</b>`, etc.) and common entities into clean plain text.
+pub fn strip_html_tags_and_entities(raw: &str) -> String {
+    let mut stripped = String::with_capacity(raw.len());
+    let mut inside_tag = false;
+    for ch in raw.chars() {
+        match ch {
+            '<' => inside_tag = true,
+            '>' => inside_tag = false,
+            other if !inside_tag => stripped.push(other),
+            _ => {}
+        }
+    }
+    stripped
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&apos;", "'")
+        .replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn extract_lexicon_info(root: &[Value], romanization: Option<&str>) -> Option<LexiconInfo> {
+    let mut synonyms: Vec<String> = Vec::new();
+    if let Some(dict) = root.get(1).and_then(Value::as_array) {
+        for pos_group in dict {
+            if let Some(words) = pos_group
+                .as_array()
+                .and_then(|arr| arr.get(1))
+                .and_then(Value::as_array)
+            {
+                for word_val in words {
+                    if let Some(word) = word_val.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                        let owned = word.to_owned();
+                        if !synonyms.iter().any(|existing| existing.eq_ignore_ascii_case(&owned)) {
+                            synonyms.push(owned);
+                            if synonyms.len() >= 4 {
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            if synonyms.len() >= 4 {
+                break;
+            }
+        }
+    }
+
+    if synonyms.is_empty() {
+        if let Some(syn_groups) = root.get(11).and_then(Value::as_array) {
+            'outer: for group in syn_groups {
+                let Some(entries) = group.as_array().and_then(|g| g.get(1)).and_then(Value::as_array) else {
+                    continue;
+                };
+                for syn_bucket in entries {
+                    let Some(words) = syn_bucket.as_array().and_then(|b| b.first()).and_then(Value::as_array) else {
+                        continue;
+                    };
+                    for word_val in words {
+                        if let Some(word) = word_val.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                            let owned = word.to_owned();
+                            if !synonyms.iter().any(|existing| existing.eq_ignore_ascii_case(&owned)) {
+                                synonyms.push(owned);
+                                if synonyms.len() >= 4 {
+                                    break 'outer;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let first_def_entry = root
+        .get(12)
+        .and_then(Value::as_array)
+        .and_then(|arr| arr.first())
+        .and_then(Value::as_array)
+        .and_then(|pos_block| pos_block.get(1))
+        .and_then(Value::as_array)
+        .and_then(|defs| defs.first())
+        .and_then(Value::as_array);
+
+    let definition = first_def_entry
+        .and_then(|d| d.first())
+        .and_then(Value::as_str)
+        .map(strip_html_tags_and_entities)
+        .filter(|s| !s.is_empty());
+
+    let example_from_ex = root
+        .get(13)
+        .and_then(Value::as_array)
+        .and_then(|ex_block| ex_block.first())
+        .and_then(Value::as_array)
+        .and_then(|rows| rows.first())
+        .and_then(Value::as_array)
+        .and_then(|item| item.first())
+        .and_then(Value::as_str)
+        .map(strip_html_tags_and_entities)
+        .filter(|s| !s.is_empty());
+
+    let example_from_def = first_def_entry
+        .and_then(|d| d.get(2))
+        .and_then(Value::as_str)
+        .map(strip_html_tags_and_entities)
+        .filter(|s| !s.is_empty());
+
+    let clean_romanization = romanization
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned);
+
+    let info = LexiconInfo {
+        romanization: clean_romanization,
+        definition,
+        synonyms,
+        example: example_from_ex.or(example_from_def),
+    };
+    (!info.is_empty()).then_some(info)
 }
 
 /// Parses Google GTX JSON response arrays into translated text, optional phonetic transcription
@@ -498,11 +647,18 @@ pub fn parse_gtx_response(payload: &Value, include_lexicon: bool) -> Result<GtxO
             normalize_language_code(raw, false).unwrap_or_else(|| raw.to_ascii_lowercase())
         });
 
+    let lexicon = if include_lexicon {
+        extract_lexicon_info(root, phonetic.as_deref())
+    } else {
+        None
+    };
+
     Ok(GtxOutput {
         translated_text: translated,
         phonetic,
         part_of_speech,
         detected_source_lang,
+        lexicon,
     })
 }
 
@@ -1176,5 +1332,68 @@ mod tests {
             .expect_err("auto must skip mymemory fallback");
         assert_eq!(err.code, ErrorCode::Network);
         s_gtx.await.unwrap();
+    }
+
+    #[test]
+    fn lexicon_url_params_and_gtx_snapshot_parser_handle_full_and_partial_payloads() {
+        let short_url =
+            build_gtx_url_langs_with_lexicon(GTX_DEFAULT_ENDPOINT, "caveat", "en", "id", true)
+                .expect("short url");
+        assert!(short_url.as_str().contains("dt=md"));
+        assert!(short_url.as_str().contains("dt=ex"));
+
+        let long_url = build_gtx_url_langs_with_lexicon(
+            GTX_DEFAULT_ENDPOINT,
+            "this is a long multi word sentence exceeding four words",
+            "en",
+            "id",
+            false,
+        )
+        .expect("long url");
+        assert!(!long_url.as_str().contains("dt=md"));
+        assert!(!long_url.as_str().contains("dt=ex"));
+
+        let full_payload = serde_json::json!([
+            [
+                ["catatan", "caveat", null, null, 1],
+                [null, null, null, "/ˈkæv.i.æt/"]
+            ],
+            [
+                ["noun", ["warning", "caution", "Warning", "proviso", "stipulation", "rider"]]
+            ],
+            "en",
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            [
+                ["noun", [["A formal warning or proviso.", "m1", null]]]
+            ],
+            [
+                [[r#"He added a <b>caveat</b> that it shouldn&#39;t block deploys &amp; builds."#, null, 0, 0]]
+            ]
+        ]);
+        let parsed = parse_gtx_response(&full_payload, true).expect("parse full lexicon");
+        let lex = parsed.lexicon.expect("lexicon populated");
+        assert_eq!(lex.romanization.as_deref(), Some("/ˈkæv.i.æt/"));
+        assert_eq!(lex.definition.as_deref(), Some("A formal warning or proviso."));
+        assert_eq!(lex.synonyms, vec!["warning", "caution", "proviso", "stipulation"]);
+        assert_eq!(
+            lex.example.as_deref(),
+            Some("He added a caveat that it shouldn't block deploys & builds.")
+        );
+
+        let minimal_payload = serde_json::json!([
+            [["halo", "hello", null, null, 1]],
+            null,
+            "en"
+        ]);
+        let parsed_min = parse_gtx_response(&minimal_payload, true).expect("parse minimal");
+        assert_eq!(parsed_min.lexicon, None);
     }
 }

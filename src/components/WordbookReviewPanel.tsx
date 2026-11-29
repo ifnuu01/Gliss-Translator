@@ -326,6 +326,16 @@ export const WordbookReviewPanel: Component<WordbookReviewPanelProps> = (props) 
                     >
                       {card().meaning}
                     </p>
+                    <Show when={(card().exampleSentence ?? "").trim().length > 0}>
+                      <p
+                        data-testid="review-example-sentence"
+                        dir="auto"
+                        class="text-xs italic leading-relaxed text-center break-words"
+                        style={{ color: "var(--text-muted)" }}
+                      >
+                        {card().exampleSentence}
+                      </p>
+                    </Show>
 
                     <div class="flex items-center justify-center gap-2 flex-wrap">
                       <button

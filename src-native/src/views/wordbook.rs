@@ -705,6 +705,7 @@ mod tests {
             ease_level: 0,
             next_review_date: String::new(),
             last_reviewed_epoch: 0,
+            example_sentence: String::new(),
         }
     }
 

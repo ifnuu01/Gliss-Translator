@@ -23,7 +23,7 @@ use crate::config::{
     normalize_language_code, AiProviderConfig, Direction, ReplyTone, TranslationProvider,
     DEFAULT_SECONDARY_TARGET_LANG,
 };
-use crate::ipc::{ErrorCode, GlossaError, TranslateRequest, TranslateResponse};
+use crate::ipc::{ErrorCode, GlossaError, LexiconInfo, TranslateRequest, TranslateResponse};
 use crate::translator::gtx_client::{GtxClient, GtxOutput};
 use crate::translator::llm_client::LlmClient;
 
@@ -129,6 +129,7 @@ pub struct ProviderTranslation {
     pub phonetic: Option<String>,
     pub part_of_speech: Option<String>,
     pub detected_source_lang: Option<String>,
+    pub lexicon: Option<LexiconInfo>,
 }
 
 impl From<GtxOutput> for ProviderTranslation {
@@ -138,6 +139,7 @@ impl From<GtxOutput> for ProviderTranslation {
             phonetic: value.phonetic,
             part_of_speech: value.part_of_speech,
             detected_source_lang: value.detected_source_lang,
+            lexicon: value.lexicon,
         }
     }
 }
@@ -392,6 +394,7 @@ impl TranslatorService {
                                 phonetic: None,
                                 part_of_speech: None,
                                 detected_source_lang: (src != "auto").then_some(src),
+                                lexicon: None,
                             })
                         }
                     }
@@ -588,6 +591,7 @@ impl TranslatorService {
                 effective_target_lang: Some(final_tgt.to_owned()),
                 phonetic: raw_output.phonetic,
                 part_of_speech: raw_output.part_of_speech,
+                lexicon: raw_output.lexicon,
             });
         }
 
@@ -721,6 +725,7 @@ impl TranslatorService {
             effective_target_lang: Some(effective_target),
             phonetic: raw_output.phonetic,
             part_of_speech: raw_output.part_of_speech,
+            lexicon: raw_output.lexicon,
         })
     }
 }
@@ -880,6 +885,7 @@ mod tests {
                                 phonetic: None,
                                 part_of_speech: None,
                                 detected_source_lang: None,
+                                lexicon: None,
                             })
                         }
                     },
@@ -920,6 +926,7 @@ mod tests {
                                 phonetic: None,
                                 part_of_speech: None,
                                 detected_source_lang: None,
+                                lexicon: None,
                             })
                         }
                     },
@@ -940,6 +947,7 @@ mod tests {
                         phonetic: None,
                         part_of_speech: None,
                         detected_source_lang: None,
+                        lexicon: None,
                     })
                 },
             )
@@ -982,6 +990,7 @@ mod tests {
                         phonetic: None,
                         part_of_speech: None,
                         detected_source_lang: None,
+                        lexicon: None,
                     })
                 }
             })
@@ -1018,6 +1027,7 @@ mod tests {
                         phonetic: None,
                         part_of_speech: None,
                         detected_source_lang: None,
+                        lexicon: None,
                     })
                 }
             })
@@ -1052,6 +1062,7 @@ mod tests {
                         phonetic: None,
                         part_of_speech: None,
                         detected_source_lang: None,
+                        lexicon: None,
                     })
                 }
             })
@@ -1083,6 +1094,7 @@ mod tests {
                                 phonetic: None,
                                 part_of_speech: None,
                                 detected_source_lang: None,
+                                lexicon: None,
                             })
                         }
                     },
@@ -1117,6 +1129,7 @@ mod tests {
                         phonetic: None,
                         part_of_speech: None,
                         detected_source_lang: None,
+                        lexicon: None,
                     })
                 }
             })
@@ -1139,6 +1152,7 @@ mod tests {
                         phonetic: None,
                         part_of_speech: None,
                         detected_source_lang: None,
+                        lexicon: None,
                     })
                 }
             })

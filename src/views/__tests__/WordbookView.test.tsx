@@ -771,4 +771,53 @@ describe("SettingsView", () => {
     fireEvent.click(screen.getByTestId("wb-review-btn"));
     expect(await screen.findByText("All caught up for today")).toBeTruthy();
   });
+
+  it("displays saved exampleSentence in Wordbook rows and revealed Flashcards", async () => {
+    await ipc.saveWord(
+      "serendipity",
+      "kebetulan yang menyenangkan",
+      "/ˌser.ənˈdɪp.ə.ti/",
+      "noun",
+      "en",
+      "id",
+      "Finding Glossa was pure serendipity.",
+    );
+
+    render(() => <WordbookView onBack={vi.fn()} />);
+
+    const examples = await screen.findAllByTestId("wordbook-example-sentence");
+    expect(examples.some((el) => el.textContent === "Finding Glossa was pure serendipity.")).toBe(
+      true,
+    );
+
+    // Review Panel also renders exampleSentence when card is revealed
+    vi.spyOn(ipc, "getDueReviewCards").mockResolvedValue({
+      items: [
+        {
+          id: 901,
+          term: "serendipity",
+          phonetic: "/ˌser.ənˈdɪp.ə.ti/",
+          pos: "noun",
+          meaning: "kebetulan yang menyenangkan",
+          group: "Today",
+          dateLabel: "Today",
+          sourceLang: "en",
+          targetLang: "id",
+          reviewCount: 0,
+          easeLevel: 0,
+          nextReviewDate: "",
+          lastReviewedEpoch: 0,
+          exampleSentence: "Finding Glossa was pure serendipity.",
+        },
+      ],
+      dueCount: 1,
+    });
+
+    fireEvent.click(screen.getByTestId("wb-review-btn"));
+    expect(await screen.findByTestId("wb-review-panel")).toBeTruthy();
+    fireEvent.click(screen.getByTestId("review-show-meaning-btn"));
+    expect((await screen.findByTestId("review-example-sentence")).textContent).toBe(
+      "Finding Glossa was pure serendipity.",
+    );
+  });
 });

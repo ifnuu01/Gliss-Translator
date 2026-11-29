@@ -34,6 +34,7 @@ CREATE TABLE IF NOT EXISTS saved_words (
     ease_level          INTEGER NOT NULL DEFAULT 0,
     next_review_date    TEXT NOT NULL DEFAULT '',
     last_reviewed_epoch INTEGER NOT NULL DEFAULT 0,
+    example_sentence    TEXT NOT NULL DEFAULT '',
     UNIQUE(term_lower, source_lang, target_lang)
 );
 
@@ -175,6 +176,7 @@ fn map_word_row(row: &Row<'_>, today: &str, yesterday: &str) -> rusqlite::Result
         ease_level: row.get(9)?,
         next_review_date: row.get(10)?,
         last_reviewed_epoch: row.get(11)?,
+        example_sentence: row.get(12)?,
     })
 }
 
@@ -236,6 +238,7 @@ fn migrate_saved_words_if_needed(conn: &mut Connection) -> Result<(), GlossaErro
                 ease_level          INTEGER NOT NULL DEFAULT 0,
                 next_review_date    TEXT NOT NULL DEFAULT '',
                 last_reviewed_epoch INTEGER NOT NULL DEFAULT 0,
+                example_sentence    TEXT NOT NULL DEFAULT '',
                 UNIQUE(term_lower, source_lang, target_lang)
             );
             INSERT INTO saved_words_v2 (
@@ -270,6 +273,10 @@ fn migrate_saved_words_if_needed(conn: &mut Connection) -> Result<(), GlossaErro
         (
             "last_reviewed_epoch",
             "ALTER TABLE saved_words ADD COLUMN last_reviewed_epoch INTEGER NOT NULL DEFAULT 0",
+        ),
+        (
+            "example_sentence",
+            "ALTER TABLE saved_words ADD COLUMN example_sentence TEXT NOT NULL DEFAULT ''",
         ),
     ] {
         if !cols.iter().any(|c| c == col_name) {
@@ -378,6 +385,21 @@ impl WordbookDb {
         source_lang: &str,
         target_lang: &str,
     ) -> Result<WordEntry, GlossaError> {
+        self.save_word_full(term, meaning, phonetic, pos, source_lang, target_lang, None)
+    }
+
+    /// Saves a word tagged with `source_lang`, `target_lang`, and an optional example sentence.
+    #[allow(clippy::too_many_arguments)]
+    pub fn save_word_full(
+        &self,
+        term: &str,
+        meaning: &str,
+        phonetic: Option<&str>,
+        pos: Option<&str>,
+        source_lang: &str,
+        target_lang: &str,
+        example_sentence: Option<&str>,
+    ) -> Result<WordEntry, GlossaError> {
         let conn = self.lock_conn();
         let (today, yesterday, epoch) = query_local_clock(&conn)?;
         let clock = LocalClock {
@@ -395,6 +417,7 @@ impl WordbookDb {
             pos,
             &norm_src,
             &norm_tgt,
+            example_sentence,
             &today,
             clock,
         )
@@ -409,6 +432,7 @@ impl WordbookDb {
         pos: Option<&str>,
         source_lang: &str,
         target_lang: &str,
+        example_sentence: Option<&str>,
         saved_date: &str,
         clock: LocalClock<'_>,
     ) -> Result<WordEntry, GlossaError> {
@@ -431,6 +455,7 @@ impl WordbookDb {
         let term_lower = clean_term.to_lowercase();
         let clean_phonetic = phonetic.map(str::trim).unwrap_or("");
         let clean_pos = pos.map(str::trim).unwrap_or("");
+        let clean_example = example_sentence.map(str::trim).unwrap_or("");
 
         conn.query_row(
             r#"
@@ -443,9 +468,10 @@ impl WordbookDb {
                 saved_date,
                 saved_at_epoch,
                 source_lang,
-                target_lang
+                target_lang,
+                example_sentence
             )
-            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
             ON CONFLICT(term_lower, source_lang, target_lang) DO UPDATE SET
                 term = excluded.term,
                 meaning = excluded.meaning,
@@ -457,9 +483,13 @@ impl WordbookDb {
                     WHEN excluded.part_of_speech <> '' THEN excluded.part_of_speech
                     ELSE saved_words.part_of_speech
                 END,
+                example_sentence = CASE
+                    WHEN excluded.example_sentence <> '' THEN excluded.example_sentence
+                    ELSE saved_words.example_sentence
+                END,
                 saved_date = excluded.saved_date,
                 saved_at_epoch = excluded.saved_at_epoch
-            RETURNING id, term, phonetic, part_of_speech, meaning, saved_date, source_lang, target_lang, review_count, ease_level, next_review_date, last_reviewed_epoch
+            RETURNING id, term, phonetic, part_of_speech, meaning, saved_date, source_lang, target_lang, review_count, ease_level, next_review_date, last_reviewed_epoch, example_sentence, example_sentence
             "#,
             params![
                 clean_term,
@@ -471,6 +501,7 @@ impl WordbookDb {
                 clock.epoch,
                 source_lang,
                 target_lang,
+                clean_example,
             ],
             |row| map_word_row(row, clock.today, clock.yesterday),
         )
@@ -523,7 +554,7 @@ impl WordbookDb {
                 let mut stmt = conn
                     .prepare(
                         r#"
-                        SELECT id, term, phonetic, part_of_speech, meaning, saved_date, source_lang, target_lang, review_count, ease_level, next_review_date, last_reviewed_epoch
+                        SELECT id, term, phonetic, part_of_speech, meaning, saved_date, source_lang, target_lang, review_count, ease_level, next_review_date, last_reviewed_epoch, example_sentence
                         FROM saved_words
                         ORDER BY saved_at_epoch DESC, id DESC
                         LIMIT ?1 OFFSET ?2
@@ -549,7 +580,7 @@ impl WordbookDb {
                 let mut stmt = conn
                     .prepare(
                         r#"
-                        SELECT id, term, phonetic, part_of_speech, meaning, saved_date, source_lang, target_lang, review_count, ease_level, next_review_date, last_reviewed_epoch
+                        SELECT id, term, phonetic, part_of_speech, meaning, saved_date, source_lang, target_lang, review_count, ease_level, next_review_date, last_reviewed_epoch, example_sentence
                         FROM saved_words
                         WHERE saved_date = ?1
                         ORDER BY saved_at_epoch DESC, id DESC
@@ -581,7 +612,7 @@ impl WordbookDb {
                 let mut stmt = conn
                     .prepare(
                         r#"
-                        SELECT id, term, phonetic, part_of_speech, meaning, saved_date, source_lang, target_lang, review_count, ease_level, next_review_date, last_reviewed_epoch
+                        SELECT id, term, phonetic, part_of_speech, meaning, saved_date, source_lang, target_lang, review_count, ease_level, next_review_date, last_reviewed_epoch, example_sentence
                         FROM saved_words
                         WHERE term_lower LIKE ?1 ESCAPE '\' OR LOWER(meaning) LIKE ?1 ESCAPE '\'
                         ORDER BY saved_at_epoch DESC, id DESC
@@ -614,7 +645,7 @@ impl WordbookDb {
                 let mut stmt = conn
                     .prepare(
                         r#"
-                        SELECT id, term, phonetic, part_of_speech, meaning, saved_date, source_lang, target_lang, review_count, ease_level, next_review_date, last_reviewed_epoch
+                        SELECT id, term, phonetic, part_of_speech, meaning, saved_date, source_lang, target_lang, review_count, ease_level, next_review_date, last_reviewed_epoch, example_sentence
                         FROM saved_words
                         WHERE saved_date = ?1
                           AND (term_lower LIKE ?2 ESCAPE '\' OR LOWER(meaning) LIKE ?2 ESCAPE '\')
@@ -720,7 +751,7 @@ impl WordbookDb {
         let mut stmt = conn
             .prepare(
                 r#"
-                SELECT id, term, phonetic, part_of_speech, meaning, saved_date, source_lang, target_lang, review_count, ease_level, next_review_date, last_reviewed_epoch
+                SELECT id, term, phonetic, part_of_speech, meaning, saved_date, source_lang, target_lang, review_count, ease_level, next_review_date, last_reviewed_epoch, example_sentence
                 FROM saved_words
                 WHERE next_review_date = '' OR next_review_date <= ?1
                 ORDER BY
@@ -797,7 +828,7 @@ impl WordbookDb {
                 next_review_date = ?3,
                 last_reviewed_epoch = ?4
             WHERE id = ?1
-            RETURNING id, term, phonetic, part_of_speech, meaning, saved_date, source_lang, target_lang, review_count, ease_level, next_review_date, last_reviewed_epoch
+            RETURNING id, term, phonetic, part_of_speech, meaning, saved_date, source_lang, target_lang, review_count, ease_level, next_review_date, last_reviewed_epoch, example_sentence
             "#,
             params![id, next_ease, next_review_date, epoch],
             |row| map_word_row(row, &today, &yesterday),
@@ -847,6 +878,7 @@ mod tests {
             row.pos,
             "en",
             "id",
+            None,
             row.saved_date,
             LocalClock {
                 today,
@@ -888,6 +920,7 @@ mod tests {
                 "ease_level",
                 "next_review_date",
                 "last_reviewed_epoch",
+                "example_sentence",
             ]
         );
         assert!(!cols.iter().any(|c| c == "source_app" || c == "mastered"));
@@ -1621,5 +1654,70 @@ mod tests {
         let again_b = db.submit_word_review(b.id, ReviewRating::Again).expect("again");
         assert_eq!(again_b.ease_level, 0);
         assert_eq!(db.get_due_review_cards(20).unwrap().due_count, 1);
+    }
+
+    #[test]
+    fn example_sentence_migrates_persists_and_upserts_without_clobbering() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db_path = dir.path().join(WORDBOOK_FILE_NAME);
+
+        {
+            let conn = Connection::open(&db_path).expect("open pre-lexicon db");
+            conn.execute_batch(
+                r#"
+                CREATE TABLE saved_words (
+                    id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+                    term                TEXT NOT NULL,
+                    term_lower          TEXT NOT NULL,
+                    phonetic            TEXT NOT NULL DEFAULT '',
+                    part_of_speech      TEXT NOT NULL DEFAULT '',
+                    meaning             TEXT NOT NULL,
+                    saved_date          TEXT NOT NULL,
+                    saved_at_epoch      INTEGER NOT NULL,
+                    source_lang         TEXT NOT NULL DEFAULT 'en',
+                    target_lang         TEXT NOT NULL DEFAULT 'id',
+                    review_count        INTEGER NOT NULL DEFAULT 0,
+                    ease_level          INTEGER NOT NULL DEFAULT 0,
+                    next_review_date    TEXT NOT NULL DEFAULT '',
+                    last_reviewed_epoch INTEGER NOT NULL DEFAULT 0,
+                    UNIQUE(term_lower, source_lang, target_lang)
+                );
+                INSERT INTO saved_words (
+                    term, term_lower, phonetic, part_of_speech, meaning, saved_date, saved_at_epoch
+                ) VALUES ('caveat', 'caveat', '', 'noun', 'peringatan', '2026-11-20', 1763600000);
+                "#,
+            )
+            .expect("seed pre-lexicon row");
+        }
+
+        let db = WordbookDb::open(&db_path).expect("migrate & open");
+        let existing = db.query_wordbook("caveat", WordbookFilter::All).expect("query");
+        assert_eq!(existing.items[0].example_sentence, "");
+
+        let enriched = db
+            .save_word_full(
+                "caveat",
+                "peringatan",
+                Some("/ˈkæv.i.æt/"),
+                Some("noun"),
+                "en",
+                "id",
+                Some("He added a caveat to the contract."),
+            )
+            .expect("save example");
+        assert_eq!(
+            enriched.example_sentence,
+            "He added a caveat to the contract."
+        );
+
+        // Upsert without example (e.g. sub-selection save) must NOT wipe existing example_sentence.
+        let preserved = db
+            .save_word_full("caveat", "peringatan keras", None, None, "en", "id", None)
+            .expect("upsert without example");
+        assert_eq!(preserved.meaning, "peringatan keras");
+        assert_eq!(
+            preserved.example_sentence,
+            "He added a caveat to the contract."
+        );
     }
 }

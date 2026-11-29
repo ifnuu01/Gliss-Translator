@@ -25,6 +25,13 @@ export interface TranslateRequest {
   targetLang?: string;
 }
 
+export interface LexiconInfo {
+  romanization?: string;
+  definition?: string;
+  synonyms: string[];
+  example?: string;
+}
+
 export interface TranslateResponse {
   reqId: number;
   translatedText: string;
@@ -33,6 +40,7 @@ export interface TranslateResponse {
   effectiveTargetLang?: string;
   phonetic?: string;
   partOfSpeech?: string;
+  lexicon?: LexiconInfo;
 }
 
 export interface WordEntry {
@@ -49,6 +57,7 @@ export interface WordEntry {
   easeLevel?: number;
   nextReviewDate?: string;
   lastReviewedEpoch?: number;
+  exampleSentence?: string;
 }
 
 export interface DueReviewPayload {
