@@ -954,6 +954,7 @@
   }
 
   .rc-pill-center {
+    position: relative;
     display: flex;
     justify-content: center;
   }
@@ -962,6 +963,7 @@
     display: inline-flex;
     align-items: center;
     justify-content: center;
+    gap: 5px;
     height: 23px;
     padding: 0 11px;
     border-radius: 6px;
@@ -970,6 +972,76 @@
     background-color: var(--lang-pill-bg);
     color: var(--lang-pill-text);
     transition: filter 140ms ease;
+  }
+
+  .rc-lang-popover {
+    position: absolute;
+    bottom: calc(100% + 8px);
+    left: 50%;
+    transform: translateX(-50%);
+    width: 224px;
+    padding: 8px;
+    border-radius: 12px;
+    background-color: #1c1c1c;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    box-shadow: 0 18px 40px rgba(0, 0, 0, 0.6);
+    z-index: 40;
+    display: grid;
+    gap: 6px;
+  }
+
+  .rc-lang-popover[hidden] {
+    display: none;
+  }
+
+  .rc-lang-search {
+    width: 100%;
+    height: 28px;
+    padding: 0 9px;
+    border-radius: 7px;
+    border: 1px solid var(--divider);
+    background-color: #141414;
+    color: var(--text-primary);
+    font-size: 12px;
+    font-family: inherit;
+    outline: none;
+  }
+
+  .rc-lang-search:focus {
+    border-color: rgba(255, 255, 255, 0.28);
+  }
+
+  .rc-lang-list {
+    max-height: 152px;
+    overflow-y: auto;
+    display: grid;
+    gap: 2px;
+    scrollbar-width: thin;
+  }
+
+  .rc-lang-opt {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    width: 100%;
+    padding: 5px 8px;
+    border-radius: 6px;
+    font-size: 12px;
+    color: var(--text-muted);
+    text-align: left;
+    transition: background-color 120ms ease, color 120ms ease;
+  }
+
+  .rc-lang-opt:hover,
+  .rc-lang-opt[aria-selected="true"] {
+    background-color: var(--row-hover);
+    color: var(--text-primary);
+  }
+
+  .rc-lang-opt-code {
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    opacity: 0.7;
   }
 
   .raycast-lang-pill:hover {
@@ -1568,6 +1640,219 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+
+  .mini-wb-filters {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    flex-wrap: wrap;
+    padding-bottom: 6px;
+    border-bottom: 1px solid var(--divider);
+  }
+
+  .mini-wb-chips {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    flex-wrap: wrap;
+  }
+
+  .mini-chip {
+    display: inline-flex;
+    align-items: center;
+    height: 20px;
+    padding: 0 7px;
+    border-radius: 9999px;
+    font-size: 10.5px;
+    color: var(--text-muted);
+    background-color: var(--capsule-bg);
+    border: 1px solid var(--divider);
+  }
+
+  .mini-chip--active {
+    color: #f5f5f5;
+    background-color: var(--lang-pill-bg);
+    border-color: var(--interactive-rim);
+  }
+
+  .mini-badge {
+    display: inline-flex;
+    align-items: center;
+    height: 18px;
+    padding: 0 6px;
+    border-radius: 5px;
+    font-size: 10px;
+    font-weight: 500;
+    color: var(--text-muted);
+    background-color: var(--lang-pill-bg);
+  }
+
+  .mini-wb-meta {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+  }
+
+  .mini-wb-pulse {
+    font-size: 11px;
+    color: var(--text-muted);
+    padding-top: 4px;
+    border-top: 1px solid var(--divider);
+  }
+
+  /* Bento 7 & 8: 1:1 Lexicon, Inline Inspect & SM-2 Flashcard scenes */
+  .mini-app-stack {
+    padding: 14px 18px 16px;
+    display: grid;
+    gap: 8px;
+  }
+
+  .mini-lex-card {
+    padding: 10px 12px;
+    border-radius: 10px;
+    background-color: var(--capsule-bg);
+    border: 1px solid var(--divider);
+    display: grid;
+    gap: 7px;
+  }
+
+  .mini-lex-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .mini-lex-head-left {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 11.5px;
+    font-weight: 500;
+    color: #f5f5f5;
+  }
+
+  .mini-lex-body {
+    padding-top: 7px;
+    border-top: 1px solid var(--divider);
+    display: grid;
+    gap: 6px;
+    font-size: 11.5px;
+  }
+
+  .mini-lex-def {
+    color: #f5f5f5;
+    line-height: 1.45;
+  }
+
+  .mini-lex-syns {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    flex-wrap: wrap;
+    color: var(--text-muted);
+    font-size: 10.5px;
+  }
+
+  .mini-lex-ex {
+    color: var(--text-muted);
+    font-style: italic;
+  }
+
+  .mini-inspect-bar {
+    padding: 8px 12px;
+    border-radius: 10px;
+    background-color: var(--capsule-bg);
+    border: 1px solid var(--divider);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .mini-inspect-word {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    font-size: 11.5px;
+    color: var(--text-muted);
+  }
+
+  .mini-inspect-word strong {
+    color: #f5f5f5;
+    font-weight: 500;
+  }
+
+  .mini-pill-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    height: 22px;
+    padding: 0 8px;
+    border-radius: 9999px;
+    font-size: 10.5px;
+    font-weight: 500;
+    color: #f5f5f5;
+    background-color: var(--lang-pill-bg);
+    border: 1px solid var(--interactive-rim);
+    white-space: nowrap;
+  }
+
+  .mini-fc-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 11px;
+    color: var(--text-muted);
+  }
+
+  .mini-fc-card {
+    padding: 12px 14px;
+    border-radius: 10px;
+    background-color: var(--capsule-bg);
+    border: 1px solid var(--divider);
+    display: grid;
+    gap: 8px;
+    text-align: center;
+  }
+
+  .mini-fc-term {
+    font-size: 15px;
+    font-weight: 600;
+    color: #f5f5f5;
+  }
+
+  .mini-fc-meta {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    font-size: 11px;
+    color: var(--text-muted);
+  }
+
+  .mini-fc-answer {
+    padding-top: 8px;
+    border-top: 1px solid var(--divider);
+    display: grid;
+    gap: 4px;
+  }
+
+  .mini-fc-meaning {
+    font-size: 12.5px;
+    color: #f5f5f5;
+  }
+
+  .mini-fc-ratings {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    padding-top: 4px;
   }
 
   /* Bento 4: Tech-Safe Code Shield scene */

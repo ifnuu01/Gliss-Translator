@@ -155,7 +155,16 @@
                     <textarea id="demo-source-input" class="rc-source-textarea" rows="4" spellcheck="false" placeholder="Select text anywhere or type here...">Use rusqlite::Connection in WAL mode and run --manifest-path before merging.</textarea>
 
                     <div class="rc-pill-center">
-                      <button type="button" id="demo-src-pill" class="raycast-lang-pill" title="Swap languages">English</button>
+                      <button type="button" id="demo-src-pill" class="raycast-lang-pill" aria-haspopup="dialog" aria-expanded="false" title="Choose source language">
+                        <span id="demo-src-label">English</span>
+                        <svg width="10" height="10" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                          <path d="M3 4.5L6 7.5L9 4.5"/>
+                        </svg>
+                      </button>
+                      <div id="demo-lang-popover-source" class="rc-lang-popover" role="dialog" aria-label="Choose source language" hidden>
+                        <input type="text" id="demo-lang-search-source" class="rc-lang-search" placeholder="Search languages..." autocomplete="off" spellcheck="false">
+                        <div id="demo-lang-list-source" class="rc-lang-list" role="listbox" aria-label="Source languages"></div>
+                      </div>
                     </div>
                   </div>
 
@@ -170,7 +179,16 @@
                     <p id="demo-target-text" class="rc-target-text">Gunakan rusqlite::Connection di WAL mode dan jalankan --manifest-path sebelum merge.</p>
 
                     <div class="rc-pill-center">
-                      <button type="button" id="demo-tgt-pill" class="raycast-lang-pill" title="Swap languages">Indonesian</button>
+                      <button type="button" id="demo-tgt-pill" class="raycast-lang-pill" aria-haspopup="dialog" aria-expanded="false" title="Choose target language">
+                        <span id="demo-tgt-label">Indonesian</span>
+                        <svg width="10" height="10" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                          <path d="M3 4.5L6 7.5L9 4.5"/>
+                        </svg>
+                      </button>
+                      <div id="demo-lang-popover-target" class="rc-lang-popover" role="dialog" aria-label="Choose target language" hidden>
+                        <input type="text" id="demo-lang-search-target" class="rc-lang-search" placeholder="Search languages..." autocomplete="off" spellcheck="false">
+                        <div id="demo-lang-list-target" class="rc-lang-list" role="listbox" aria-label="Target languages"></div>
+                      </div>
                     </div>
                   </div>
                 </div>
@@ -386,25 +404,41 @@
                     <span>Search saved words...</span>
                     <span class="mini-wb-seg">
                       <span class="mini-wb-seg-active">All</span>
-                      <span>Mastered</span>
-                      <span>Due</span>
+                      <span>Today</span>
                     </span>
                   </div>
-                  <div class="mini-wb-bucket">Today &middot; 3 saved &middot; 5-day streak</div>
-                  <div class="mini-wb-list">
-                    <div class="mini-wb-row mini-wb-row--active">
-                      <span class="mini-wb-term">caveat (EN -&gt; ID)</span>
-                      <span class="mini-wb-def">peringatan &middot; #legal</span>
+                  <div class="mini-wb-filters">
+                    <div class="mini-wb-chips">
+                      <span class="mini-chip mini-chip--active">All</span>
+                      <span class="mini-chip">Learning</span>
+                      <span class="mini-chip">Mastered</span>
+                      <span class="mini-chip">Due</span>
+                      <span class="mini-chip">EN</span>
+                      <span class="mini-chip">JA</span>
                     </div>
-                    <div class="mini-wb-row">
-                      <span class="mini-wb-term">開発 (JA -&gt; ID)</span>
-                      <span class="mini-wb-def">pengembangan &middot; Mastered</span>
-                    </div>
-                    <div class="mini-wb-row">
-                      <span class="mini-wb-term">idle suspension</span>
-                      <span class="mini-wb-def">penangguhan saat diam</span>
+                    <div class="mini-wb-chips">
+                      <span class="mini-pill-btn">Anki .tsv</span>
+                      <span class="mini-pill-btn">JSON</span>
                     </div>
                   </div>
+                  <div class="mini-wb-bucket">Today</div>
+                  <div class="mini-wb-list">
+                    <div class="mini-wb-row mini-wb-row--active">
+                      <span class="mini-wb-meta">
+                        <span class="mini-wb-term">caveat</span>
+                        <span class="mini-badge">EN -&gt; ID</span>
+                      </span>
+                      <span class="mini-wb-def">peringatan &middot; Note: Contract</span>
+                    </div>
+                    <div class="mini-wb-row">
+                      <span class="mini-wb-meta">
+                        <span class="mini-wb-term">開発</span>
+                        <span class="mini-badge">JA -&gt; ID</span>
+                      </span>
+                      <span class="mini-wb-def">pengembangan</span>
+                    </div>
+                  </div>
+                  <div class="mini-wb-pulse">3 saved today &middot; 5-day streak</div>
                 </div>
               </div>
             </article>
@@ -506,25 +540,40 @@
                 <p>Short lookups surface definitions, synonyms, romanization, and plain-text examples. Double-click or Alt+Click any translated word to inspect and save it inline.</p>
               </div>
               <div class="bento-stage" aria-hidden="true">
-                <div class="mini-shield-shell">
-                  <div class="mini-shield-top">
-                    <span class="mini-shield-dir">Lexicon &middot; /&#712;k&aelig;v.i.&aelig;t/</span>
-                    <span class="mini-wb-seg">
-                      <span class="mini-wb-seg-active">warning</span>
-                      <span>caution</span>
-                    </span>
-                  </div>
-                  <div class="mini-shield-lines">
-                    <div class="mini-shield-line">
-                      <span class="mini-shield-tag">DEF</span>
-                      <span>A warning or proviso of specific stipulations.</span>
+                <div class="mini-app-stack">
+                  <div class="mini-lex-card">
+                    <div class="mini-lex-head">
+                      <span class="mini-lex-head-left">
+                        <span>Lexicon</span>
+                        <span class="mini-badge font-mono">/&#712;k&aelig;v.i.&aelig;t/</span>
+                      </span>
+                      <svg width="10" height="10" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" style="color:var(--text-muted)">
+                        <path d="M3 7.5L6 4.5L9 7.5"/>
+                      </svg>
                     </div>
-                    <div class="mini-shield-line">
-                      <span class="mini-shield-tag">EX</span>
-                      <span>He added a caveat to the contract.</span>
+                    <div class="mini-lex-body">
+                      <div class="mini-lex-def">A warning or proviso of specific stipulations.</div>
+                      <div class="mini-lex-syns">
+                        <span>Synonyms</span>
+                        <span class="mini-chip">warning</span>
+                        <span class="mini-chip">caution</span>
+                        <span class="mini-chip">proviso</span>
+                      </div>
+                      <div class="mini-lex-ex">He added a caveat to the contract.</div>
                     </div>
                   </div>
-                  <div class="mini-shield-foot">Double-click or Alt+Click any word to inspect</div>
+
+                  <div class="mini-inspect-bar">
+                    <div class="mini-inspect-word">
+                      <strong>dunia</strong>
+                      <span class="mini-badge">noun</span>
+                      <span>world</span>
+                    </div>
+                    <div class="mini-wb-chips">
+                      <span class="mini-pill-btn">Save Word</span>
+                      <span class="mini-pill-btn">Close</span>
+                    </div>
+                  </div>
                 </div>
               </div>
             </article>
@@ -535,19 +584,26 @@
                 <p>Press Alt+R in Wordbook to drill due cards with Space reveal and 1/2/3 ratings, edit notes with E, or export clean Anki .tsv and JSON backups.</p>
               </div>
               <div class="bento-stage" aria-hidden="true">
-                <div class="mini-wb-shell">
-                  <div class="mini-wb-search">
-                    <span>Review Mode &middot; Alt+R</span>
-                    <span class="mini-wb-seg">
-                      <span>Anki .tsv</span>
-                      <span>JSON</span>
-                    </span>
+                <div class="mini-app-stack">
+                  <div class="mini-fc-head">
+                    <span>1 of 5 remaining</span>
+                    <span class="mini-badge">Ease 2</span>
                   </div>
-                  <div class="mini-wb-bucket">serendipity &middot; /&#716;ser.&#601;n&#712;d&#618;p.&#601;.ti/</div>
-                  <div class="mini-wb-list">
-                    <div class="mini-wb-row mini-wb-row--active">
-                      <span class="mini-wb-term">kebetulan yang menyenangkan</span>
-                      <span class="mini-wb-def">[1] Again &middot; [2] Good &middot; [3] Easy</span>
+                  <div class="mini-fc-card">
+                    <div class="mini-fc-term">serendipity</div>
+                    <div class="mini-fc-meta">
+                      <span class="font-mono">/&#716;ser.&#601;n&#712;d&#618;p.&#601;.ti/</span>
+                      <span class="mini-badge">noun</span>
+                      <span class="mini-badge">EN -&gt; ID</span>
+                    </div>
+                    <div class="mini-fc-answer">
+                      <div class="mini-fc-meaning">kebetulan yang menyenangkan</div>
+                      <div class="mini-lex-ex">Finding Glossa was pure serendipity.</div>
+                      <div class="mini-fc-ratings">
+                        <span class="mini-pill-btn"><span class="raycast-keycap">1</span> Again</span>
+                        <span class="mini-pill-btn"><span class="raycast-keycap">2</span> Good</span>
+                        <span class="mini-pill-btn"><span class="raycast-keycap">3</span> Easy</span>
+                      </div>
                     </div>
                   </div>
                 </div>

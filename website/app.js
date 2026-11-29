@@ -12,8 +12,58 @@ const SAMPLE = {
   enPlainFormal: "Ensure the magnetic edge dock window remains docked within the active display's working bounds."
 };
 
+const LANGUAGES = [
+  { code: "auto", name: "Auto Detect", allowTarget: false },
+  { code: "en", name: "English", allowTarget: true, tts: "en-US" },
+  { code: "id", name: "Indonesian", allowTarget: true, tts: "id-ID" },
+  { code: "ja", name: "Japanese", allowTarget: true, tts: "ja-JP" },
+  { code: "ko", name: "Korean", allowTarget: true, tts: "ko-KR" },
+  { code: "zh-CN", name: "Chinese (Simplified)", allowTarget: true, tts: "zh-CN" },
+  { code: "fr", name: "French", allowTarget: true, tts: "fr-FR" },
+  { code: "de", name: "German", allowTarget: true, tts: "de-DE" },
+  { code: "es", name: "Spanish", allowTarget: true, tts: "es-ES" },
+  { code: "ar", name: "Arabic", allowTarget: true, tts: "ar-SA" }
+];
+
+const TRANSLATIONS_BY_TARGET = {
+  id: {
+    shielded: "Gunakan rusqlite::Connection di WAL mode dan jalankan --manifest-path sebelum merge.",
+    plain: "Gunakan koneksi rusqlite di mode WAL dan jalankan path manifes sebelum merge."
+  },
+  ja: {
+    shielded: "WAL モードで rusqlite::Connection を使用し、マージ前に --manifest-path を実行してください。",
+    plain: "WAL モードで koneksi rusqlite を使用し、マージ前に path manifes を実行してください。"
+  },
+  ko: {
+    shielded: "WAL 모드에서 rusqlite::Connection 을 사용하고 병합 전에 --manifest-path 를 실행하세요.",
+    plain: "WAL 모드에서 SQLite 연결을 사용하고 병합 전에 경로를 실행하세요."
+  },
+  "zh-CN": {
+    shielded: "在 WAL 模式下使用 rusqlite::Connection，并在合并前运行 --manifest-path。",
+    plain: "在 WAL 模式下使用数据库连接，并在合并前运行路径参数。"
+  },
+  fr: {
+    shielded: "Utilisez rusqlite::Connection en mode WAL et exécutez --manifest-path avant de fusionner.",
+    plain: "Utilisez la connexion SQLite en mode WAL et exécutez le chemin du manifeste avant la fusion."
+  },
+  de: {
+    shielded: "Verwenden Sie rusqlite::Connection im WAL-Modus und führen Sie --manifest-path vor dem Merge aus.",
+    plain: "Verwenden Sie die Datenbankverbindung im WAL-Modus und führen Sie den Pfad vor dem Zusammenführen aus."
+  },
+  es: {
+    shielded: "Usa rusqlite::Connection en modo WAL y ejecuta --manifest-path antes de fusionar.",
+    plain: "Usa la conexión SQLite en modo WAL y ejecuta la ruta del manifiesto antes de fusionar."
+  },
+  ar: {
+    shielded: "استخدم rusqlite::Connection في وضع WAL وقم بتشغيل --manifest-path قبل الدمج.",
+    plain: "استخدم اتصال قاعدة البيانات في وضع WAL وقم بتشغيل المسار قبل الدمج."
+  }
+};
+
 const state = {
-  direction: "en-id",
+  sourceLang: "en",
+  targetLang: "id",
+  openPicker: null,
   tone: "casual",
   techSafe: true,
   pinned: false,
@@ -31,53 +81,111 @@ function announce(message) {
   }, 15);
 }
 
+function getLangSpec(code) {
+  return LANGUAGES.find((l) => l.code === code) || LANGUAGES[1];
+}
+
 function getDemoTexts() {
+  const effectiveSrc = state.sourceLang === "auto" ? "en" : state.sourceLang;
   if (state.customText !== null) {
-    return {
-      source: state.customText,
-      target: state.customText.trim()
-        ? (state.direction === "en-id"
-            ? `[ID] ${state.customText.trim()}`
-            : `[EN ${state.tone}] ${state.customText.trim()}`)
-        : "Type on the left to translate."
-    };
+    const trimmed = state.customText.trim();
+    if (!trimmed) {
+      return { source: state.customText, target: "Type on the left to translate." };
+    }
+    const tag = state.targetLang === "en" ? `[EN ${state.tone}]` : `[${state.targetLang.toUpperCase()}]`;
+    return { source: state.customText, target: `${tag} ${trimmed}` };
   }
 
-  if (state.direction === "en-id") {
-    return {
-      source: SAMPLE.en,
-      target: state.techSafe ? SAMPLE.idShielded : SAMPLE.idPlain
-    };
-  }
-
-  if (state.techSafe) {
+  if (state.targetLang === "en") {
+    if (state.techSafe) {
+      return {
+        source: SAMPLE.idSource,
+        target: state.tone === "formal" ? SAMPLE.enFormal : SAMPLE.enCasual
+      };
+    }
     return {
       source: SAMPLE.idSource,
-      target: state.tone === "formal" ? SAMPLE.enFormal : SAMPLE.enCasual
+      target: state.tone === "formal" ? SAMPLE.enPlainFormal : SAMPLE.enPlainCasual
     };
   }
+
+  if (effectiveSrc === "id") {
+    const targetSample = TRANSLATIONS_BY_TARGET[state.targetLang];
+    return {
+      source: SAMPLE.idSource,
+      target: targetSample ? (state.techSafe ? targetSample.shielded : targetSample.plain) : `[${state.targetLang.toUpperCase()}] ${SAMPLE.idSource}`
+    };
+  }
+
+  const targetSample = TRANSLATIONS_BY_TARGET[state.targetLang] || TRANSLATIONS_BY_TARGET.id;
   return {
-    source: SAMPLE.idSource,
-    target: state.tone === "formal" ? SAMPLE.enPlainFormal : SAMPLE.enPlainCasual
+    source: SAMPLE.en,
+    target: state.techSafe ? targetSample.shielded : targetSample.plain
   };
 }
 
+function renderLangList(mode) {
+  const listEl = document.getElementById(`demo-lang-list-${mode}`);
+  const searchEl = document.getElementById(`demo-lang-search-${mode}`);
+  if (!listEl || !searchEl) return;
+
+  const q = searchEl.value.trim().toLowerCase();
+  const currentCode = mode === "source" ? state.sourceLang : state.targetLang;
+  const items = LANGUAGES.filter((lang) => {
+    if (mode === "target" && !lang.allowTarget) return false;
+    if (!q) return true;
+    return lang.name.toLowerCase().includes(q) || lang.code.toLowerCase().includes(q);
+  });
+
+  listEl.innerHTML = "";
+  for (const lang of items) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "rc-lang-opt";
+    btn.setAttribute("role", "option");
+    btn.setAttribute("aria-selected", String(lang.code === currentCode));
+    btn.innerHTML = `<span>${lang.name}</span><span class="rc-lang-opt-code">${lang.code.toUpperCase()}</span>`;
+    btn.addEventListener("click", () => {
+      if (mode === "source") {
+        state.sourceLang = lang.code;
+        if (state.sourceLang !== "auto" && state.sourceLang === state.targetLang) {
+          state.targetLang = state.sourceLang === "en" ? "id" : "en";
+        }
+      } else {
+        state.targetLang = lang.code;
+        if (state.sourceLang !== "auto" && state.sourceLang === state.targetLang) {
+          state.sourceLang = state.targetLang === "en" ? "id" : "en";
+        }
+      }
+      state.openPicker = null;
+      state.customText = null;
+      renderAppPreview();
+      announce(`${getLangSpec(state.sourceLang).name} to ${getLangSpec(state.targetLang).name}`);
+    });
+    listEl.appendChild(btn);
+  }
+}
+
 function renderAppPreview() {
-  const isIdToEn = state.direction === "id-en";
-  document.getElementById("demo-header-title").textContent = isIdToEn
-    ? "Indonesian to English"
-    : "English to Indonesian";
+  const srcSpec = getLangSpec(state.sourceLang);
+  const tgtSpec = getLangSpec(state.targetLang);
+  const isTargetEn = state.targetLang === "en";
+
+  document.getElementById("demo-header-title").textContent =
+    state.sourceLang === "auto"
+      ? `Auto Detect (English) to ${tgtSpec.name}`
+      : `${srcSpec.name} to ${tgtSpec.name}`;
 
   const drawer = document.getElementById("demo-tone-drawer");
-  drawer.setAttribute("data-open", String(isIdToEn));
-  drawer.setAttribute("aria-hidden", String(!isIdToEn));
+  drawer.setAttribute("data-open", String(isTargetEn));
+  drawer.setAttribute("aria-hidden", String(!isTargetEn));
 
   const seg = document.getElementById("demo-tone-seg");
   seg.setAttribute("data-active-index", state.tone === "formal" ? "1" : "0");
   document.getElementById("demo-tone-casual").setAttribute("aria-checked", String(state.tone === "casual"));
-  document.getElementById("demo-tone-casual").tabIndex = isIdToEn ? 0 : -1;
+  document.getElementById("demo-tone-casual").tabIndex = isTargetEn ? 0 : -1;
   document.getElementById("demo-tone-formal").setAttribute("aria-checked", String(state.tone === "formal"));
-  document.getElementById("demo-tone-formal").tabIndex = isIdToEn ? 0 : -1;
+  document.getElementById("demo-tone-formal").tabIndex = isTargetEn ? 0 : -1;
 
   const techBtn = document.getElementById("demo-tech-safe-btn");
   techBtn.setAttribute("aria-checked", String(state.techSafe));
@@ -96,9 +204,22 @@ function renderAppPreview() {
   tgtEl.textContent = target;
   tgtEl.style.color = target === "Type on the left to translate." ? "var(--text-muted)" : "var(--text-primary)";
 
-  document.getElementById("demo-src-pill").textContent = isIdToEn ? "Indonesian" : "English";
-  document.getElementById("demo-tgt-pill").textContent = isIdToEn ? "English" : "Indonesian";
+  document.getElementById("demo-src-label").textContent = srcSpec.name;
+  document.getElementById("demo-tgt-label").textContent = tgtSpec.name;
   document.getElementById("demo-swap-btn").style.transform = `rotate(${state.swapAngle}deg)`;
+
+  for (const mode of ["source", "target"]) {
+    const isOpen = state.openPicker === mode;
+    const pop = document.getElementById(`demo-lang-popover-${mode}`);
+    const pill = document.getElementById(mode === "source" ? "demo-src-pill" : "demo-tgt-pill");
+    if (pop && pill) {
+      pop.hidden = !isOpen;
+      pill.setAttribute("aria-expanded", String(isOpen));
+      if (isOpen) {
+        renderLangList(mode);
+      }
+    }
+  }
 
   const qa = document.getElementById("demo-quick-actions");
   qa.hidden = state.compactMode;
@@ -125,11 +246,27 @@ async function copyWithFeedback(text, labelEl, defaultLabel, copiedLabel, announ
 }
 
 function swapDirection() {
-  state.direction = state.direction === "en-id" ? "id-en" : "en-id";
+  const prevSrc = state.sourceLang === "auto" ? "en" : state.sourceLang;
+  state.sourceLang = state.targetLang;
+  state.targetLang = prevSrc;
+  state.openPicker = null;
   state.swapAngle += 180;
   state.customText = null;
   renderAppPreview();
-  announce(state.direction === "id-en" ? "Indonesian to English" : "English to Indonesian");
+  announce(`${getLangSpec(state.sourceLang).name} to ${getLangSpec(state.targetLang).name}`);
+}
+
+function toggleLangPicker(mode) {
+  state.openPicker = state.openPicker === mode ? null : mode;
+  renderAppPreview();
+  if (state.openPicker) {
+    const searchEl = document.getElementById(`demo-lang-search-${mode}`);
+    if (searchEl) {
+      searchEl.value = "";
+      renderLangList(mode);
+      searchEl.focus();
+    }
+  }
 }
 
 function flashSaveFeedback() {
@@ -146,9 +283,40 @@ function flashSaveFeedback() {
 
 function wireEvents() {
   document.getElementById("demo-swap-btn").addEventListener("click", swapDirection);
-  document.getElementById("demo-src-pill").addEventListener("click", swapDirection);
-  document.getElementById("demo-tgt-pill").addEventListener("click", swapDirection);
+  document.getElementById("demo-src-pill").addEventListener("click", (event) => {
+    event.stopPropagation();
+    toggleLangPicker("source");
+  });
+  document.getElementById("demo-tgt-pill").addEventListener("click", (event) => {
+    event.stopPropagation();
+    toggleLangPicker("target");
+  });
   document.getElementById("demo-qa-swap").addEventListener("click", swapDirection);
+
+  for (const mode of ["source", "target"]) {
+    const searchEl = document.getElementById(`demo-lang-search-${mode}`);
+    const popEl = document.getElementById(`demo-lang-popover-${mode}`);
+    if (searchEl) {
+      searchEl.addEventListener("input", () => renderLangList(mode));
+    }
+    if (popEl) {
+      popEl.addEventListener("click", (event) => event.stopPropagation());
+    }
+  }
+
+  document.addEventListener("click", () => {
+    if (state.openPicker !== null) {
+      state.openPicker = null;
+      renderAppPreview();
+    }
+  });
+
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && state.openPicker !== null) {
+      state.openPicker = null;
+      renderAppPreview();
+    }
+  });
 
   document.getElementById("demo-tone-casual").addEventListener("click", () => {
     state.tone = "casual";
@@ -189,7 +357,7 @@ function wireEvents() {
     if ("speechSynthesis" in window && text && text !== "Type on the left to translate.") {
       window.speechSynthesis.cancel();
       const u = new SpeechSynthesisUtterance(text);
-      u.lang = state.direction === "id-en" ? "en-US" : "id-ID";
+      u.lang = getLangSpec(state.targetLang).tts || "id-ID";
       window.speechSynthesis.speak(u);
     }
     announce("Playing audio");
