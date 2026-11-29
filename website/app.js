@@ -440,8 +440,43 @@ function wireCliScroller() {
   }
 }
 
+function wireHeroScaler() {
+  const stage = document.querySelector(".hero-stage");
+  const bezel = document.querySelector(".hero-app-bezel");
+  if (!stage || !bezel) return;
+
+  const updateScale = () => {
+    const stageWidth = stage.clientWidth;
+    const desktopWidth = 620;
+    if (stageWidth < desktopWidth) {
+      const scale = Math.max(0.42, Math.min(1, stageWidth / desktopWidth));
+      bezel.style.width = `${desktopWidth}px`;
+      bezel.style.position = "relative";
+      bezel.style.left = "50%";
+      bezel.style.transformOrigin = "top center";
+      bezel.style.transform = `translateX(-50%) scale(${scale})`;
+      stage.style.height = `${Math.ceil(bezel.offsetHeight * scale + 16)}px`;
+    } else {
+      bezel.style.width = "";
+      bezel.style.position = "";
+      bezel.style.left = "";
+      bezel.style.transformOrigin = "";
+      bezel.style.transform = "";
+      stage.style.height = "";
+    }
+  };
+
+  window.addEventListener("resize", updateScale, { passive: true });
+  window.addEventListener("orientationchange", updateScale, { passive: true });
+  updateScale();
+  if (document.fonts) {
+    document.fonts.ready.then(updateScale);
+  }
+}
+
 renderAppPreview();
 wireEvents();
 wireWorkflowShowcase();
 wireCliScroller();
+wireHeroScaler();
 })();
