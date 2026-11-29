@@ -60,7 +60,7 @@ All platform, database, and translation logic lives in a shared Rust crate so de
 
 ### Prebuilt Windows 11 Releases
 
-Download the latest installer (`Gliss_0.1.0_x64-setup.exe`) or portable binary (`gliss.exe`) from [GitHub Releases](https://github.com/ifnuu01/Glossa-/releases).
+Download the latest installer (`Gliss_0.1.0_x64-setup.exe`) or portable binary (`gliss.exe`) from [GitHub Releases](https://github.com/ifnuu01/Gliss-Translator/releases).
 
 ### Prerequisites
 
@@ -72,8 +72,8 @@ Download the latest installer (`Gliss_0.1.0_x64-setup.exe`) or portable binary (
 
 ```powershell
 # Clone repository
-git clone https://github.com/ifnuu01/Glossa-.git
-cd Glossa-
+git clone https://github.com/ifnuu01/Gliss-Translator.git
+cd Gliss-Translator
 
 # Install frontend dependencies
 npm install
