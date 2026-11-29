@@ -25,6 +25,7 @@ import {
   type AppConfig,
   type Direction,
   type ThemeMode,
+  type TranslatePreferencePatch,
 } from "./lib/types";
 import {
   startWindowResize,
@@ -142,9 +143,7 @@ export const App: Component<AppProps> = (props) => {
     applyDocumentTheme(nextConfig.theme);
   };
 
-  const handlePartialConfigChange = (
-    partial: Partial<Pick<AppConfig, "techSafe" | "defaultDirection" | "defaultTone">>,
-  ): void => {
+  const handlePartialConfigChange = (partial: TranslatePreferencePatch): void => {
     setConfig((prev) => ({
       ...prev,
       ...partial,

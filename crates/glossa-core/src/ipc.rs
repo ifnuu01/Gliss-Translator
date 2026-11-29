@@ -18,8 +18,8 @@ use windows::Win32::System::Registry::{
 };
 
 use crate::config::{
-    AppConfig, ConfigError, ConfigStore, Direction, EdgeDockConfig, LoadOutcome, ReplyTone,
-    ShortcutConfig, ThemeMode, CONFIG_DIR_NAME, CONFIG_FILE_NAME,
+    normalize_language_code, AppConfig, ConfigError, ConfigStore, Direction, EdgeDockConfig,
+    LoadOutcome, ReplyTone, ShortcutConfig, ThemeMode, CONFIG_DIR_NAME, CONFIG_FILE_NAME,
 };
 use crate::translator::TranslatorService;
 use crate::wordbook::{
@@ -55,6 +55,10 @@ pub struct TranslateRequest {
     pub tone: ReplyTone,
     #[serde(default)]
     pub direction_locked: bool,
+    #[serde(default)]
+    pub source_lang: Option<String>,
+    #[serde(default)]
+    pub target_lang: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -65,9 +69,21 @@ pub struct TranslateResponse {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detected_direction: Option<Direction>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detected_source_lang: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effective_target_lang: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub phonetic: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub part_of_speech: Option<String>,
+}
+
+fn default_word_source_lang() -> String {
+    "en".to_owned()
+}
+
+fn default_word_target_lang() -> String {
+    "id".to_owned()
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -80,6 +96,17 @@ pub struct WordEntry {
     pub meaning: String,
     pub group: DateBucket,
     pub date_label: String,
+    #[serde(default = "default_word_source_lang")]
+    pub source_lang: String,
+    #[serde(default = "default_word_target_lang")]
+    pub target_lang: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OcrLanguageInfo {
+    pub tag: String,
+    pub display_name: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -445,10 +472,15 @@ impl AppState {
 
     pub async fn translate_request(&self, req: TranslateRequest) -> Result<TranslateResponse, GlossaError> {
         require_text(&req.text, "Text to translate")?;
-        let ai_config = self.config_snapshot().ai_provider;
+        let snapshot = self.config_snapshot();
         let direction_locked = req.direction_locked;
         self.translator()
-            .translate(req, &ai_config, direction_locked)
+            .translate_with_secondary(
+                req,
+                &snapshot.ai_provider,
+                direction_locked,
+                &snapshot.secondary_target_lang,
+            )
             .await
     }
 
@@ -459,8 +491,33 @@ impl AppState {
         phonetic: Option<&str>,
         pos: Option<&str>,
     ) -> Result<WordEntry, GlossaError> {
+        self.save_word_with_langs(term, meaning, phonetic, pos, None, None)
+    }
+
+    pub fn save_word_with_langs(
+        &self,
+        term: &str,
+        meaning: &str,
+        phonetic: Option<&str>,
+        pos: Option<&str>,
+        source_lang: Option<&str>,
+        target_lang: Option<&str>,
+    ) -> Result<WordEntry, GlossaError> {
         require_text(term, "Word")?;
-        self.wordbook().save_word(term, meaning, phonetic, pos)
+        let resolved_source = source_lang
+            .and_then(|s| normalize_language_code(s, false))
+            .unwrap_or_else(|| "en".to_owned());
+        let resolved_target = target_lang
+            .and_then(|t| normalize_language_code(t, false))
+            .unwrap_or_else(|| "id".to_owned());
+        self.wordbook().save_word_with_langs(
+            term,
+            meaning,
+            phonetic,
+            pos,
+            &resolved_source,
+            &resolved_target,
+        )
     }
 
     pub fn query_wordbook_page(
@@ -531,13 +588,35 @@ impl AppState {
         Ok(saved)
     }
 
-    /// Patches translate-bar preferences (`techSafe`, `defaultDirection`, `defaultTone`) without
-    /// touching backend-managed fields such as `edge_dock` or `shortcuts`.
+    /// Patches translate-bar preferences (`techSafe`, `defaultDirection`, `defaultTone`, and
+    /// language pairs) without touching backend-managed fields such as `edge_dock` or `shortcuts`.
     pub fn patch_translate_preferences(
         &self,
         tech_safe: Option<bool>,
         default_direction: Option<Direction>,
         default_tone: Option<ReplyTone>,
+    ) -> Result<AppConfig, GlossaError> {
+        self.patch_translate_preferences_ext(
+            tech_safe,
+            default_direction,
+            default_tone,
+            None,
+            None,
+            None,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn patch_translate_preferences_ext(
+        &self,
+        tech_safe: Option<bool>,
+        default_direction: Option<Direction>,
+        default_tone: Option<ReplyTone>,
+        source_lang: Option<String>,
+        target_lang: Option<String>,
+        secondary_target_lang: Option<String>,
+        recent_languages: Option<Vec<String>>,
     ) -> Result<AppConfig, GlossaError> {
         let mut guard = self.lock_config();
         let mut next = guard.clone();
@@ -549,6 +628,18 @@ impl AppState {
         }
         if let Some(tone) = default_tone {
             next.default_tone = tone;
+        }
+        if let Some(src) = source_lang {
+            next.source_lang = src;
+        }
+        if let Some(tgt) = target_lang {
+            next.target_lang = tgt;
+        }
+        if let Some(sec) = secondary_target_lang {
+            next.secondary_target_lang = sec;
+        }
+        if let Some(recent) = recent_languages {
+            next.recent_languages = recent;
         }
         let sanitized = next.sanitized();
         if *guard == sanitized {
@@ -690,6 +781,8 @@ mod tests {
             req_id: 1,
             translated_text: "halo".to_owned(),
             detected_direction: None,
+            detected_source_lang: None,
+            effective_target_lang: None,
             phonetic: Some("/həˈloʊ/".to_owned()),
             part_of_speech: None,
         };
@@ -710,6 +803,8 @@ mod tests {
                 meaning: "Catatan peringatan.".to_owned(),
                 group: DateBucket::Yesterday,
                 date_label: "Yesterday".to_owned(),
+                source_lang: "en".to_owned(),
+                target_lang: "id".to_owned(),
             }],
             total_count: 10,
             has_more: true,

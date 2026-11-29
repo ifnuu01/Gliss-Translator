@@ -6,7 +6,9 @@
 use reqwest::{Client, Url};
 use serde_json::{json, Value};
 
-use crate::config::{AiProviderConfig, Direction, ReplyTone, TranslationProvider};
+use crate::config::{
+    language_display_name, AiProviderConfig, Direction, ReplyTone, TranslationProvider,
+};
 use crate::ipc::{ErrorCode, GlossaError};
 use crate::translator::gtx_client::{
     build_http_client, map_http_status, map_reqwest_error, split_into_chunks, MAX_CHUNK_CHARS,
@@ -46,6 +48,30 @@ impl LlmClient {
         config: &AiProviderConfig,
         preserve_placeholders: bool,
     ) -> Result<String, GlossaError> {
+        let (source_lang, target_lang) = match direction {
+            Direction::EnId => ("en", "id"),
+            Direction::IdEn => ("id", "en"),
+        };
+        self.translate_with_tone_langs(
+            text,
+            source_lang,
+            target_lang,
+            tone,
+            config,
+            preserve_placeholders,
+        )
+        .await
+    }
+
+    pub async fn translate_with_tone_langs(
+        &self,
+        text: &str,
+        source_lang: &str,
+        target_lang: &str,
+        tone: ReplyTone,
+        config: &AiProviderConfig,
+        preserve_placeholders: bool,
+    ) -> Result<String, GlossaError> {
         if text.trim().is_empty() {
             return Err(GlossaError::new(
                 ErrorCode::EmptyInput,
@@ -57,8 +83,14 @@ impl LlmClient {
         let mut combined = String::with_capacity(text.len());
 
         for (idx, chunk) in chunks.iter().enumerate() {
-            let prepared =
-                prepare_request(&chunk.text, direction, tone, config, preserve_placeholders)?;
+            let prepared = prepare_request_langs(
+                &chunk.text,
+                source_lang,
+                target_lang,
+                tone,
+                config,
+                preserve_placeholders,
+            )?;
             let mut req = self.client.post(&prepared.url).json(&prepared.body);
             if let Some(ref bearer) = prepared.bearer_token {
                 req = req.bearer_auth(bearer);
@@ -114,9 +146,26 @@ pub fn build_system_prompt(
     tone: ReplyTone,
     preserve_placeholders: bool,
 ) -> String {
-    let language_pair = match direction {
-        Direction::EnId => "English to Indonesian",
-        Direction::IdEn => "Indonesian to English",
+    let (source_lang, target_lang) = match direction {
+        Direction::EnId => ("en", "id"),
+        Direction::IdEn => ("id", "en"),
+    };
+    build_system_prompt_langs(source_lang, target_lang, tone, preserve_placeholders)
+}
+
+/// Builds strict tone-aware system instructions for any `source_lang` -> `target_lang` pair.
+pub fn build_system_prompt_langs(
+    source_lang: &str,
+    target_lang: &str,
+    tone: ReplyTone,
+    preserve_placeholders: bool,
+) -> String {
+    let target_name = language_display_name(target_lang);
+    let language_pair = if source_lang.eq_ignore_ascii_case("auto") {
+        format!("the detected source language to {target_name}")
+    } else {
+        let source_name = language_display_name(source_lang);
+        format!("{source_name} to {target_name}")
     };
 
     let tone_rule = match tone {
@@ -149,6 +198,29 @@ pub fn prepare_request(
     config: &AiProviderConfig,
     preserve_placeholders: bool,
 ) -> Result<PreparedLlmRequest, GlossaError> {
+    let (source_lang, target_lang) = match direction {
+        Direction::EnId => ("en", "id"),
+        Direction::IdEn => ("id", "en"),
+    };
+    prepare_request_langs(
+        text,
+        source_lang,
+        target_lang,
+        tone,
+        config,
+        preserve_placeholders,
+    )
+}
+
+/// Builds a multi-language LLM request payload for any `source_lang` -> `target_lang` pair.
+pub fn prepare_request_langs(
+    text: &str,
+    source_lang: &str,
+    target_lang: &str,
+    tone: ReplyTone,
+    config: &AiProviderConfig,
+    preserve_placeholders: bool,
+) -> Result<PreparedLlmRequest, GlossaError> {
     let model = config.model.trim();
     if model.is_empty() {
         return Err(GlossaError::new(
@@ -157,7 +229,8 @@ pub fn prepare_request(
         ));
     }
 
-    let system_prompt = build_system_prompt(direction, tone, preserve_placeholders);
+    let system_prompt =
+        build_system_prompt_langs(source_lang, target_lang, tone, preserve_placeholders);
     let api_key = config.api_key.trim();
 
     match config.provider {
@@ -489,5 +562,13 @@ mod tests {
             prepare_request("hello", Direction::EnId, ReplyTone::Casual, &local_openai, true)
                 .is_ok()
         );
+    }
+
+    #[test]
+    fn multi_language_prompts_use_dynamic_display_names() {
+        let ja_id = build_system_prompt_langs("ja", "id", ReplyTone::Casual, true);
+        assert!(ja_id.contains("Japanese to Indonesian"));
+        let auto_en = build_system_prompt_langs("auto", "en", ReplyTone::Formal, false);
+        assert!(auto_en.contains("the detected source language to English"));
     }
 }

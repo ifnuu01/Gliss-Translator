@@ -9,6 +9,7 @@ import {
 } from "solid-js";
 import { BottomCapsuleBar } from "../components/BottomCapsuleBar";
 import { HeaderBar } from "../components/HeaderBar";
+import { LanguagePickerPopover } from "../components/LanguagePickerPopover";
 import { ScrollMaskArea } from "../components/ScrollMaskArea";
 import {
   cancelTranslation,
@@ -19,8 +20,21 @@ import {
   setWindowCompactMode,
   translateText,
 } from "../lib/ipc";
+import {
+  DEFAULT_RECENT_LANGUAGES,
+  formatHeaderLanguageTitle,
+  getLanguageName,
+  getTtsLangTag,
+  normalizeLanguageCode,
+  pushRecentLanguage,
+} from "../lib/languages";
 import { matchesShortcutEvent } from "../lib/shortcuts";
-import type { AppConfig, Direction, ReplyTone } from "../lib/types";
+import type {
+  AppConfig,
+  Direction,
+  ReplyTone,
+  TranslatePreferencePatch,
+} from "../lib/types";
 
 const DEBOUNCE_MS = 300;
 const SWAP_CROSSFADE_MS = 135;
@@ -399,15 +413,43 @@ export interface TranslateViewProps {
   onMinimizeToDock?: () => void;
   onWordSaved?: () => void;
   onElevatedRestricted?: () => void;
-  onConfigChange?: (
-    partial: Partial<Pick<AppConfig, "techSafe" | "defaultDirection" | "defaultTone">>,
-  ) => void;
+  onConfigChange?: (partial: TranslatePreferencePatch) => void;
 }
 
 export const TranslateView: Component<TranslateViewProps> = (props) => {
-  const [direction, setDirection] = createSignal<Direction>(
-    props.initialDirection ?? props.config?.defaultDirection ?? "en-id",
+  const initialDirectionValue: Direction =
+    props.initialDirection ?? props.config?.defaultDirection ?? "en-id";
+  const [direction, setDirection] = createSignal<Direction>(initialDirectionValue);
+  const [sourceLang, setSourceLang] = createSignal<string>(
+    props.initialDirection !== undefined
+      ? props.initialDirection === "id-en"
+        ? "id"
+        : "en"
+      : normalizeLanguageCode(props.config?.sourceLang, true) ?? "auto",
   );
+  const [targetLang, setTargetLang] = createSignal<string>(
+    props.initialDirection !== undefined
+      ? props.initialDirection === "id-en"
+        ? "en"
+        : "id"
+      : normalizeLanguageCode(props.config?.targetLang, false) ??
+          (initialDirectionValue === "id-en" ? "en" : "id"),
+  );
+  const [secondaryTargetLang, setSecondaryTargetLang] = createSignal<string>(
+    normalizeLanguageCode(props.config?.secondaryTargetLang, false) ?? "en",
+  );
+  const [recentLanguages, setRecentLanguages] = createSignal<string[]>(
+    props.config?.recentLanguages && props.config.recentLanguages.length > 0
+      ? [...props.config.recentLanguages]
+      : [...DEFAULT_RECENT_LANGUAGES],
+  );
+  const [detectedSourceLang, setDetectedSourceLang] = createSignal<string | undefined>(
+    undefined,
+  );
+  const [effectiveTargetLang, setEffectiveTargetLang] = createSignal<string | undefined>(
+    undefined,
+  );
+  const [openPicker, setOpenPicker] = createSignal<"source" | "target" | null>(null);
   const [directionLockedByUser, setDirectionLockedByUser] = createSignal<boolean>(false);
   const [techSafe, setTechSafe] = createSignal<boolean>(props.config?.techSafe ?? true);
   const [tone, setTone] = createSignal<ReplyTone>(props.config?.defaultTone ?? "casual");
@@ -453,9 +495,47 @@ export const TranslateView: Component<TranslateViewProps> = (props) => {
   let lastSyncedInitialText = props.initialText;
   let lastSyncedInitialDirection = props.initialDirection;
 
-  const isIdToEn = (): boolean => direction() === "id-en";
-  const srcLangLabel = (): string => (isIdToEn() ? "Indonesian" : "English");
-  const tgtLangLabel = (): string => (isIdToEn() ? "English" : "Indonesian");
+  const resolvedEffectiveTarget = (): string =>
+    normalizeLanguageCode(effectiveTargetLang(), false) ?? targetLang();
+
+  const resolvedSourceForSave = (): string => {
+    const src = sourceLang();
+    if (src !== "auto") {
+      return src;
+    }
+    const det = detectedSourceLang();
+    if (det && det !== "auto") {
+      return det;
+    }
+    return direction() === "id-en" ? "id" : "en";
+  };
+
+  const srcLangLabel = (): string => {
+    const src = sourceLang();
+    if (src === "auto") {
+      const det = detectedSourceLang();
+      if (det && det !== "auto") {
+        return `${getLanguageName(det)} (Auto)`;
+      }
+      return "Auto Detect";
+    }
+    return getLanguageName(src);
+  };
+
+  const tgtLangLabel = (): string => getLanguageName(resolvedEffectiveTarget());
+
+  const headerDirectionTitle = (): string => {
+    if (isLoading()) {
+      return "Translating...";
+    }
+    return formatHeaderLanguageTitle({
+      sourceLang: sourceLang(),
+      targetLang: targetLang(),
+      detectedSourceLang: detectedSourceLang(),
+      effectiveTargetLang: effectiveTargetLang(),
+      fallbackDirection: direction(),
+    });
+  };
 
   const announce = (message: string): void => {
     if (statusTimer !== undefined) {
@@ -492,6 +572,8 @@ export const TranslateView: Component<TranslateViewProps> = (props) => {
     rawText: string,
     overrides?: {
       direction?: Direction;
+      sourceLang?: string;
+      targetLang?: string;
       techSafe?: boolean;
       tone?: ReplyTone;
     },
@@ -504,6 +586,8 @@ export const TranslateView: Component<TranslateViewProps> = (props) => {
       setTranslatedText("");
       setLastPhonetic(undefined);
       setLastPos(undefined);
+      setDetectedSourceLang(undefined);
+      setEffectiveTargetLang(undefined);
       setErrorMessage(null);
       return;
     }
@@ -511,6 +595,8 @@ export const TranslateView: Component<TranslateViewProps> = (props) => {
     currentReqId += 1;
     const reqId = currentReqId;
     const reqDirection = overrides?.direction ?? direction();
+    const reqSourceLang = overrides?.sourceLang ?? sourceLang();
+    const reqTargetLang = overrides?.targetLang ?? targetLang();
     const reqTechSafe = overrides?.techSafe ?? techSafe();
     const reqTone = overrides?.tone ?? tone();
 
@@ -523,6 +609,8 @@ export const TranslateView: Component<TranslateViewProps> = (props) => {
         reqId,
         text: trimmed,
         direction: reqDirection,
+        sourceLang: reqSourceLang,
+        targetLang: reqTargetLang,
         techSafe: reqTechSafe,
         tone: reqTone,
         directionLocked: directionLockedByUser(),
@@ -537,6 +625,28 @@ export const TranslateView: Component<TranslateViewProps> = (props) => {
       setTranslatedText(response.translatedText);
       setLastPhonetic(response.phonetic);
       setLastPos(response.partOfSpeech);
+
+      const detSrc = normalizeLanguageCode(response.detectedSourceLang, false);
+      if (detSrc) {
+        setDetectedSourceLang(detSrc);
+      } else if (response.detectedDirection === "id-en") {
+        setDetectedSourceLang("id");
+      } else if (response.detectedDirection === "en-id") {
+        setDetectedSourceLang("en");
+      } else if (reqSourceLang !== "auto") {
+        setDetectedSourceLang(reqSourceLang);
+      }
+
+      const effTgt = normalizeLanguageCode(response.effectiveTargetLang, false);
+      if (effTgt) {
+        setEffectiveTargetLang(effTgt);
+      } else if (response.detectedDirection === "id-en") {
+        setEffectiveTargetLang("en");
+      } else if (response.detectedDirection === "en-id") {
+        setEffectiveTargetLang("id");
+      } else {
+        setEffectiveTargetLang(reqTargetLang);
+      }
 
       if (
         response.detectedDirection !== undefined &&
@@ -586,6 +696,8 @@ export const TranslateView: Component<TranslateViewProps> = (props) => {
     setTranslatedText("");
     setLastPhonetic(undefined);
     setLastPos(undefined);
+    setDetectedSourceLang(undefined);
+    setEffectiveTargetLang(undefined);
     setErrorMessage(null);
     setDirectionLockedByUser(false);
     props.onClearText?.();
@@ -597,6 +709,43 @@ export const TranslateView: Component<TranslateViewProps> = (props) => {
     syncTextareaHeight();
     textareaRef?.focus();
     announce("Cleared");
+  };
+
+  const applyDetectedDirectionIfAuto = (text: string): {
+    nextDir: Direction;
+    nextSource: string;
+    nextTarget: string;
+  } => {
+    const curSrc = sourceLang();
+    const curTgt = targetLang();
+    let nextDir = direction();
+    if (
+      !directionLockedByUser() &&
+      (curSrc === "auto" || curSrc === "en" || curSrc === "id") &&
+      (curTgt === "en" || curTgt === "id")
+    ) {
+      const detected = detectDirectionFromText(text);
+      if (detected !== null) {
+        nextDir = detected;
+        if (detected !== direction()) {
+          setDirection(detected);
+        }
+        if (curSrc === "auto") {
+          const detCode = detected === "id-en" ? "id" : "en";
+          const sec = secondaryTargetLang() === curTgt ? "en" : secondaryTargetLang();
+          const autoTarget = detected === "id-en" && curTgt === "id" ? sec : detected === "id-en" ? "en" : "id";
+          setDetectedSourceLang(detCode);
+          setEffectiveTargetLang(autoTarget);
+          return { nextDir, nextSource: curSrc, nextTarget: autoTarget };
+        }
+        const autoSrc = detected === "id-en" ? "id" : "en";
+        const autoTgt = detected === "id-en" ? "en" : "id";
+        setSourceLang(autoSrc);
+        setTargetLang(autoTgt);
+        return { nextDir, nextSource: autoSrc, nextTarget: autoTgt };
+      }
+    }
+    return { nextDir, nextSource: curSrc, nextTarget: curTgt };
   };
 
   const handleSourceInput = (nextValue: string): void => {
@@ -613,6 +762,8 @@ export const TranslateView: Component<TranslateViewProps> = (props) => {
       setTranslatedText("");
       setLastPhonetic(undefined);
       setLastPos(undefined);
+      setDetectedSourceLang(undefined);
+      setEffectiveTargetLang(undefined);
       setErrorMessage(null);
       props.onClearText?.();
       if (pendingId !== null) {
@@ -623,19 +774,119 @@ export const TranslateView: Component<TranslateViewProps> = (props) => {
       return;
     }
 
-    let nextDir = direction();
-    if (!directionLockedByUser()) {
-      const detected = detectDirectionFromText(nextValue);
-      if (detected !== null && detected !== nextDir) {
-        nextDir = detected;
-        setDirection(detected);
-      }
-    }
+    const { nextDir, nextSource, nextTarget } = applyDetectedDirectionIfAuto(nextValue);
 
     debounceTimer = setTimeout(() => {
       debounceTimer = undefined;
-      void executeTranslation(nextValue, { direction: nextDir });
+      void executeTranslation(nextValue, {
+        direction: nextDir,
+        sourceLang: nextSource,
+        targetLang: nextTarget,
+      });
     }, DEBOUNCE_MS);
+  };
+
+  const deriveDirectionPair = (src: string, tgt: string, fallback: Direction): Direction => {
+    if (src === "id" && tgt === "en") {
+      return "id-en";
+    }
+    if (src === "en" && tgt === "id") {
+      return "en-id";
+    }
+    return fallback;
+  };
+
+  const handleSelectSourceLang = (code: string): void => {
+    const normalized = normalizeLanguageCode(code, true) ?? "auto";
+    const prevSource =
+      sourceLang() === "auto"
+        ? detectedSourceLang() ?? (direction() === "id-en" ? "id" : "en")
+        : sourceLang();
+    let nextTarget = targetLang();
+    if (normalized !== "auto" && normalized === nextTarget) {
+      nextTarget =
+        prevSource !== normalized
+          ? prevSource
+          : normalized === "en"
+            ? "id"
+            : secondaryTargetLang() !== normalized
+              ? secondaryTargetLang()
+              : "en";
+    }
+    const nextRecent =
+      normalized !== "auto"
+        ? pushRecentLanguage(recentLanguages(), normalized)
+        : recentLanguages();
+    const nextDir = deriveDirectionPair(normalized, nextTarget, direction());
+
+    setSourceLang(normalized);
+    setTargetLang(nextTarget);
+    setDetectedSourceLang(undefined);
+    setEffectiveTargetLang(undefined);
+    setRecentLanguages(nextRecent);
+    setDirection(nextDir);
+    setDirectionLockedByUser(normalized !== "auto");
+    setOpenPicker(null);
+
+    props.onConfigChange?.({
+      sourceLang: normalized,
+      targetLang: nextTarget,
+      defaultDirection: nextDir,
+      recentLanguages: nextRecent,
+    });
+    announce(`Source language ${getLanguageName(normalized)}`);
+
+    if (sourceText().trim().length > 0) {
+      clearDebounce();
+      void executeTranslation(sourceText(), {
+        direction: nextDir,
+        sourceLang: normalized,
+        targetLang: nextTarget,
+      });
+    }
+  };
+
+  const handleSelectTargetLang = (code: string): void => {
+    const normalized = normalizeLanguageCode(code, false) ?? "id";
+    const prevTarget = resolvedEffectiveTarget();
+    let nextSource = sourceLang();
+    if (nextSource !== "auto" && nextSource === normalized) {
+      nextSource =
+        prevTarget !== normalized
+          ? prevTarget
+          : normalized === "en"
+            ? "id"
+            : "en";
+    }
+    const nextRecent = pushRecentLanguage(recentLanguages(), normalized);
+    const nextDir = deriveDirectionPair(nextSource, normalized, direction());
+
+    setSourceLang(nextSource);
+    setTargetLang(normalized);
+    setEffectiveTargetLang(undefined);
+    setRecentLanguages(nextRecent);
+    setDirection(nextDir);
+    if (nextSource !== "auto") {
+      setDirectionLockedByUser(true);
+    }
+    setOpenPicker(null);
+
+    props.onConfigChange?.({
+      sourceLang: nextSource,
+      targetLang: normalized,
+      defaultDirection: nextDir,
+      recentLanguages: nextRecent,
+    });
+    announce(`Target language ${getLanguageName(normalized)}`);
+
+    if (sourceText().trim().length > 0) {
+      clearDebounce();
+      void executeTranslation(sourceText(), {
+        direction: nextDir,
+        sourceLang: nextSource,
+        targetLang: normalized,
+      });
+    }
   };
 
   const handleSwapDirection = (): void => {
@@ -643,7 +894,24 @@ export const TranslateView: Component<TranslateViewProps> = (props) => {
       return;
     }
     clearDebounce();
-    const nextDir: Direction = direction() === "en-id" ? "id-en" : "en-id";
+    setOpenPicker(null);
+
+    const concreteCurrentSrc =
+      sourceLang() === "auto"
+        ? detectedSourceLang() ?? (direction() === "id-en" ? "id" : secondaryTargetLang())
+        : sourceLang();
+    const concreteCurrentTgt = resolvedEffectiveTarget();
+    const nextSrc = concreteCurrentTgt;
+    const nextTgt = concreteCurrentSrc === nextSrc ? (nextSrc === "en" ? "id" : "en") : concreteCurrentSrc;
+    const nextDir: Direction =
+      nextSrc === "id" && nextTgt === "en"
+        ? "id-en"
+        : nextSrc === "en" && nextTgt === "id"
+          ? "en-id"
+          : direction() === "en-id"
+            ? "id-en"
+            : "en-id";
+
     setDirectionLockedByUser(true);
     setSwapAngle((angle) => angle + 180);
 
@@ -652,17 +920,33 @@ export const TranslateView: Component<TranslateViewProps> = (props) => {
       const prevTranslated = translatedText();
       const shouldSwapContent = prevTranslated.trim().length > 0 && !isLoading();
 
+      setSourceLang(nextSrc);
+      setTargetLang(nextTgt);
+      setDetectedSourceLang(undefined);
+      setEffectiveTargetLang(undefined);
       setDirection(nextDir);
-      props.onConfigChange?.({ defaultDirection: nextDir });
-      announce(nextDir === "id-en" ? "Indonesian to English" : "English to Indonesian");
+      props.onConfigChange?.({
+        defaultDirection: nextDir,
+        sourceLang: nextSrc,
+        targetLang: nextTgt,
+      });
+      announce(`${getLanguageName(nextSrc)} to ${getLanguageName(nextTgt)}`);
 
       if (shouldSwapContent) {
         setSourceText(prevTranslated);
         setTranslatedText(prevSource);
         syncTextareaHeight();
-        void executeTranslation(prevTranslated, { direction: nextDir });
+        void executeTranslation(prevTranslated, {
+          direction: nextDir,
+          sourceLang: nextSrc,
+          targetLang: nextTgt,
+        });
       } else if (prevSource.trim().length > 0) {
-        void executeTranslation(prevSource, { direction: nextDir });
+        void executeTranslation(prevSource, {
+          direction: nextDir,
+          sourceLang: nextSrc,
+          targetLang: nextTgt,
+        });
       }
     };
 
@@ -751,7 +1035,14 @@ export const TranslateView: Component<TranslateViewProps> = (props) => {
     }
 
     try {
-      await saveWord(term, meaning, lastPhonetic(), lastPos());
+      await saveWord(
+        term,
+        meaning,
+        lastPhonetic(),
+        lastPos(),
+        resolvedSourceForSave(),
+        resolvedEffectiveTarget(),
+      );
       if (props.onWordSaved) {
         props.onWordSaved();
       } else {
@@ -780,7 +1071,7 @@ export const TranslateView: Component<TranslateViewProps> = (props) => {
     if (typeof window !== "undefined" && "speechSynthesis" in window) {
       window.speechSynthesis.cancel();
       const utterance = new SpeechSynthesisUtterance(text);
-      utterance.lang = isIdToEn() ? "en-US" : "id-ID";
+      utterance.lang = getTtsLangTag(resolvedEffectiveTarget());
       window.speechSynthesis.speak(utterance);
       announce("Playing audio");
     }
@@ -825,10 +1116,27 @@ export const TranslateView: Component<TranslateViewProps> = (props) => {
   };
 
   createEffect(() => {
+    if (!props.config) {
+      return;
+    }
+    const nextSec = normalizeLanguageCode(props.config.secondaryTargetLang, false);
+    if (nextSec) {
+      setSecondaryTargetLang(nextSec);
+    }
+    if (props.config.recentLanguages && props.config.recentLanguages.length > 0) {
+      setRecentLanguages([...props.config.recentLanguages]);
+    }
+  });
+
+  createEffect(() => {
     const nextInitialDir = props.initialDirection;
     if (nextInitialDir !== undefined && nextInitialDir !== lastSyncedInitialDirection) {
       lastSyncedInitialDirection = nextInitialDir;
       setDirection(nextInitialDir);
+      setSourceLang(nextInitialDir === "id-en" ? "id" : "en");
+      setTargetLang(nextInitialDir === "id-en" ? "en" : "id");
+      setDetectedSourceLang(undefined);
+      setEffectiveTargetLang(undefined);
     }
   });
 
@@ -846,15 +1154,25 @@ export const TranslateView: Component<TranslateViewProps> = (props) => {
       syncTextareaHeight();
       clearDebounce();
       if (nextInitial.trim().length > 0) {
-        let dir = props.initialDirection ?? direction();
-        if (props.initialDirection === undefined) {
-          const detected = detectDirectionFromText(nextInitial);
-          if (detected !== null) {
-            dir = detected;
-            setDirection(detected);
-          }
+        if (props.initialDirection !== undefined) {
+          const fixedSrc = props.initialDirection === "id-en" ? "id" : "en";
+          const fixedTgt = props.initialDirection === "id-en" ? "en" : "id";
+          setDirection(props.initialDirection);
+          setSourceLang(fixedSrc);
+          setTargetLang(fixedTgt);
+          void executeTranslation(nextInitial, {
+            direction: props.initialDirection,
+            sourceLang: fixedSrc,
+            targetLang: fixedTgt,
+          });
+        } else {
+          const { nextDir, nextSource, nextTarget } = applyDetectedDirectionIfAuto(nextInitial);
+          void executeTranslation(nextInitial, {
+            direction: nextDir,
+            sourceLang: nextSource,
+            targetLang: nextTarget,
+          });
         }
-        void executeTranslation(nextInitial, { direction: dir });
       } else {
         setTranslatedText("");
         setErrorMessage(null);
@@ -891,19 +1209,32 @@ export const TranslateView: Component<TranslateViewProps> = (props) => {
 
     const initial = sourceText().trim();
     if (initial.length > 0) {
-      let dir = direction();
       if (props.initialDirection === undefined) {
-        const detected = detectDirectionFromText(initial);
-        if (detected !== null) {
-          dir = detected;
-          setDirection(detected);
-        }
+        const { nextDir, nextSource, nextTarget } = applyDetectedDirectionIfAuto(initial);
+        void executeTranslation(initial, {
+          direction: nextDir,
+          sourceLang: nextSource,
+          targetLang: nextTarget,
+        });
+      } else {
+        void executeTranslation(initial, {
+          direction: direction(),
+          sourceLang: sourceLang(),
+          targetLang: targetLang(),
+        });
       }
-      void executeTranslation(initial, { direction: dir });
     }
 
     const handleGlobalKeyDown = (event: KeyboardEvent): void => {
       const lowerKey = event.key.toLowerCase();
+
+      if (openPicker() !== null) {
+        if (event.key === "Escape") {
+          event.preventDefault();
+          setOpenPicker(null);
+        }
+        return;
+      }
 
       if ((event.ctrlKey || event.metaKey) && lowerKey === "s") {
         event.preventDefault();
@@ -975,11 +1306,12 @@ export const TranslateView: Component<TranslateViewProps> = (props) => {
     >
       <HeaderBar
         direction={direction()}
-        title={isLoading() ? "Translating..." : undefined}
+        title={headerDirectionTitle()}
         titleStyle={fadeStyle("header")}
         tone={tone()}
         onToneChange={handleToneChange}
         showToneDrawer={true}
+        showToneControls={resolvedEffectiveTarget() === "en"}
         techSafe={techSafe()}
         onTechSafeChange={handleTechSafeChange}
         pinned={isPinned()}
@@ -1076,6 +1408,7 @@ export const TranslateView: Component<TranslateViewProps> = (props) => {
                   }}
                   id="glossa-source-input"
                   data-testid="source-textarea"
+                  dir="auto"
                   rows={4}
                   spellcheck={false}
                   value={sourceText()}
@@ -1089,18 +1422,46 @@ export const TranslateView: Component<TranslateViewProps> = (props) => {
                 />
               </ScrollMaskArea>
 
-              <div class="mt-3 flex justify-center shrink-0">
+              <div class="mt-3 flex justify-center shrink-0 relative">
                 <button
                   type="button"
                   data-testid="src-lang-pill-btn"
-                  title="Swap languages"
+                  aria-haspopup="dialog"
+                  aria-expanded={openPicker() === "source"}
+                  title="Choose source language"
                   class="hit-44 hit-center hit-compact-y"
-                  onClick={handleSwapDirection}
+                  onClick={() =>
+                    setOpenPicker((cur) => (cur === "source" ? null : "source"))
+                  }
                 >
-                  <span class="rc-swap-fade raycast-lang-pill" style={fadeStyle("left")}>
-                    {srcLangLabel()}
+                  <span
+                    class="rc-swap-fade raycast-lang-pill inline-flex items-center gap-1"
+                    style={fadeStyle("left")}
+                  >
+                    <span>{srcLangLabel()}</span>
+                    <svg
+                      aria-hidden="true"
+                      width="10"
+                      height="10"
+                      viewBox="0 0 12 12"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-width="1.5"
+                      stroke-linecap="round"
+                      stroke-linejoin="round"
+                    >
+                      <path d="M3 4.5L6 7.5L9 4.5" />
+                    </svg>
                   </span>
                 </button>
+                <LanguagePickerPopover
+                  open={openPicker() === "source"}
+                  mode="source"
+                  selectedCode={sourceLang()}
+                  recentCodes={recentLanguages()}
+                  onSelect={handleSelectSourceLang}
+                  onClose={() => setOpenPicker(null)}
+                />
               </div>
             </div>
 
@@ -1148,6 +1509,7 @@ export const TranslateView: Component<TranslateViewProps> = (props) => {
                       fallback={
                         <p
                           data-testid="translate-target-text"
+                          dir="auto"
                           class="rc-swap-fade whitespace-pre-wrap text-left text-[15px] leading-[1.62] font-normal tracking-[-0.008em]"
                           style={{
                             color: translatedText()
@@ -1204,18 +1566,46 @@ export const TranslateView: Component<TranslateViewProps> = (props) => {
                 </Show>
               </ScrollMaskArea>
 
-              <div class="mt-3 flex justify-center shrink-0">
+              <div class="mt-3 flex justify-center shrink-0 relative">
                 <button
                   type="button"
                   data-testid="tgt-lang-pill-btn"
-                  title="Swap languages"
+                  aria-haspopup="dialog"
+                  aria-expanded={openPicker() === "target"}
+                  title="Choose target language"
                   class="hit-44 hit-center hit-compact-y"
-                  onClick={handleSwapDirection}
+                  onClick={() =>
+                    setOpenPicker((cur) => (cur === "target" ? null : "target"))
+                  }
                 >
-                  <span class="rc-swap-fade raycast-lang-pill" style={fadeStyle("right")}>
-                    {tgtLangLabel()}
+                  <span
+                    class="rc-swap-fade raycast-lang-pill inline-flex items-center gap-1"
+                    style={fadeStyle("right")}
+                  >
+                    <span>{tgtLangLabel()}</span>
+                    <svg
+                      aria-hidden="true"
+                      width="10"
+                      height="10"
+                      viewBox="0 0 12 12"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-width="1.5"
+                      stroke-linecap="round"
+                      stroke-linejoin="round"
+                    >
+                      <path d="M3 4.5L6 7.5L9 4.5" />
+                    </svg>
                   </span>
                 </button>
+                <LanguagePickerPopover
+                  open={openPicker() === "target"}
+                  mode="target"
+                  selectedCode={targetLang()}
+                  recentCodes={recentLanguages()}
+                  onSelect={handleSelectTargetLang}
+                  onClose={() => setOpenPicker(null)}
+                />
               </div>
             </div>
           </div>

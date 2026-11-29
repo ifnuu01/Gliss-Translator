@@ -34,6 +34,7 @@ windows = { version = "0.58", features = [
     "Graphics_Imaging",
     "Storage_Streams",
     "Globalization",
+    "Foundation_Collections",
 ] }
 
 [dev-dependencies]

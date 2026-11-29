@@ -20,6 +20,7 @@ import {
   normalizeGlossaError,
   queryWordbook,
 } from "../lib/ipc";
+import { getLanguageShortCode, getTtsLangTag } from "../lib/languages";
 import type { DateBucket, WordEntry, WordbookFilter } from "../lib/types";
 import { startWindowDragFromMouseDown } from "../lib/windowControls";
 
@@ -57,7 +58,7 @@ export interface WordbookViewProps {
   class?: string;
 }
 
-function speakTermSafely(term: string): boolean {
+function speakTermSafely(term: string, sourceLang?: string): boolean {
   const cleaned = term.trim();
   if (cleaned.length === 0) {
     return false;
@@ -73,7 +74,7 @@ function speakTermSafely(term: string): boolean {
 
   try {
     const utterance = new SpeechSynthesisUtterance(cleaned);
-    utterance.lang = "en-US";
+    utterance.lang = getTtsLangTag(sourceLang ?? "en");
     if (typeof window.speechSynthesis.cancel === "function") {
       window.speechSynthesis.cancel();
     }
@@ -372,8 +373,8 @@ export const WordbookView: Component<WordbookViewProps> = (props) => {
     }
   };
 
-  const handleSpeak = (term: string): void => {
-    const spoke = speakTermSafely(term);
+  const handleSpeak = (term: string, sourceLang?: string): void => {
+    const spoke = speakTermSafely(term, sourceLang);
     if (spoke) {
       setStatusMessage(`Pronouncing ${term}`);
     } else {
@@ -859,6 +860,12 @@ export const WordbookView: Component<WordbookViewProps> = (props) => {
                               <Show when={row.entry.pos.trim().length > 0}>
                                 <span class="raycast-lang-pill">{row.entry.pos}</span>
                               </Show>
+                              <span
+                                data-testid="wordbook-lang-badge"
+                                class="raycast-lang-pill"
+                              >
+                                {`${getLanguageShortCode(row.entry.sourceLang ?? "en")} -> ${getLanguageShortCode(row.entry.targetLang ?? "id")}`}
+                              </span>
                             </div>
                             <p
                               class="mt-1 text-[13.5px] leading-relaxed text-left break-words"
@@ -889,7 +896,7 @@ export const WordbookView: Component<WordbookViewProps> = (props) => {
                               title={`Pronounce ${row.entry.term}`}
                               onClick={(event) => {
                                 event.stopPropagation();
-                                handleSpeak(row.entry.term);
+                                handleSpeak(row.entry.term, row.entry.sourceLang);
                               }}
                               class="hit-44 hit-center hit-compact-y"
                             >

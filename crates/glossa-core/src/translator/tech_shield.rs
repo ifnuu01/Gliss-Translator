@@ -325,7 +325,10 @@ fn scan_inline_backticks(text: &str, start: usize) -> Option<usize> {
 fn scan_url(text: &str, start: usize) -> Option<usize> {
     let rest = &text[start..];
     let has_scheme = URL_SCHEMES.iter().any(|scheme| {
-        rest.len() > scheme.len() && rest[..scheme.len()].eq_ignore_ascii_case(scheme)
+        rest.len() > scheme.len()
+            && rest
+                .get(..scheme.len())
+                .is_some_and(|prefix| prefix.eq_ignore_ascii_case(scheme))
     });
     if !has_scheme {
         return None;
@@ -741,5 +744,18 @@ mod tests {
         assert!(!stripped.contains("https://"));
         assert!(stripped.contains("Tolong cek"));
         assert!(stripped.contains("segera."));
+    }
+
+    #[test]
+    fn protects_multibyte_cjk_korean_and_arabic_without_char_boundary_panics() {
+        for sample in [
+            "こんにちは世界",
+            "안녕하세요 https://glossa.dev/docs で --verbose を確認",
+            "مرحبا بالعالم `retry_handler`",
+            "简体中文テスト cargo_clippy",
+        ] {
+            let protected = protect_tokens(sample);
+            assert_eq!(restore_tokens(&protected.masked_text, &protected), sample);
+        }
     }
 }

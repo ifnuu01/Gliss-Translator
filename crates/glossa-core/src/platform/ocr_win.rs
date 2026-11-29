@@ -40,7 +40,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
-use crate::ipc::{ErrorCode, GlossaError};
+use crate::ipc::{ErrorCode, GlossaError, OcrLanguageInfo};
 use crate::platform::window_shell::BASE_DPI;
 
 /// Minimum width and height in physical pixels for a valid OCR capture region.
@@ -833,7 +833,54 @@ fn run_selection_overlay(capture: &DesktopCapture) -> Result<CaptureRegion, Glos
 // Offline Windows.Media.Ocr Execution
 // -------------------------------------------------------------------------------------------------
 
-fn create_ocr_engine() -> Result<OcrEngine, GlossaError> {
+/// Enumerates offline Windows OCR recognizer language packs installed on this device.
+pub fn list_available_ocr_languages() -> Vec<OcrLanguageInfo> {
+    let Ok(_com) = MtaComGuard::enter() else {
+        return Vec::new();
+    };
+    let Ok(languages) = OcrEngine::AvailableRecognizerLanguages() else {
+        return Vec::new();
+    };
+
+    let mut list = Vec::new();
+    let count = languages.Size().unwrap_or(0);
+    for idx in 0..count {
+        let Ok(lang) = languages.GetAt(idx) else {
+            continue;
+        };
+        let Ok(tag) = lang.LanguageTag() else {
+            continue;
+        };
+        let tag_str = tag.to_string();
+        if tag_str.trim().is_empty() {
+            continue;
+        }
+        let display_name = lang
+            .DisplayName()
+            .map(|d| d.to_string())
+            .unwrap_or_else(|_| tag_str.clone());
+        list.push(OcrLanguageInfo {
+            tag: tag_str,
+            display_name,
+        });
+    }
+
+    list.sort_by(|a, b| a.display_name.cmp(&b.display_name).then(a.tag.cmp(&b.tag)));
+    list
+}
+
+fn create_ocr_engine(preferred_lang: Option<&str>) -> Result<OcrEngine, GlossaError> {
+    if let Some(raw_tag) = preferred_lang {
+        let trimmed = raw_tag.trim();
+        if !trimmed.is_empty() && !trimmed.eq_ignore_ascii_case("auto") {
+            if let Ok(lang) = Language::CreateLanguage(&HSTRING::from(trimmed)) {
+                if let Ok(engine) = OcrEngine::TryCreateFromLanguage(&lang) {
+                    return Ok(engine);
+                }
+            }
+        }
+    }
+
     if let Ok(engine) = OcrEngine::TryCreateFromUserProfileLanguages() {
         return Ok(engine);
     }
@@ -853,7 +900,12 @@ fn create_ocr_engine() -> Result<OcrEngine, GlossaError> {
     })
 }
 
-fn recognize_bgra_winrt(bgra: &[u8], width: i32, height: i32) -> Result<String, GlossaError> {
+fn recognize_bgra_winrt(
+    bgra: &[u8],
+    width: i32,
+    height: i32,
+    preferred_lang: Option<&str>,
+) -> Result<String, GlossaError> {
     let expected = bgra_buffer_len(width, height)?;
     if bgra.len() < expected {
         return Err(GlossaError::new(
@@ -863,7 +915,7 @@ fn recognize_bgra_winrt(bgra: &[u8], width: i32, height: i32) -> Result<String, 
     }
 
     let _com = MtaComGuard::enter()?;
-    let engine = create_ocr_engine()?;
+    let engine = create_ocr_engine(preferred_lang)?;
 
     let writer = DataWriter::new().map_err(|err| {
         GlossaError::new(
@@ -930,6 +982,11 @@ fn recognize_bgra_winrt(bgra: &[u8], width: i32, height: i32) -> Result<String, 
 /// 2. Displays a topmost selection overlay (`Esc` or right-click cancels with `OcrCancelled`).
 /// 3. Crops the selected region and runs offline `Windows.Media.Ocr` on an MTA worker thread.
 pub fn trigger_snap_ocr() -> Result<String, GlossaError> {
+    trigger_snap_ocr_with_lang(None)
+}
+
+/// Interactive Snap OCR using an optional installed BCP-47 Windows OCR recognizer tag.
+pub fn trigger_snap_ocr_with_lang(preferred_lang: Option<&str>) -> Result<String, GlossaError> {
     let capture = capture_virtual_desktop()?;
     let selected_screen = run_selection_overlay(&capture)?;
     let local_region = selected_screen.relative_to(capture.bounds);
@@ -941,13 +998,14 @@ pub fn trigger_snap_ocr() -> Result<String, GlossaError> {
     )?;
     let width = local_region.width();
     let height = local_region.height();
+    let owned_lang = preferred_lang.map(str::to_owned);
 
     // Free full-screen GDI buffers immediately before launching WinRT recognition.
     drop(capture);
 
     let handle = thread::Builder::new()
         .name("glossa-winrt-ocr".to_owned())
-        .spawn(move || recognize_bgra_winrt(&cropped, width, height))
+        .spawn(move || recognize_bgra_winrt(&cropped, width, height, owned_lang.as_deref()))
         .map_err(|err| {
             GlossaError::new(
                 ErrorCode::Platform,
@@ -1088,5 +1146,14 @@ mod tests {
     fn win32_rect_conversion_preserves_coordinates() {
         let rect = region_to_win32_rect(CaptureRegion::new(-10, 20, 310, 140));
         assert_eq!((rect.left, rect.top, rect.right, rect.bottom), (-10, 20, 310, 140));
+    }
+
+    #[test]
+    fn list_available_ocr_languages_enumerates_non_empty_tags() {
+        let langs = list_available_ocr_languages();
+        for item in &langs {
+            assert!(!item.tag.trim().is_empty());
+            assert!(!item.display_name.trim().is_empty());
+        }
     }
 }

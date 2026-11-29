@@ -18,12 +18,15 @@ const SCHEMA_SQL: &str = r#"
 CREATE TABLE IF NOT EXISTS saved_words (
     id              INTEGER PRIMARY KEY AUTOINCREMENT,
     term            TEXT NOT NULL,
-    term_lower      TEXT NOT NULL UNIQUE,
+    term_lower      TEXT NOT NULL,
     phonetic        TEXT NOT NULL DEFAULT '',
     part_of_speech  TEXT NOT NULL DEFAULT '',
     meaning         TEXT NOT NULL,
     saved_date      TEXT NOT NULL,
-    saved_at_epoch  INTEGER NOT NULL
+    saved_at_epoch  INTEGER NOT NULL,
+    source_lang     TEXT NOT NULL DEFAULT 'en',
+    target_lang     TEXT NOT NULL DEFAULT 'id',
+    UNIQUE(term_lower, source_lang, target_lang)
 );
 
 CREATE INDEX IF NOT EXISTS idx_saved_words_date  ON saved_words(saved_date, saved_at_epoch DESC);
@@ -158,7 +161,71 @@ fn map_word_row(row: &Row<'_>, today: &str, yesterday: &str) -> rusqlite::Result
         meaning: row.get(4)?,
         group,
         date_label,
+        source_lang: row.get(6)?,
+        target_lang: row.get(7)?,
     })
+}
+
+fn migrate_saved_words_if_needed(conn: &mut Connection) -> Result<(), GlossaError> {
+    let mut has_source_lang = false;
+    {
+        let mut stmt = conn
+            .prepare("PRAGMA table_info(saved_words)")
+            .map_err(db_error)?;
+        let cols = stmt
+            .query_map([], |row| row.get::<_, String>(1))
+            .map_err(db_error)?;
+        for col in cols {
+            if col.map_err(db_error)? == "source_lang" {
+                has_source_lang = true;
+                break;
+            }
+        }
+    }
+
+    if has_source_lang {
+        return Ok(());
+    }
+
+    let tx = conn.transaction().map_err(db_error)?;
+    tx.execute_batch(
+        r#"
+        CREATE TABLE saved_words_v2 (
+            id              INTEGER PRIMARY KEY AUTOINCREMENT,
+            term            TEXT NOT NULL,
+            term_lower      TEXT NOT NULL,
+            phonetic        TEXT NOT NULL DEFAULT '',
+            part_of_speech  TEXT NOT NULL DEFAULT '',
+            meaning         TEXT NOT NULL,
+            saved_date      TEXT NOT NULL,
+            saved_at_epoch  INTEGER NOT NULL,
+            source_lang     TEXT NOT NULL DEFAULT 'en',
+            target_lang     TEXT NOT NULL DEFAULT 'id',
+            UNIQUE(term_lower, source_lang, target_lang)
+        );
+        INSERT INTO saved_words_v2 (
+            id, term, term_lower, phonetic, part_of_speech, meaning, saved_date, saved_at_epoch, source_lang, target_lang
+        )
+        SELECT id, term, term_lower, phonetic, part_of_speech, meaning, saved_date, saved_at_epoch, 'en', 'id'
+        FROM saved_words;
+        DROP TABLE saved_words;
+        ALTER TABLE saved_words_v2 RENAME TO saved_words;
+        CREATE INDEX IF NOT EXISTS idx_saved_words_date  ON saved_words(saved_date, saved_at_epoch DESC);
+        CREATE INDEX IF NOT EXISTS idx_saved_words_epoch ON saved_words(saved_at_epoch DESC);
+        "#,
+    )
+    .map_err(db_error)?;
+    tx.commit().map_err(db_error)?;
+    Ok(())
+}
+
+fn normalize_word_lang(raw: &str, fallback: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("auto") {
+        fallback.to_owned()
+    } else {
+        crate::config::normalize_language_code(trimmed, false).unwrap_or_else(|| trimmed.to_owned())
+    }
 }
 
 /// Thread-safe handle to the local Glossa SQLite wordbook.
@@ -191,9 +258,10 @@ impl WordbookDb {
             }
         }
 
-        let conn = Connection::open(&path).map_err(db_error)?;
+        let mut conn = Connection::open(&path).map_err(db_error)?;
         conn.execute_batch(FILE_PRAGMAS_SQL).map_err(db_error)?;
         conn.execute_batch(SCHEMA_SQL).map_err(db_error)?;
+        migrate_saved_words_if_needed(&mut conn)?;
 
         Ok(Self {
             conn: Mutex::new(conn),
@@ -203,9 +271,10 @@ impl WordbookDb {
 
     /// Opens an isolated in-memory SQLite wordbook for unit tests.
     pub fn open_in_memory() -> Result<Self, GlossaError> {
-        let conn = Connection::open_in_memory().map_err(db_error)?;
+        let mut conn = Connection::open_in_memory().map_err(db_error)?;
         conn.execute_batch(MEMORY_PRAGMAS_SQL).map_err(db_error)?;
         conn.execute_batch(SCHEMA_SQL).map_err(db_error)?;
+        migrate_saved_words_if_needed(&mut conn)?;
 
         Ok(Self {
             conn: Mutex::new(conn),
@@ -221,14 +290,27 @@ impl WordbookDb {
         self.conn.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Saves a word or updates an existing case-insensitive match in-place, lifting its date and
-    /// timestamp into `Today`.
+    /// Saves a word with default `en -> id` pair or updates a matching row in-place.
     pub fn save_word(
         &self,
         term: &str,
         meaning: &str,
         phonetic: Option<&str>,
         pos: Option<&str>,
+    ) -> Result<WordEntry, GlossaError> {
+        self.save_word_with_langs(term, meaning, phonetic, pos, "en", "id")
+    }
+
+    /// Saves a word tagged with `source_lang` and `target_lang` using composite conflict key
+    /// `(term_lower, source_lang, target_lang)`.
+    pub fn save_word_with_langs(
+        &self,
+        term: &str,
+        meaning: &str,
+        phonetic: Option<&str>,
+        pos: Option<&str>,
+        source_lang: &str,
+        target_lang: &str,
     ) -> Result<WordEntry, GlossaError> {
         let conn = self.lock_conn();
         let (today, yesterday, epoch) = query_local_clock(&conn)?;
@@ -237,15 +319,30 @@ impl WordbookDb {
             yesterday: &yesterday,
             epoch,
         };
-        Self::save_word_on_conn(&conn, term, meaning, phonetic, pos, &today, clock)
+        let norm_src = normalize_word_lang(source_lang, "en");
+        let norm_tgt = normalize_word_lang(target_lang, "id");
+        Self::save_word_on_conn(
+            &conn,
+            term,
+            meaning,
+            phonetic,
+            pos,
+            &norm_src,
+            &norm_tgt,
+            &today,
+            clock,
+        )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn save_word_on_conn(
         conn: &Connection,
         term: &str,
         meaning: &str,
         phonetic: Option<&str>,
         pos: Option<&str>,
+        source_lang: &str,
+        target_lang: &str,
         saved_date: &str,
         clock: LocalClock<'_>,
     ) -> Result<WordEntry, GlossaError> {
@@ -278,10 +375,12 @@ impl WordbookDb {
                 part_of_speech,
                 meaning,
                 saved_date,
-                saved_at_epoch
+                saved_at_epoch,
+                source_lang,
+                target_lang
             )
-            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
-            ON CONFLICT(term_lower) DO UPDATE SET
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+            ON CONFLICT(term_lower, source_lang, target_lang) DO UPDATE SET
                 term = excluded.term,
                 meaning = excluded.meaning,
                 phonetic = CASE
@@ -294,7 +393,7 @@ impl WordbookDb {
                 END,
                 saved_date = excluded.saved_date,
                 saved_at_epoch = excluded.saved_at_epoch
-            RETURNING id, term, phonetic, part_of_speech, meaning, saved_date
+            RETURNING id, term, phonetic, part_of_speech, meaning, saved_date, source_lang, target_lang
             "#,
             params![
                 clean_term,
@@ -304,6 +403,8 @@ impl WordbookDb {
                 clean_meaning,
                 saved_date,
                 clock.epoch,
+                source_lang,
+                target_lang,
             ],
             |row| map_word_row(row, clock.today, clock.yesterday),
         )
@@ -356,7 +457,7 @@ impl WordbookDb {
                 let mut stmt = conn
                     .prepare(
                         r#"
-                        SELECT id, term, phonetic, part_of_speech, meaning, saved_date
+                        SELECT id, term, phonetic, part_of_speech, meaning, saved_date, source_lang, target_lang
                         FROM saved_words
                         ORDER BY saved_at_epoch DESC, id DESC
                         LIMIT ?1 OFFSET ?2
@@ -382,7 +483,7 @@ impl WordbookDb {
                 let mut stmt = conn
                     .prepare(
                         r#"
-                        SELECT id, term, phonetic, part_of_speech, meaning, saved_date
+                        SELECT id, term, phonetic, part_of_speech, meaning, saved_date, source_lang, target_lang
                         FROM saved_words
                         WHERE saved_date = ?1
                         ORDER BY saved_at_epoch DESC, id DESC
@@ -414,7 +515,7 @@ impl WordbookDb {
                 let mut stmt = conn
                     .prepare(
                         r#"
-                        SELECT id, term, phonetic, part_of_speech, meaning, saved_date
+                        SELECT id, term, phonetic, part_of_speech, meaning, saved_date, source_lang, target_lang
                         FROM saved_words
                         WHERE term_lower LIKE ?1 ESCAPE '\' OR LOWER(meaning) LIKE ?1 ESCAPE '\'
                         ORDER BY saved_at_epoch DESC, id DESC
@@ -447,7 +548,7 @@ impl WordbookDb {
                 let mut stmt = conn
                     .prepare(
                         r#"
-                        SELECT id, term, phonetic, part_of_speech, meaning, saved_date
+                        SELECT id, term, phonetic, part_of_speech, meaning, saved_date, source_lang, target_lang
                         FROM saved_words
                         WHERE saved_date = ?1
                           AND (term_lower LIKE ?2 ESCAPE '\' OR LOWER(meaning) LIKE ?2 ESCAPE '\')
@@ -575,6 +676,8 @@ mod tests {
             row.meaning,
             row.phonetic,
             row.pos,
+            "en",
+            "id",
             row.saved_date,
             LocalClock {
                 today,
@@ -610,6 +713,8 @@ mod tests {
                 "meaning",
                 "saved_date",
                 "saved_at_epoch",
+                "source_lang",
+                "target_lang",
             ]
         );
         assert!(!cols.iter().any(|c| c == "source_app" || c == "mastered"));
@@ -1240,5 +1345,60 @@ mod tests {
             format_date_bucket("", "2026-11-27", "2026-11-26"),
             (DateBucket::Earlier, "Earlier".to_owned())
         );
+    }
+
+    #[test]
+    fn migrates_legacy_wordbook_and_isolates_homographs_by_language_pair() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db_path = dir.path().join(CONFIG_DIR_NAME).join(WORDBOOK_FILE_NAME);
+        fs::create_dir_all(db_path.parent().expect("parent")).expect("mkdir");
+
+        // Create a legacy 8-column wordbook without `source_lang` / `target_lang`.
+        {
+            let legacy_conn = Connection::open(&db_path).expect("legacy open");
+            legacy_conn
+                .execute_batch(
+                    r#"
+                    CREATE TABLE saved_words (
+                        id              INTEGER PRIMARY KEY AUTOINCREMENT,
+                        term            TEXT NOT NULL,
+                        term_lower      TEXT NOT NULL UNIQUE,
+                        phonetic        TEXT NOT NULL DEFAULT '',
+                        part_of_speech  TEXT NOT NULL DEFAULT '',
+                        meaning         TEXT NOT NULL,
+                        saved_date      TEXT NOT NULL,
+                        saved_at_epoch  INTEGER NOT NULL
+                    );
+                    INSERT INTO saved_words (
+                        term, term_lower, phonetic, part_of_speech, meaning, saved_date, saved_at_epoch
+                    ) VALUES ('pain', 'pain', '/peɪn/', 'noun', 'Rasa sakit', '2026-11-20', 1763600000);
+                    "#,
+                )
+                .expect("seed legacy row");
+        }
+
+        let db = WordbookDb::open(&db_path).expect("migrate & open");
+        let existing = db.query_wordbook("pain", WordbookFilter::All).expect("query");
+        assert_eq!(existing.total_count, 1);
+        assert_eq!(existing.items[0].source_lang, "en");
+        assert_eq!(existing.items[0].target_lang, "id");
+
+        // Saving French "pain" ("Roti") must coexist rather than overwriting English "pain".
+        let french_pain = db
+            .save_word_with_langs("pain", "Roti", Some("/pɛ̃/"), Some("noun"), "fr", "id")
+            .expect("save french pain");
+        assert_eq!(french_pain.source_lang, "fr");
+        assert_eq!(french_pain.target_lang, "id");
+
+        let all_pain = db.query_wordbook("pain", WordbookFilter::All).expect("query both");
+        assert_eq!(all_pain.total_count, 2);
+
+        // Re-saving uppercase "PAIN" in fr->id must upsert the French entry in place.
+        let updated_fr = db
+            .save_word_with_langs("PAIN", "Roti hangat", None, None, "fr", "id")
+            .expect("upsert french pain");
+        assert_eq!(updated_fr.id, french_pain.id);
+        assert_eq!(updated_fr.meaning, "Roti hangat");
+        assert_eq!(db.query_wordbook("pain", WordbookFilter::All).unwrap().total_count, 2);
     }
 }

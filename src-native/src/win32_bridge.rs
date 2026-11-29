@@ -418,6 +418,8 @@ impl BridgeInner {
                     tech_safe: cfg.tech_safe,
                     tone: ReplyTone::Casual,
                     direction_locked: false,
+                    source_lang: None,
+                    target_lang: None,
                 };
 
                 let translated = inner_for_async

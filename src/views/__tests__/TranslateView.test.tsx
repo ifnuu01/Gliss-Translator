@@ -405,6 +405,8 @@ describe("TranslateView & StatusNoticeView", () => {
       "Menghasilkan efek yang sama meski diulang.",
       "/ˌaɪ.demˈpoʊ.tənt/",
       "adjective",
+      "en",
+      "id",
     );
     expect(getByTestId("capsule-save-label").textContent).toBe("Saved");
 
@@ -826,5 +828,88 @@ describe("TranslateView & StatusNoticeView", () => {
     await flushMicrotasks();
     expect(onWordSaved).toHaveBeenCalledTimes(1);
     expect(getByText("4 saved words")).toBeTruthy();
+  });
+
+  it("opens LanguagePickerPopover, translates Japanese -> Indonesian, supports dir=auto and language-aware TTS", async () => {
+    const spokenUtterances: Array<{ text: string; lang: string }> = [];
+    const speakMock = vi.fn((u: { text?: string; lang?: string }) => {
+      spokenUtterances.push({ text: u.text ?? "", lang: u.lang ?? "" });
+    });
+    Object.defineProperty(window, "speechSynthesis", {
+      value: { speak: speakMock, cancel: vi.fn() },
+      configurable: true,
+    });
+    vi.stubGlobal(
+      "SpeechSynthesisUtterance",
+      class MockUtterance {
+        text: string;
+        lang = "";
+        constructor(text: string) {
+          this.text = text;
+        }
+      },
+    );
+
+    const translateSpy = vi.spyOn(ipc, "translateText").mockImplementation(async (req) => ({
+      reqId: req.reqId,
+      translatedText:
+        req.targetLang === "ar"
+          ? "مرحبا"
+          : req.targetLang === "en"
+            ? "Good morning"
+            : "Selamat pagi",
+      detectedSourceLang: req.sourceLang === "auto" ? "ja" : req.sourceLang,
+      effectiveTargetLang: req.targetLang,
+    }));
+    const saveSpy = vi.spyOn(ipc, "saveWord");
+
+    const { getByTestId, queryByTestId } = render(() => (
+      <TranslateView initialText="おはようございます" />
+    ));
+    await flushMicrotasks();
+
+    // Auto-detect surfaces detected language badge and language-aware header
+    expect(getByTestId("src-lang-pill-btn").textContent).toContain("Japanese (Auto)");
+    expect(getByTestId("header-direction-label").textContent).toBe("Japanese to Indonesian");
+
+    // Source input and target output carry dir="auto"
+    expect(getByTestId("source-textarea").getAttribute("dir")).toBe("auto");
+    expect(getByTestId("translate-target-text").getAttribute("dir")).toBe("auto");
+
+    // Clicking target pill opens searchable popover & selecting Japanese sets TTS to ja-JP
+    fireEvent.click(getByTestId("tgt-lang-pill-btn"));
+    expect(getByTestId("lang-picker-popover-target")).toBeTruthy();
+
+    const searchInput = getByTestId("lang-picker-search") as HTMLInputElement;
+    fireEvent.input(searchInput, { target: { value: "arabic" } });
+    fireEvent.keyDown(searchInput, { key: "Enter" });
+    await flushMicrotasks();
+
+    expect(queryByTestId("lang-picker-popover-target")).toBeNull();
+    expect(getByTestId("tgt-lang-pill-btn").textContent).toContain("Arabic");
+    expect(translateSpy).toHaveBeenLastCalledWith(
+      expect.objectContaining({ targetLang: "ar" }),
+    );
+
+    fireEvent.click(getByTestId("speak-target-btn"));
+    expect(spokenUtterances.at(-1)).toEqual({ text: "مرحبا", lang: "ar-SA" });
+
+    // Switch target to English -> Casual/Formal tone drawer opens even for Japanese -> English
+    fireEvent.click(getByTestId("tgt-lang-pill-btn"));
+    fireEvent.click(getByTestId("lang-option-en"));
+    await flushMicrotasks();
+    expect(getByTestId("tone-drawer").getAttribute("data-open")).toBe("true");
+
+    // Save word passes detected source & target language pair
+    fireEvent.click(getByTestId("capsule-save-btn"));
+    await flushMicrotasks();
+    expect(saveSpy).toHaveBeenCalledWith(
+      "おはようございます",
+      "Good morning",
+      undefined,
+      undefined,
+      "ja",
+      "en",
+    );
   });
 });

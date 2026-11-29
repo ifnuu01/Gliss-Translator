@@ -17,6 +17,189 @@ pub const DOCK_Y_RATIO_MIN: f64 = 0.05;
 pub const DOCK_Y_RATIO_MAX: f64 = 0.92;
 pub const DOCK_Y_RATIO_DEFAULT: f64 = 0.56;
 
+pub const DEFAULT_SOURCE_LANG: &str = "auto";
+pub const DEFAULT_TARGET_LANG: &str = "id";
+pub const DEFAULT_SECONDARY_TARGET_LANG: &str = "en";
+pub const DEFAULT_OCR_LANGUAGE: &str = "auto";
+pub const MAX_RECENT_LANGUAGES: usize = 6;
+
+/// Metadata for a curated translation language supported by Glossa.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SupportedLanguageSpec {
+    pub code: &'static str,
+    pub display_name: &'static str,
+    pub allow_as_target: bool,
+}
+
+/// Curated 18-entry language catalog matching `src/lib/languages.ts`.
+pub const SUPPORTED_LANGUAGES: &[SupportedLanguageSpec] = &[
+    SupportedLanguageSpec {
+        code: "auto",
+        display_name: "Auto Detect",
+        allow_as_target: false,
+    },
+    SupportedLanguageSpec {
+        code: "en",
+        display_name: "English",
+        allow_as_target: true,
+    },
+    SupportedLanguageSpec {
+        code: "id",
+        display_name: "Indonesian",
+        allow_as_target: true,
+    },
+    SupportedLanguageSpec {
+        code: "ja",
+        display_name: "Japanese",
+        allow_as_target: true,
+    },
+    SupportedLanguageSpec {
+        code: "ko",
+        display_name: "Korean",
+        allow_as_target: true,
+    },
+    SupportedLanguageSpec {
+        code: "zh-CN",
+        display_name: "Chinese (Simplified)",
+        allow_as_target: true,
+    },
+    SupportedLanguageSpec {
+        code: "zh-TW",
+        display_name: "Chinese (Traditional)",
+        allow_as_target: true,
+    },
+    SupportedLanguageSpec {
+        code: "es",
+        display_name: "Spanish",
+        allow_as_target: true,
+    },
+    SupportedLanguageSpec {
+        code: "fr",
+        display_name: "French",
+        allow_as_target: true,
+    },
+    SupportedLanguageSpec {
+        code: "de",
+        display_name: "German",
+        allow_as_target: true,
+    },
+    SupportedLanguageSpec {
+        code: "ar",
+        display_name: "Arabic",
+        allow_as_target: true,
+    },
+    SupportedLanguageSpec {
+        code: "ru",
+        display_name: "Russian",
+        allow_as_target: true,
+    },
+    SupportedLanguageSpec {
+        code: "pt",
+        display_name: "Portuguese",
+        allow_as_target: true,
+    },
+    SupportedLanguageSpec {
+        code: "th",
+        display_name: "Thai",
+        allow_as_target: true,
+    },
+    SupportedLanguageSpec {
+        code: "vi",
+        display_name: "Vietnamese",
+        allow_as_target: true,
+    },
+    SupportedLanguageSpec {
+        code: "nl",
+        display_name: "Dutch",
+        allow_as_target: true,
+    },
+    SupportedLanguageSpec {
+        code: "it",
+        display_name: "Italian",
+        allow_as_target: true,
+    },
+    SupportedLanguageSpec {
+        code: "hi",
+        display_name: "Hindi",
+        allow_as_target: true,
+    },
+];
+
+/// Normalizes a language code into Glossa's canonical code (or `None` if unsupported).
+pub fn normalize_language_code(raw: &str, allow_auto: bool) -> Option<String> {
+    let trimmed = raw.trim().replace('_', "-");
+    if trimmed.is_empty() {
+        return None;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    let canonical = match lower.as_str() {
+        "auto" => {
+            if allow_auto {
+                "auto"
+            } else {
+                return None;
+            }
+        }
+        "in" => "id",
+        "zh" | "zh-cn" | "zh-hans" | "zh-sg" => "zh-CN",
+        "zh-tw" | "zh-hant" | "zh-hk" | "zh-mo" => "zh-TW",
+        other => {
+            let base = other.split('-').next().unwrap_or(other);
+            let mapped = if base == "in" { "id" } else { base };
+            if mapped == "zh" {
+                "zh-CN"
+            } else {
+                SUPPORTED_LANGUAGES
+                    .iter()
+                    .find(|spec| spec.code == mapped && (allow_auto || spec.allow_as_target))
+                    .map(|spec| spec.code)?
+            }
+        }
+    };
+
+    if !allow_auto && canonical == "auto" {
+        return None;
+    }
+    Some(canonical.to_owned())
+}
+
+pub fn is_supported_source_lang(code: &str) -> bool {
+    normalize_language_code(code, true).is_some()
+}
+
+pub fn is_supported_target_lang(code: &str) -> bool {
+    normalize_language_code(code, false).is_some()
+}
+
+pub fn language_display_name(code: &str) -> &'static str {
+    if let Some(norm) = normalize_language_code(code, true) {
+        if let Some(spec) = SUPPORTED_LANGUAGES.iter().find(|s| s.code == norm) {
+            return spec.display_name;
+        }
+    }
+    "Unknown"
+}
+
+fn default_source_lang() -> String {
+    DEFAULT_SOURCE_LANG.to_owned()
+}
+
+fn default_target_lang() -> String {
+    DEFAULT_TARGET_LANG.to_owned()
+}
+
+fn default_secondary_target_lang() -> String {
+    DEFAULT_SECONDARY_TARGET_LANG.to_owned()
+}
+
+fn default_recent_languages() -> Vec<String> {
+    vec!["en".to_owned(), "id".to_owned(), "ja".to_owned()]
+}
+
+fn default_ocr_language() -> String {
+    DEFAULT_OCR_LANGUAGE.to_owned()
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum Direction {
     #[default]
@@ -289,6 +472,16 @@ pub struct AppConfig {
     pub tech_safe: bool,
     pub default_direction: Direction,
     pub default_tone: ReplyTone,
+    #[serde(default = "default_source_lang")]
+    pub source_lang: String,
+    #[serde(default = "default_target_lang")]
+    pub target_lang: String,
+    #[serde(default = "default_secondary_target_lang")]
+    pub secondary_target_lang: String,
+    #[serde(default = "default_recent_languages")]
+    pub recent_languages: Vec<String>,
+    #[serde(default = "default_ocr_language")]
+    pub ocr_language: String,
     pub selection_pill_enabled: bool,
     pub edge_dock: EdgeDockConfig,
     pub shortcuts: ShortcutConfig,
@@ -303,6 +496,11 @@ impl Default for AppConfig {
             tech_safe: true,
             default_direction: Direction::EnId,
             default_tone: ReplyTone::Casual,
+            source_lang: default_source_lang(),
+            target_lang: default_target_lang(),
+            secondary_target_lang: default_secondary_target_lang(),
+            recent_languages: default_recent_languages(),
+            ocr_language: default_ocr_language(),
             selection_pill_enabled: true,
             edge_dock: EdgeDockConfig::default(),
             shortcuts: ShortcutConfig::default(),
@@ -313,8 +511,62 @@ impl Default for AppConfig {
 
 impl AppConfig {
     pub fn sanitized(&self) -> Self {
+        let source_lang = normalize_language_code(&self.source_lang, true)
+            .unwrap_or_else(default_source_lang);
+        let secondary_target_lang = normalize_language_code(&self.secondary_target_lang, false)
+            .unwrap_or_else(default_secondary_target_lang);
+        let mut target_lang = normalize_language_code(&self.target_lang, false)
+            .unwrap_or_else(default_target_lang);
+
+        if source_lang != "auto" && source_lang == target_lang {
+            target_lang = if secondary_target_lang != source_lang {
+                secondary_target_lang.clone()
+            } else if source_lang == "en" {
+                "id".to_owned()
+            } else {
+                "en".to_owned()
+            };
+        }
+
+        let default_direction = match (source_lang.as_str(), target_lang.as_str()) {
+            ("id", "en") => Direction::IdEn,
+            ("en", "id") => Direction::EnId,
+            _ => self.default_direction,
+        };
+
+        let mut recent_languages = Vec::new();
+        for code in &self.recent_languages {
+            if let Some(norm) = normalize_language_code(code, false) {
+                if !recent_languages.contains(&norm) {
+                    recent_languages.push(norm);
+                    if recent_languages.len() >= MAX_RECENT_LANGUAGES {
+                        break;
+                    }
+                }
+            }
+        }
+        if recent_languages.is_empty() {
+            recent_languages.push(target_lang.clone());
+            if secondary_target_lang != target_lang {
+                recent_languages.push(secondary_target_lang.clone());
+            }
+        }
+
+        let trimmed_ocr = self.ocr_language.trim();
+        let ocr_language = if trimmed_ocr.is_empty() || trimmed_ocr.eq_ignore_ascii_case("auto") {
+            DEFAULT_OCR_LANGUAGE.to_owned()
+        } else {
+            trimmed_ocr.to_owned()
+        };
+
         Self {
             edge_dock: self.edge_dock.sanitized(),
+            default_direction,
+            source_lang,
+            target_lang,
+            secondary_target_lang,
+            recent_languages,
+            ocr_language,
             ..self.clone()
         }
     }
@@ -640,5 +892,38 @@ mod tests {
             snap_ocr: "Alt+Shift+Q".to_owned(),
         };
         assert!(dup.validate().is_err());
+    }
+
+    #[test]
+    fn multi_language_config_normalizes_and_migrates_legacy_json() {
+        assert_eq!(
+            normalize_language_code("ZH_hans", true).as_deref(),
+            Some("zh-CN")
+        );
+        assert_eq!(normalize_language_code("en-US", false).as_deref(), Some("en"));
+        assert_eq!(normalize_language_code("auto", false), None);
+        assert!(is_supported_source_lang("auto"));
+        assert!(!is_supported_target_lang("auto"));
+        assert_eq!(language_display_name("ja"), "Japanese");
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = store_in(&dir);
+        write_raw(
+            &store,
+            br#"{
+                "defaultDirection": "id-en",
+                "sourceLang": "xx",
+                "targetLang": "auto",
+                "secondaryTargetLang": "zh",
+                "recentLanguages": ["auto", "ja", "JA", "en", "fr", "es", "de", "ko", "pt"],
+                "ocrLanguage": "   "
+            }"#,
+        );
+        let cfg = store.load().expect("load").into_config();
+        assert_eq!(cfg.source_lang, "auto");
+        assert_eq!(cfg.target_lang, "id");
+        assert_eq!(cfg.secondary_target_lang, "zh-CN");
+        assert_eq!(cfg.ocr_language, "auto");
+        assert_eq!(cfg.recent_languages, vec!["ja", "en", "fr", "es", "de", "ko"]);
     }
 }

@@ -19,7 +19,10 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use tokio_util::sync::CancellationToken;
 
-use crate::config::{AiProviderConfig, Direction, ReplyTone, TranslationProvider};
+use crate::config::{
+    normalize_language_code, AiProviderConfig, Direction, ReplyTone, TranslationProvider,
+    DEFAULT_SECONDARY_TARGET_LANG,
+};
 use crate::ipc::{ErrorCode, GlossaError, TranslateRequest, TranslateResponse};
 use crate::translator::gtx_client::{GtxClient, GtxOutput};
 use crate::translator::llm_client::LlmClient;
@@ -120,11 +123,12 @@ impl CancellationRegistry {
 }
 
 /// Provider output normalized before Tech-Safe restoration.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ProviderTranslation {
     pub translated_text: String,
     pub phonetic: Option<String>,
     pub part_of_speech: Option<String>,
+    pub detected_source_lang: Option<String>,
 }
 
 impl From<GtxOutput> for ProviderTranslation {
@@ -133,22 +137,23 @@ impl From<GtxOutput> for ProviderTranslation {
             translated_text: value.translated_text,
             phonetic: value.phonetic,
             part_of_speech: value.part_of_speech,
+            detected_source_lang: value.detected_source_lang,
         }
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-enum CacheDirection {
-    EnId,
-    IdEn,
+fn direction_to_pair(direction: Direction) -> (&'static str, &'static str) {
+    match direction {
+        Direction::EnId => ("en", "id"),
+        Direction::IdEn => ("id", "en"),
+    }
 }
 
-impl From<Direction> for CacheDirection {
-    fn from(value: Direction) -> Self {
-        match value {
-            Direction::EnId => Self::EnId,
-            Direction::IdEn => Self::IdEn,
-        }
+fn pair_to_direction(source_lang: &str, target_lang: &str) -> Option<Direction> {
+    match (source_lang, target_lang) {
+        ("en", "id") => Some(Direction::EnId),
+        ("id", "en") => Some(Direction::IdEn),
+        _ => None,
     }
 }
 
@@ -160,12 +165,14 @@ impl From<Direction> for CacheDirection {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct TranslationCacheKey {
     provider_tag: String,
-    direction: CacheDirection,
+    source_lang: String,
+    target_lang: String,
     tech_safe: bool,
     masked_text: String,
 }
 
 impl TranslationCacheKey {
+    #[cfg_attr(not(test), allow(dead_code))]
     fn new(
         ai_config: &AiProviderConfig,
         direction: Direction,
@@ -173,9 +180,29 @@ impl TranslationCacheKey {
         masked_text: &str,
         tone: ReplyTone,
     ) -> Self {
+        let (source_lang, target_lang) = direction_to_pair(direction);
+        Self::for_langs(
+            ai_config,
+            source_lang,
+            target_lang,
+            tech_safe,
+            masked_text,
+            tone,
+        )
+    }
+
+    fn for_langs(
+        ai_config: &AiProviderConfig,
+        source_lang: &str,
+        target_lang: &str,
+        tech_safe: bool,
+        masked_text: &str,
+        tone: ReplyTone,
+    ) -> Self {
         Self {
             provider_tag: provider_cache_tag(ai_config, tone),
-            direction: direction.into(),
+            source_lang: source_lang.to_owned(),
+            target_lang: target_lang.to_owned(),
             tech_safe,
             masked_text: masked_text.to_owned(),
         }
@@ -311,31 +338,50 @@ impl TranslatorService {
         ai_config: &AiProviderConfig,
         direction_locked_by_user: bool,
     ) -> Result<TranslateResponse, GlossaError> {
+        self.translate_with_secondary(
+            req,
+            ai_config,
+            direction_locked_by_user,
+            DEFAULT_SECONDARY_TARGET_LANG,
+        )
+        .await
+    }
+
+    /// Runs the full multi-language translation pipeline with configurable secondary auto-flip target.
+    pub async fn translate_with_secondary(
+        &self,
+        req: TranslateRequest,
+        ai_config: &AiProviderConfig,
+        direction_locked_by_user: bool,
+        secondary_target_lang: &str,
+    ) -> Result<TranslateResponse, GlossaError> {
         let gtx = self.gtx.clone();
         let llm = self.llm.clone();
         let cfg = ai_config.clone();
         let preserve_placeholders = req.tech_safe;
 
-        self.translate_with_config_runner(
+        self.translate_with_langs_runner(
             req,
             ai_config,
             direction_locked_by_user,
-            move |payload, direction, tone| {
+            secondary_target_lang,
+            move |payload, src, tgt, tone| {
                 let gtx = gtx.clone();
                 let llm = llm.clone();
                 let cfg = cfg.clone();
                 async move {
                     match cfg.provider {
                         TranslationProvider::Gtx => {
-                            Ok(gtx.translate(&payload, direction).await?.into())
+                            Ok(gtx.translate_langs(&payload, &src, &tgt).await?.into())
                         }
                         TranslationProvider::OpenaiCompatible
                         | TranslationProvider::Gemini
                         | TranslationProvider::Ollama => {
                             let translated_text = llm
-                                .translate_with_tone(
+                                .translate_with_tone_langs(
                                     &payload,
-                                    direction,
+                                    &src,
+                                    &tgt,
                                     tone,
                                     &cfg,
                                     preserve_placeholders,
@@ -345,6 +391,7 @@ impl TranslatorService {
                                 translated_text,
                                 phonetic: None,
                                 part_of_speech: None,
+                                detected_source_lang: (src != "auto").then_some(src),
                             })
                         }
                     }
@@ -389,6 +436,32 @@ impl TranslatorService {
         F: Fn(String, Direction, ReplyTone) -> Fut,
         Fut: Future<Output = Result<ProviderTranslation, GlossaError>>,
     {
+        self.translate_with_langs_runner(
+            req,
+            ai_config,
+            direction_locked_by_user,
+            DEFAULT_SECONDARY_TARGET_LANG,
+            move |payload, src, tgt, tone| {
+                let dir = pair_to_direction(&src, &tgt).unwrap_or(Direction::EnId);
+                runner(payload, dir, tone)
+            },
+        )
+        .await
+    }
+
+    /// Executes the full multi-language pipeline against any runner `(text, src, tgt, tone)`.
+    pub async fn translate_with_langs_runner<F, Fut>(
+        &self,
+        req: TranslateRequest,
+        ai_config: &AiProviderConfig,
+        direction_locked_by_user: bool,
+        secondary_target_lang: &str,
+        runner: F,
+    ) -> Result<TranslateResponse, GlossaError>
+    where
+        F: Fn(String, String, String, ReplyTone) -> Fut,
+        Fut: Future<Output = Result<ProviderTranslation, GlossaError>>,
+    {
         if req.text.trim().is_empty() {
             return Err(GlossaError::new(
                 ErrorCode::EmptyInput,
@@ -404,10 +477,6 @@ impl TranslatorService {
             ));
         }
 
-        let mut detected_direction =
-            lang_detect::suggest_direction(&cleaned, direction_locked_by_user);
-        let mut effective_direction = detected_direction.unwrap_or(req.direction);
-
         let protected = if req.tech_safe {
             Some(tech_shield::protect_tokens(&cleaned))
         } else {
@@ -419,9 +488,152 @@ impl TranslatorService {
             .unwrap_or_else(|| cleaned.clone());
 
         let (token, _guard) = self.registry.register(req.req_id);
-        let first_key = TranslationCacheKey::new(
+
+        let is_legacy_binary = req.source_lang.is_none() && req.target_lang.is_none();
+        if is_legacy_binary {
+            let mut detected_direction =
+                lang_detect::suggest_direction(&cleaned, direction_locked_by_user);
+            let mut effective_direction = detected_direction.unwrap_or(req.direction);
+            let (src_code, tgt_code) = direction_to_pair(effective_direction);
+
+            let first_key = TranslationCacheKey::for_langs(
+                ai_config,
+                src_code,
+                tgt_code,
+                req.tech_safe,
+                &outbound_text,
+                req.tone,
+            );
+            let mut raw_output = match self.cache_get(&first_key) {
+                Some(cached) => cached,
+                None => {
+                    let fetched = run_cancellable(
+                        &token,
+                        req.req_id,
+                        runner(
+                            outbound_text.clone(),
+                            src_code.to_owned(),
+                            tgt_code.to_owned(),
+                            req.tone,
+                        ),
+                    )
+                    .await?;
+                    self.cache_insert(first_key, fetched.clone());
+                    fetched
+                }
+            };
+
+            let raw_restored = restore_if_needed(&raw_output.translated_text, protected.as_ref());
+
+            if !direction_locked_by_user
+                && has_alphabetic_natural_words(&cleaned)
+                && raw_restored.trim().eq_ignore_ascii_case(cleaned.trim())
+            {
+                let flipped_direction = flip_direction(effective_direction);
+                let (flip_src, flip_tgt) = direction_to_pair(flipped_direction);
+                let retry_key = TranslationCacheKey::for_langs(
+                    ai_config,
+                    flip_src,
+                    flip_tgt,
+                    req.tech_safe,
+                    &outbound_text,
+                    req.tone,
+                );
+                let retry_raw = match self.cache_get(&retry_key) {
+                    Some(cached) => cached,
+                    None => {
+                        let fetched = run_cancellable(
+                            &token,
+                            req.req_id,
+                            runner(
+                                outbound_text,
+                                flip_src.to_owned(),
+                                flip_tgt.to_owned(),
+                                req.tone,
+                            ),
+                        )
+                        .await?;
+                        self.cache_insert(retry_key, fetched.clone());
+                        fetched
+                    }
+                };
+                let retry_restored =
+                    restore_if_needed(&retry_raw.translated_text, protected.as_ref());
+                if !retry_restored.trim().eq_ignore_ascii_case(cleaned.trim()) {
+                    effective_direction = flipped_direction;
+                    detected_direction = Some(effective_direction);
+                    raw_output = retry_raw;
+                }
+            }
+
+            let (final_src, final_tgt) = direction_to_pair(effective_direction);
+            let final_masked = if ai_config.provider == TranslationProvider::Gtx
+                && effective_direction == Direction::IdEn
+            {
+                tone_style::apply_english_tone(&raw_output.translated_text, req.tone)
+            } else {
+                raw_output.translated_text
+            };
+            let translated_text = restore_if_needed(&final_masked, protected.as_ref());
+
+            return Ok(TranslateResponse {
+                req_id: req.req_id,
+                translated_text,
+                detected_direction,
+                detected_source_lang: Some(
+                    raw_output
+                        .detected_source_lang
+                        .unwrap_or_else(|| final_src.to_owned()),
+                ),
+                effective_target_lang: Some(final_tgt.to_owned()),
+                phonetic: raw_output.phonetic,
+                part_of_speech: raw_output.part_of_speech,
+            });
+        }
+
+        let (fallback_src, fallback_tgt) = direction_to_pair(req.direction);
+        let req_source = req
+            .source_lang
+            .as_deref()
+            .and_then(|s| normalize_language_code(s, true))
+            .unwrap_or_else(|| fallback_src.to_owned());
+        let mut effective_target = req
+            .target_lang
+            .as_deref()
+            .and_then(|t| normalize_language_code(t, false))
+            .unwrap_or_else(|| fallback_tgt.to_owned());
+
+        let mut secondary = normalize_language_code(secondary_target_lang, false)
+            .unwrap_or_else(|| DEFAULT_SECONDARY_TARGET_LANG.to_owned());
+        if secondary == effective_target {
+            secondary = if effective_target == "en" {
+                "id".to_owned()
+            } else {
+                "en".to_owned()
+            };
+        }
+
+        let mut query_source = req_source.clone();
+        if req_source == "auto"
+            && ai_config.provider != TranslationProvider::Gtx
+            && (effective_target == "id" || effective_target == "en")
+            && !direction_locked_by_user
+        {
+            if let Some(suggested) = lang_detect::suggest_direction(&cleaned, false) {
+                let (detected_src, _) = direction_to_pair(suggested);
+                if detected_src == effective_target {
+                    query_source = detected_src.to_owned();
+                    effective_target = secondary.clone();
+                } else if suggested == Direction::EnId || suggested == Direction::IdEn {
+                    query_source = detected_src.to_owned();
+                }
+            }
+        }
+
+        let first_key = TranslationCacheKey::for_langs(
             ai_config,
-            effective_direction,
+            &query_source,
+            &effective_target,
             req.tech_safe,
             &outbound_text,
             req.tone,
@@ -432,7 +644,12 @@ impl TranslatorService {
                 let fetched = run_cancellable(
                     &token,
                     req.req_id,
-                    runner(outbound_text.clone(), effective_direction, req.tone),
+                    runner(
+                        outbound_text.clone(),
+                        query_source.clone(),
+                        effective_target.clone(),
+                        req.tone,
+                    ),
                 )
                 .await?;
                 self.cache_insert(first_key, fetched.clone());
@@ -440,58 +657,68 @@ impl TranslatorService {
             }
         };
 
-        let raw_restored = restore_if_needed(&raw_output.translated_text, protected.as_ref());
+        let mut detected_source = raw_output
+            .detected_source_lang
+            .clone()
+            .or_else(|| (query_source != "auto").then(|| query_source.clone()));
 
-        // Identical-Output Safety Net: if unlocked, cleaned has natural alphabetic words, and
-        // the provider echoed the source unchanged, retry once in the opposite direction.
-        if !direction_locked_by_user
-            && has_alphabetic_natural_words(&cleaned)
-            && raw_restored.trim().eq_ignore_ascii_case(cleaned.trim())
-        {
-            let flipped_direction = flip_direction(effective_direction);
-            let retry_key = TranslationCacheKey::new(
-                ai_config,
-                flipped_direction,
-                req.tech_safe,
-                &outbound_text,
-                req.tone,
-            );
-            let retry_raw = match self.cache_get(&retry_key) {
-                Some(cached) => cached,
-                None => {
-                    let fetched = run_cancellable(
-                        &token,
-                        req.req_id,
-                        runner(outbound_text, flipped_direction, req.tone),
-                    )
-                    .await?;
-                    self.cache_insert(retry_key, fetched.clone());
-                    fetched
+        if req_source == "auto" {
+            if let Some(ref det) = detected_source {
+                if det.eq_ignore_ascii_case(&effective_target)
+                    && !secondary.eq_ignore_ascii_case(&effective_target)
+                {
+                    let flip_source = det.clone();
+                    let flip_target = secondary.clone();
+                    let retry_key = TranslationCacheKey::for_langs(
+                        ai_config,
+                        &flip_source,
+                        &flip_target,
+                        req.tech_safe,
+                        &outbound_text,
+                        req.tone,
+                    );
+                    let retry_raw = match self.cache_get(&retry_key) {
+                        Some(cached) => cached,
+                        None => {
+                            let fetched = run_cancellable(
+                                &token,
+                                req.req_id,
+                                runner(
+                                    outbound_text,
+                                    flip_source.clone(),
+                                    flip_target.clone(),
+                                    req.tone,
+                                ),
+                            )
+                            .await?;
+                            self.cache_insert(retry_key, fetched.clone());
+                            fetched
+                        }
+                    };
+                    effective_target = flip_target;
+                    detected_source = retry_raw.detected_source_lang.clone().or(Some(flip_source));
+                    raw_output = retry_raw;
                 }
-            };
-            let retry_restored = restore_if_needed(&retry_raw.translated_text, protected.as_ref());
-            if !retry_restored.trim().eq_ignore_ascii_case(cleaned.trim()) {
-                effective_direction = flipped_direction;
-                detected_direction = Some(effective_direction);
-                raw_output = retry_raw;
             }
         }
 
-        // Apply deterministic English tone styling AFTER caching raw neutral GTX output so
-        // Casual <-> Formal toggles serve in 0ms with zero duplicate GTX network calls.
-        let final_masked = if ai_config.provider == TranslationProvider::Gtx
-            && effective_direction == Direction::IdEn
-        {
-            tone_style::apply_english_tone(&raw_output.translated_text, req.tone)
-        } else {
-            raw_output.translated_text
-        };
+        let final_masked =
+            if ai_config.provider == TranslationProvider::Gtx && effective_target == "en" {
+                tone_style::apply_english_tone(&raw_output.translated_text, req.tone)
+            } else {
+                raw_output.translated_text
+            };
         let translated_text = restore_if_needed(&final_masked, protected.as_ref());
+
+        let resolved_src = detected_source.as_deref().unwrap_or(query_source.as_str());
+        let detected_direction = pair_to_direction(resolved_src, &effective_target);
 
         Ok(TranslateResponse {
             req_id: req.req_id,
             translated_text,
             detected_direction,
+            detected_source_lang: detected_source,
+            effective_target_lang: Some(effective_target),
             phonetic: raw_output.phonetic,
             part_of_speech: raw_output.part_of_speech,
         })
@@ -562,6 +789,8 @@ mod tests {
             tech_safe: true,
             tone: ReplyTone::Casual,
             direction_locked: false,
+            source_lang: None,
+            target_lang: None,
         }
     }
 
@@ -581,6 +810,7 @@ mod tests {
                             translated_text: "never".to_owned(),
                             phonetic: None,
                             part_of_speech: None,
+                            ..Default::default()
                         })
                     }
                 })
@@ -614,6 +844,7 @@ mod tests {
                         "Pastikan <__gl_0__> bersifat < __GL_1__ > dengan <__GL_ 2 __>.".to_owned(),
                     phonetic: None,
                     part_of_speech: None,
+                    ..Default::default()
                 })
             })
             .await
@@ -648,6 +879,7 @@ mod tests {
                                 translated_text: "too late".to_owned(),
                                 phonetic: None,
                                 part_of_speech: None,
+                                detected_source_lang: None,
                             })
                         }
                     },
@@ -687,6 +919,7 @@ mod tests {
                                 translated_text: "stale".to_owned(),
                                 phonetic: None,
                                 part_of_speech: None,
+                                detected_source_lang: None,
                             })
                         }
                     },
@@ -706,6 +939,7 @@ mod tests {
                         translated_text: "Permintaan kedua yang lebih baru.".to_owned(),
                         phonetic: None,
                         part_of_speech: None,
+                        detected_source_lang: None,
                     })
                 },
             )
@@ -747,6 +981,7 @@ mod tests {
                                 .to_owned(),
                         phonetic: None,
                         part_of_speech: None,
+                        detected_source_lang: None,
                     })
                 }
             })
@@ -782,6 +1017,7 @@ mod tests {
                         translated_text: out,
                         phonetic: None,
                         part_of_speech: None,
+                        detected_source_lang: None,
                     })
                 }
             })
@@ -815,6 +1051,7 @@ mod tests {
                         translated_text: masked,
                         phonetic: None,
                         part_of_speech: None,
+                        detected_source_lang: None,
                     })
                 }
             })
@@ -845,6 +1082,7 @@ mod tests {
                                 translated_text: "Periksa pengaturan koneksi.".to_owned(),
                                 phonetic: None,
                                 part_of_speech: None,
+                                detected_source_lang: None,
                             })
                         }
                     },
@@ -878,6 +1116,7 @@ mod tests {
                         translated_text: "Hello, I cannot review this issue.".to_owned(),
                         phonetic: None,
                         part_of_speech: None,
+                        detected_source_lang: None,
                     })
                 }
             })
@@ -899,6 +1138,7 @@ mod tests {
                         translated_text: "SHOULD_NOT_BE_CALLED".to_owned(),
                         phonetic: None,
                         part_of_speech: None,
+                        detected_source_lang: None,
                     })
                 }
             })
@@ -930,6 +1170,7 @@ mod tests {
                     translated_text: format!("translated-{idx}"),
                     phonetic: None,
                     part_of_speech: None,
+                    ..Default::default()
                 },
             );
         }
@@ -1009,5 +1250,74 @@ mod tests {
         );
         assert_ne!(llm_casual, llm_formal);
         assert_ne!(gtx_casual, llm_casual);
+    }
+
+    #[tokio::test]
+    async fn multi_language_auto_detect_and_smart_secondary_flip_work() {
+        let service = TranslatorService::new().expect("service");
+        let cfg = AiProviderConfig::default();
+
+        // 1. Auto-detect Japanese -> Indonesian
+        let mut req_ja = sample_req(501, "こんにちは世界");
+        req_ja.source_lang = Some("auto".to_owned());
+        req_ja.target_lang = Some("id".to_owned());
+
+        let resp_ja = service
+            .translate_with_langs_runner(req_ja, &cfg, false, "en", |_, src, tgt, _| async move {
+                assert_eq!(src, "auto");
+                assert_eq!(tgt, "id");
+                Ok(ProviderTranslation {
+                    translated_text: "Halo dunia".to_owned(),
+                    detected_source_lang: Some("ja".to_owned()),
+                    ..Default::default()
+                })
+            })
+            .await
+            .expect("ja -> id");
+        assert_eq!(resp_ja.detected_source_lang.as_deref(), Some("ja"));
+        assert_eq!(resp_ja.effective_target_lang.as_deref(), Some("id"));
+        assert_eq!(resp_ja.detected_direction, None);
+
+        // 2. Smart Auto-Target Flip: user typed Indonesian while target was `id` -> flips once to `en` + Casual tone!
+        let mut req_id = sample_req(502, "Halo, saya tidak bisa cek log sekarang.");
+        req_id.source_lang = Some("auto".to_owned());
+        req_id.target_lang = Some("id".to_owned());
+
+        let pairs = Arc::new(Mutex::new(Vec::new()));
+        let pairs_clone = Arc::clone(&pairs);
+        let resp_id = service
+            .translate_with_langs_runner(req_id, &cfg, false, "en", move |_, src, tgt, _| {
+                let p = Arc::clone(&pairs_clone);
+                async move {
+                    p.lock().unwrap().push((src.clone(), tgt.clone()));
+                    if tgt == "id" {
+                        Ok(ProviderTranslation {
+                            translated_text: "Halo, saya tidak bisa cek log sekarang.".to_owned(),
+                            detected_source_lang: Some("id".to_owned()),
+                            ..Default::default()
+                        })
+                    } else {
+                        Ok(ProviderTranslation {
+                            translated_text: "Hello, I cannot review the logs now.".to_owned(),
+                            detected_source_lang: Some("id".to_owned()),
+                            ..Default::default()
+                        })
+                    }
+                }
+            })
+            .await
+            .expect("smart flip");
+
+        assert_eq!(
+            pairs.lock().unwrap().as_slice(),
+            &[
+                ("auto".to_owned(), "id".to_owned()),
+                ("id".to_owned(), "en".to_owned())
+            ]
+        );
+        assert_eq!(resp_id.detected_source_lang.as_deref(), Some("id"));
+        assert_eq!(resp_id.effective_target_lang.as_deref(), Some("en"));
+        assert_eq!(resp_id.detected_direction, Some(Direction::IdEn));
+        assert_eq!(resp_id.translated_text, "Hey, I can't check the logs now.");
     }
 }

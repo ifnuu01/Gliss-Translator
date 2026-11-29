@@ -17,6 +17,7 @@ export interface HeaderBarProps {
   tone?: ReplyTone;
   onToneChange?: (next: ReplyTone) => void;
   showToneDrawer?: boolean;
+  showToneControls?: boolean;
   techSafe: boolean;
   onTechSafeChange: (next: boolean) => void;
   pinned: boolean;
@@ -66,7 +67,7 @@ export const HeaderBar: Component<HeaderBarProps> = (props) => {
     props.showToneDrawer !== false && props.onToneChange !== undefined;
 
   const isToneDrawerOpen = (): boolean =>
-    shouldRenderToneDrawer() && props.direction === "id-en";
+    shouldRenderToneDrawer() && (props.showToneControls ?? props.direction === "id-en");
 
   const handlePinToggle = async (): Promise<void> => {
     const nextPinned = !props.pinned;

@@ -31,8 +31,17 @@ pub fn save_word(
     meaning: String,
     phonetic: Option<String>,
     pos: Option<String>,
+    source_lang: Option<String>,
+    target_lang: Option<String>,
 ) -> Result<WordEntry, GlossaError> {
-    state.save_word_checked(&term, &meaning, phonetic.as_deref(), pos.as_deref())
+    state.save_word_with_langs(
+        &term,
+        &meaning,
+        phonetic.as_deref(),
+        pos.as_deref(),
+        source_lang.as_deref(),
+        target_lang.as_deref(),
+    )
 }
 
 #[tauri::command]
@@ -88,15 +97,30 @@ pub fn minimize_to_edge_dock(state: State<'_, AppState>) {
 }
 
 #[tauri::command]
-pub async fn trigger_snap_ocr() -> Result<String, GlossaError> {
-    tokio::task::spawn_blocking(glossa_core::platform::ocr_win::trigger_snap_ocr)
+pub async fn trigger_snap_ocr(state: State<'_, AppState>) -> Result<String, GlossaError> {
+    let ocr_lang = state.config_snapshot().ocr_language;
+    tokio::task::spawn_blocking(move || {
+        glossa_core::platform::ocr_win::trigger_snap_ocr_with_lang(Some(&ocr_lang))
+    })
+    .await
+    .map_err(|err| {
+        GlossaError::new(
+            ErrorCode::Internal,
+            format!("Snap OCR task failed to join: {err}"),
+        )
+    })?
+}
+
+#[tauri::command]
+pub async fn list_ocr_languages() -> Result<Vec<OcrLanguageInfo>, GlossaError> {
+    tokio::task::spawn_blocking(glossa_core::platform::ocr_win::list_available_ocr_languages)
         .await
         .map_err(|err| {
             GlossaError::new(
                 ErrorCode::Internal,
-                format!("Snap OCR task failed to join: {err}"),
+                format!("Failed to list installed Windows OCR languages: {err}"),
             )
-        })?
+        })
 }
 
 #[tauri::command]
@@ -113,11 +137,24 @@ pub fn save_config(
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub fn patch_translate_preferences(
     state: State<'_, AppState>,
     tech_safe: Option<bool>,
     default_direction: Option<Direction>,
     default_tone: Option<ReplyTone>,
+    source_lang: Option<String>,
+    target_lang: Option<String>,
+    secondary_target_lang: Option<String>,
+    recent_languages: Option<Vec<String>>,
 ) -> Result<AppConfig, GlossaError> {
-    state.patch_translate_preferences(tech_safe, default_direction, default_tone)
+    state.patch_translate_preferences_ext(
+        tech_safe,
+        default_direction,
+        default_tone,
+        source_lang,
+        target_lang,
+        secondary_target_lang,
+        recent_languages,
+    )
 }

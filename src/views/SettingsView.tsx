@@ -15,10 +15,12 @@ import {
 import { ScrollMaskArea } from "../components/ScrollMaskArea";
 import {
   getConfig,
+  listOcrLanguages,
   normalizeGlossaError,
   saveConfig,
   setEdgeDockState,
 } from "../lib/ipc";
+import { TARGET_LANGUAGES } from "../lib/languages";
 import {
   formatKeyboardEventToShortcut,
   parseShortcutSpec,
@@ -30,6 +32,7 @@ import {
   type AppConfig,
   type DockSide,
   type EdgeDockConfig,
+  type OcrLanguageInfo,
   type ShortcutConfig,
   type ThemeMode,
   type TranslationProvider,
@@ -88,6 +91,7 @@ export const SettingsView: Component<SettingsViewProps> = (props) => {
   );
   const [statusMessage, setStatusMessage] = createSignal("");
   const [errorMessage, setErrorMessage] = createSignal<string | null>(null);
+  const [ocrLanguages, setOcrLanguages] = createSignal<OcrLanguageInfo[]>([]);
 
   let isDisposed = false;
   let userMutatedBeforeLoad = false;
@@ -256,6 +260,16 @@ export const SettingsView: Component<SettingsViewProps> = (props) => {
   };
 
   onMount(() => {
+    void listOcrLanguages()
+      .then((langs) => {
+        if (!isDisposed) {
+          setOcrLanguages(langs);
+        }
+      })
+      .catch(() => {
+        // Non-fatal: keep Automatic Windows Profile OCR fallback option available.
+      });
+
     if (!props.config) {
       void getConfig()
         .then((loaded) => {
@@ -719,6 +733,113 @@ export const SettingsView: Component<SettingsViewProps> = (props) => {
                   }}
                 />
               </div>
+            </div>
+          </div>
+        </div>
+
+        {/* Translation Engine / Optional AI Provider */}
+        <div class="space-y-1.5">
+          <div
+            class="px-2 text-[11.5px] font-medium"
+            style={{ color: "var(--text-muted)" }}
+          >
+            Languages &amp; OCR
+          </div>
+          <div class="raycast-split-pane p-3 space-y-3">
+            <div class="flex items-center justify-between gap-4">
+              <div class="min-w-0">
+                <label
+                  for="settings-secondary-target-lang"
+                  class="block text-[13.5px] font-medium"
+                  style={{ color: "var(--text-primary)" }}
+                >
+                  Secondary Target Language
+                </label>
+                <p class="text-xs" style={{ color: "var(--text-muted)" }}>
+                  Fallback target when Auto Detect matches your primary target language
+                </p>
+              </div>
+              <select
+                id="settings-secondary-target-lang"
+                data-testid="settings-secondary-target-lang"
+                aria-label="Secondary Target Language"
+                value={config().secondaryTargetLang ?? "en"}
+                onChange={(event) => {
+                  const nextSecondary = event.currentTarget.value;
+                  void persistConfig(
+                    { ...config(), secondaryTargetLang: nextSecondary },
+                    "Secondary language updated",
+                  );
+                }}
+                class="h-8 px-2.5 rounded-[8px] text-xs font-medium border shrink-0"
+                style={{
+                  "background-color": "var(--lang-pill-bg)",
+                  color: "var(--text-primary)",
+                  "border-color": "var(--interactive-rim)",
+                }}
+              >
+                <For each={TARGET_LANGUAGES}>
+                  {(lang) => (
+                    <option
+                      value={lang.code}
+                      selected={lang.code === (config().secondaryTargetLang ?? "en")}
+                    >
+                      {lang.name}
+                    </option>
+                  )}
+                </For>
+              </select>
+            </div>
+
+            <div
+              class="pt-3 border-t flex items-center justify-between gap-4"
+              style={{ "border-color": "var(--divider)" }}
+            >
+              <div class="min-w-0">
+                <label
+                  for="settings-ocr-language"
+                  class="block text-[13.5px] font-medium"
+                  style={{ color: "var(--text-primary)" }}
+                >
+                  Snap OCR Language
+                </label>
+                <p class="text-xs" style={{ color: "var(--text-muted)" }}>
+                  Choose an installed Windows OCR recognizer pack or follow your Windows profile
+                </p>
+              </div>
+              <select
+                id="settings-ocr-language"
+                data-testid="settings-ocr-language"
+                aria-label="Snap OCR Language"
+                value={config().ocrLanguage ?? "auto"}
+                onChange={(event) => {
+                  const nextOcr = event.currentTarget.value;
+                  void persistConfig(
+                    { ...config(), ocrLanguage: nextOcr },
+                    "Snap OCR language updated",
+                  );
+                }}
+                class="h-8 px-2.5 rounded-[8px] text-xs font-medium border shrink-0 max-w-[200px]"
+                style={{
+                  "background-color": "var(--lang-pill-bg)",
+                  color: "var(--text-primary)",
+                  "border-color": "var(--interactive-rim)",
+                }}
+              >
+                <option value="auto" selected={(config().ocrLanguage ?? "auto") === "auto"}>
+                  Automatic (Windows Profile)
+                </option>
+                <For each={ocrLanguages()}>
+                  {(pack) => (
+                    <option
+                      value={pack.tag}
+                      selected={pack.tag === (config().ocrLanguage ?? "auto")}
+                    >
+                      {pack.displayName}
+                    </option>
+                  )}
+                </For>
+              </select>
             </div>
           </div>
         </div>

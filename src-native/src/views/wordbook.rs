@@ -699,6 +699,8 @@ mod tests {
             meaning: format!("meaning-{term}"),
             group,
             date_label: "Today".to_owned(),
+            source_lang: "en".to_owned(),
+            target_lang: "id".to_owned(),
         }
     }
 

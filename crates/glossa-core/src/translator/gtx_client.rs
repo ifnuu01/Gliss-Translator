@@ -9,7 +9,7 @@ use std::time::Duration;
 use reqwest::{Client, StatusCode, Url};
 use serde_json::Value;
 
-use crate::config::Direction;
+use crate::config::{normalize_language_code, Direction};
 use crate::ipc::{ErrorCode, GlossaError};
 
 pub const GTX_DEFAULT_ENDPOINT: &str = "https://translate.googleapis.com/translate_a/single";
@@ -32,11 +32,12 @@ enum GtxAttemptOutcome {
 }
 
 /// Parsed result returned by Google GTX.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct GtxOutput {
     pub translated_text: String,
     pub phonetic: Option<String>,
     pub part_of_speech: Option<String>,
+    pub detected_source_lang: Option<String>,
 }
 
 /// A chunk paired with the separator that precedes it during reassembly.
@@ -77,9 +78,10 @@ impl GtxClient {
     async fn translate_chunk_mymemory(
         &self,
         text: &str,
-        direction: Direction,
+        source_lang: &str,
+        target_lang: &str,
     ) -> Result<GtxOutput, GlossaError> {
-        let url = build_mymemory_url(&self.mymemory_endpoint, text, direction)?;
+        let url = build_mymemory_url_langs(&self.mymemory_endpoint, text, source_lang, target_lang)?;
         let response = self
             .client
             .get(url)
@@ -183,10 +185,11 @@ impl GtxClient {
     async fn translate_chunk_with_resilience(
         &self,
         chunk_text: &str,
-        direction: Direction,
+        source_lang: &str,
+        target_lang: &str,
         include_lexicon: bool,
     ) -> Result<GtxOutput, GlossaError> {
-        let url = build_gtx_url(&self.endpoint, chunk_text, direction)?;
+        let url = build_gtx_url_langs(&self.endpoint, chunk_text, source_lang, target_lang)?;
         let first = self
             .execute_gtx_attempt(url.clone(), include_lexicon, false)
             .await;
@@ -201,6 +204,9 @@ impl GtxClient {
             other => other,
         };
 
+        let mymemory_allowed =
+            source_lang != "auto" && !source_lang.eq_ignore_ascii_case(target_lang);
+
         match outcome {
             GtxAttemptOutcome::Success(parsed) => Ok(parsed),
             GtxAttemptOutcome::Fatal(err) => Err(err),
@@ -208,8 +214,11 @@ impl GtxClient {
                 error,
                 fallback_eligible: true,
                 ..
-            } if chunk_text.chars().count() <= MYMEMORY_MAX_CHUNK_CHARS => {
-                match self.translate_chunk_mymemory(chunk_text, direction).await {
+            } if mymemory_allowed && chunk_text.chars().count() <= MYMEMORY_MAX_CHUNK_CHARS => {
+                match self
+                    .translate_chunk_mymemory(chunk_text, source_lang, target_lang)
+                    .await
+                {
                     Ok(fallback) => Ok(fallback),
                     Err(_) => Err(error),
                 }
@@ -223,6 +232,16 @@ impl GtxClient {
         text: &str,
         direction: Direction,
     ) -> Result<GtxOutput, GlossaError> {
+        let (source_lang, target_lang) = direction_to_langs(direction);
+        self.translate_langs(text, source_lang, target_lang).await
+    }
+
+    pub async fn translate_langs(
+        &self,
+        text: &str,
+        source_lang: &str,
+        target_lang: &str,
+    ) -> Result<GtxOutput, GlossaError> {
         if text.trim().is_empty() {
             return Err(GlossaError::new(
                 ErrorCode::EmptyInput,
@@ -235,12 +254,14 @@ impl GtxClient {
         let mut combined = String::with_capacity(text.len());
         let mut phonetic = None;
         let mut part_of_speech = None;
+        let mut detected_source_lang = None;
 
         for (idx, chunk) in chunks.iter().enumerate() {
             let parsed = self
                 .translate_chunk_with_resilience(
                     &chunk.text,
-                    direction,
+                    source_lang,
+                    target_lang,
                     include_lexicon && idx == 0,
                 )
                 .await?;
@@ -250,6 +271,9 @@ impl GtxClient {
             }
             combined.push_str(&parsed.translated_text);
 
+            if idx == 0 {
+                detected_source_lang = parsed.detected_source_lang;
+            }
             if include_lexicon && idx == 0 {
                 phonetic = parsed.phonetic;
                 part_of_speech = parsed.part_of_speech;
@@ -260,6 +284,7 @@ impl GtxClient {
             translated_text: combined,
             phonetic,
             part_of_speech,
+            detected_source_lang,
         })
     }
 }
@@ -287,17 +312,30 @@ pub fn build_http_client() -> Result<Client, GlossaError> {
         })
 }
 
+fn direction_to_langs(direction: Direction) -> (&'static str, &'static str) {
+    match direction {
+        Direction::EnId => ("en", "id"),
+        Direction::IdEn => ("id", "en"),
+    }
+}
+
 /// Builds a GTX request URL with `client=gtx`, language pair, `dt=t`, `dt=rm`, `dt=bd`, and `q`.
 pub fn build_gtx_url(
     endpoint: &str,
     text: &str,
     direction: Direction,
 ) -> Result<Url, GlossaError> {
-    let (source_lang, target_lang) = match direction {
-        Direction::EnId => ("en", "id"),
-        Direction::IdEn => ("id", "en"),
-    };
+    let (source_lang, target_lang) = direction_to_langs(direction);
+    build_gtx_url_langs(endpoint, text, source_lang, target_lang)
+}
 
+/// Builds a GTX request URL for any `source_lang` (including `"auto"`) -> `target_lang`.
+pub fn build_gtx_url_langs(
+    endpoint: &str,
+    text: &str,
+    source_lang: &str,
+    target_lang: &str,
+) -> Result<Url, GlossaError> {
     Url::parse_with_params(
         endpoint,
         &[
@@ -324,12 +362,20 @@ pub fn build_mymemory_url(
     text: &str,
     direction: Direction,
 ) -> Result<Url, GlossaError> {
-    let langpair = match direction {
-        Direction::EnId => "en|id",
-        Direction::IdEn => "id|en",
-    };
+    let (source_lang, target_lang) = direction_to_langs(direction);
+    build_mymemory_url_langs(endpoint, text, source_lang, target_lang)
+}
 
-    Url::parse_with_params(endpoint, &[("q", text), ("langpair", langpair)]).map_err(|err| {
+/// Builds a MyMemory fallback URL for concrete `source_lang|target_lang`.
+pub fn build_mymemory_url_langs(
+    endpoint: &str,
+    text: &str,
+    source_lang: &str,
+    target_lang: &str,
+) -> Result<Url, GlossaError> {
+    let langpair = format!("{source_lang}|{target_lang}");
+
+    Url::parse_with_params(endpoint, &[("q", text), ("langpair", langpair.as_str())]).map_err(|err| {
         GlossaError::new(
             ErrorCode::Config,
             format!("Invalid MyMemory endpoint URL '{endpoint}': {err}"),
@@ -376,6 +422,7 @@ pub fn parse_mymemory_response(payload: &Value) -> Result<GtxOutput, GlossaError
         translated_text: translated.to_owned(),
         phonetic: None,
         part_of_speech: None,
+        detected_source_lang: None,
     })
 }
 
@@ -442,10 +489,20 @@ pub fn parse_gtx_response(payload: &Value, include_lexicon: bool) -> Result<GtxO
         None
     };
 
+    let detected_source_lang = root
+        .get(2)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|raw| {
+            normalize_language_code(raw, false).unwrap_or_else(|| raw.to_ascii_lowercase())
+        });
+
     Ok(GtxOutput {
         translated_text: translated,
         phonetic,
         part_of_speech,
+        detected_source_lang,
     })
 }
 
@@ -1075,5 +1132,49 @@ mod tests {
             format_timeout_message("Google Translate", GTX_ATTEMPT_TIMEOUT_SECS),
             "Google Translate request timed out after 6s."
         );
+    }
+
+    #[tokio::test]
+    async fn multi_lang_gtx_parses_detected_language_and_skips_mymemory_when_auto() {
+        let auto_url =
+            build_gtx_url_langs(GTX_DEFAULT_ENDPOINT, "こんにちは", "auto", "id").expect("url");
+        assert!(auto_url.as_str().contains("sl=auto"));
+        assert!(auto_url.as_str().contains("tl=id"));
+
+        let parsed = parse_gtx_response(
+            &serde_json::json!([
+                [["Halo", "こんにちは", null, null, 1]],
+                null,
+                "ja"
+            ]),
+            false,
+        )
+        .expect("parse detected");
+        assert_eq!(parsed.detected_source_lang.as_deref(), Some("ja"));
+        assert_eq!(parsed.translated_text, "Halo");
+
+        // When sl=auto hits persistent 429, MyMemory fallback MUST NOT be called.
+        let gtx_429 = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let gtx_addr = gtx_429.local_addr().unwrap();
+        let mm_unused = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mm_addr = mm_unused.local_addr().unwrap();
+
+        let s_gtx = tokio::spawn(async move {
+            let (mut s, _) = gtx_429.accept().await.unwrap();
+            let _ = read_http_request(&mut s).await;
+            write_http_response(&mut s, "429 Too Many Requests", "").await;
+        });
+
+        let client = GtxClient::with_endpoints(
+            format!("http://{gtx_addr}/gtx"),
+            format!("http://{mm_addr}/mm"),
+        )
+        .unwrap();
+        let err = client
+            .translate_langs("こんにちは", "auto", "id")
+            .await
+            .expect_err("auto must skip mymemory fallback");
+        assert_eq!(err.code, ErrorCode::Network);
+        s_gtx.await.unwrap();
     }
 }

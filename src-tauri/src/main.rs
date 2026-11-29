@@ -578,7 +578,8 @@ impl ShellRuntime {
         thread::spawn(move || {
             let cursor = Self::current_cursor();
             let trigger = AnchorTrigger::Cursor { cursor };
-            match crate::platform::ocr_win::trigger_snap_ocr() {
+            let ocr_lang = runtime.app.state::<AppState>().config_snapshot().ocr_language;
+            match crate::platform::ocr_win::trigger_snap_ocr_with_lang(Some(&ocr_lang)) {
                 Ok(text) => runtime.open_translate_view(trigger, Some(text), false),
                 Err(err) if err.code == ErrorCode::OcrCancelled => {}
                 Err(err) => runtime.emit_status_warning(err.message),
@@ -608,19 +609,41 @@ impl ShellRuntime {
                     tech_safe: cfg.tech_safe,
                     tone: ReplyTone::Casual,
                     direction_locked: false,
+                    source_lang: Some(cfg.source_lang.clone()),
+                    target_lang: Some(cfg.target_lang.clone()),
                 };
 
                 let translated = state
                     .translator()
-                    .translate(req, &cfg.ai_provider, false)
+                    .translate_with_secondary(
+                        req,
+                        &cfg.ai_provider,
+                        false,
+                        &cfg.secondary_target_lang,
+                    )
                     .await;
 
                 if let Ok(resp) = translated {
-                    if let Ok(entry) = state.wordbook().save_word(
+                    let resolved_src = resp
+                        .detected_source_lang
+                        .as_deref()
+                        .filter(|s| *s != "auto")
+                        .unwrap_or(if cfg.source_lang == "auto" {
+                            "en"
+                        } else {
+                            cfg.source_lang.as_str()
+                        });
+                    let resolved_tgt = resp
+                        .effective_target_lang
+                        .as_deref()
+                        .unwrap_or(cfg.target_lang.as_str());
+                    if let Ok(entry) = state.save_word_with_langs(
                         &term,
                         &resp.translated_text,
                         resp.phonetic.as_deref(),
                         resp.part_of_speech.as_deref(),
+                        Some(resolved_src),
+                        Some(resolved_tgt),
                     ) {
                         // Notify frontend if loaded without waking or showing the main WebView2 popup.
                         let _ = app_handle.emit(EVENT_WORD_SAVED, entry);
@@ -1302,6 +1325,7 @@ fn main() {
             ipc::set_window_compact_mode,
             ipc::minimize_to_edge_dock,
             ipc::trigger_snap_ocr,
+            ipc::list_ocr_languages,
             ipc::get_config,
             ipc::save_config,
             ipc::patch_translate_preferences,

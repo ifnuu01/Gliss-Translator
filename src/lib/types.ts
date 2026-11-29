@@ -19,12 +19,16 @@ export interface TranslateRequest {
   techSafe: boolean;
   tone: ReplyTone;
   directionLocked?: boolean;
+  sourceLang?: string;
+  targetLang?: string;
 }
 
 export interface TranslateResponse {
   reqId: number;
   translatedText: string;
   detectedDirection?: Direction;
+  detectedSourceLang?: string;
+  effectiveTargetLang?: string;
   phonetic?: string;
   partOfSpeech?: string;
 }
@@ -37,6 +41,23 @@ export interface WordEntry {
   meaning: string;
   group: DateBucket;
   dateLabel: string;
+  sourceLang?: string;
+  targetLang?: string;
+}
+
+export interface OcrLanguageInfo {
+  tag: string;
+  displayName: string;
+}
+
+export interface TranslatePreferencePatch {
+  techSafe?: boolean;
+  defaultDirection?: Direction;
+  defaultTone?: ReplyTone;
+  sourceLang?: string;
+  targetLang?: string;
+  secondaryTargetLang?: string;
+  recentLanguages?: string[];
 }
 
 export interface WordbookPayload {
@@ -71,6 +92,11 @@ export interface AppConfig {
   techSafe: boolean;
   defaultDirection: Direction;
   defaultTone: ReplyTone;
+  sourceLang?: string;
+  targetLang?: string;
+  secondaryTargetLang?: string;
+  recentLanguages?: string[];
+  ocrLanguage?: string;
   selectionPillEnabled: boolean;
   edgeDock: EdgeDockConfig;
   shortcuts: ShortcutConfig;
@@ -102,6 +128,11 @@ export function createDefaultConfig(): AppConfig {
     techSafe: true,
     defaultDirection: "en-id",
     defaultTone: "casual",
+    sourceLang: "auto",
+    targetLang: "id",
+    secondaryTargetLang: "en",
+    recentLanguages: ["en", "id", "ja"],
+    ocrLanguage: "auto",
     selectionPillEnabled: true,
     edgeDock: {
       enabled: true,

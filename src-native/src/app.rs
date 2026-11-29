@@ -1200,6 +1200,8 @@ impl GlossaNativeApp {
             tech_safe: self.config.tech_safe,
             tone: self.tone,
             direction_locked: self.direction_locked,
+            source_lang: None,
+            target_lang: None,
         };
         let state = Arc::clone(&self.state);
         Task::perform(

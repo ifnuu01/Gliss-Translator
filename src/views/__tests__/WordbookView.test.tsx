@@ -663,4 +663,66 @@ describe("SettingsView", () => {
       );
     });
   });
+
+  it("renders Wordbook language pair badge and speaks using the entry source language", async () => {
+    const spoken: Array<{ text: string; lang: string }> = [];
+    Object.defineProperty(window, "speechSynthesis", {
+      value: {
+        speak: vi.fn((u: { text?: string; lang?: string }) => {
+          spoken.push({ text: u.text ?? "", lang: u.lang ?? "" });
+        }),
+        cancel: vi.fn(),
+      },
+      configurable: true,
+    });
+    vi.stubGlobal(
+      "SpeechSynthesisUtterance",
+      class MockUtterance {
+        text: string;
+        lang = "";
+        constructor(text: string) {
+          this.text = text;
+        }
+      },
+    );
+
+    await ipc.saveWord("ありがとう", "Terima kasih", undefined, "phrase", "ja", "id");
+
+    render(() => <WordbookView onBack={vi.fn()} />);
+    const badges = await screen.findAllByTestId("wordbook-lang-badge");
+    expect(badges[0].textContent?.trim()).toBe("JA -> ID");
+
+    fireEvent.click(screen.getByLabelText("Pronounce ありがとう"));
+    expect(spoken.at(-1)).toEqual({ text: "ありがとう", lang: "ja-JP" });
+  });
+
+  it("loads installed Windows OCR language packs and persists Secondary Target + OCR Language", async () => {
+    const listOcrSpy = vi.spyOn(ipc, "listOcrLanguages");
+    const saveConfigSpy = vi.spyOn(ipc, "saveConfig");
+
+    render(() => <SettingsView config={createDefaultConfig()} onBack={vi.fn()} />);
+
+    await waitFor(() => {
+      expect(listOcrSpy).toHaveBeenCalledTimes(1);
+      expect(screen.getByRole("option", { name: "Japanese (Japan)" })).toBeTruthy();
+    });
+
+    const secSelect = screen.getByTestId(
+      "settings-secondary-target-lang",
+    ) as HTMLSelectElement;
+    fireEvent.change(secSelect, { target: { value: "ja" } });
+    await waitFor(() => {
+      expect(saveConfigSpy).toHaveBeenLastCalledWith(
+        expect.objectContaining({ secondaryTargetLang: "ja" }),
+      );
+    });
+
+    const ocrSelect = screen.getByTestId("settings-ocr-language") as HTMLSelectElement;
+    fireEvent.change(ocrSelect, { target: { value: "ja-JP" } });
+    await waitFor(() => {
+      expect(saveConfigSpy).toHaveBeenLastCalledWith(
+        expect.objectContaining({ ocrLanguage: "ja-JP" }),
+      );
+    });
+  });
 });

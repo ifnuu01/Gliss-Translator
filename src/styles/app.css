@@ -969,6 +969,58 @@ button:hover .rc-swap-btn {
   contain-intrinsic-size: auto none auto 72px;
 }
 
+.rc-lang-popover {
+  width: 248px;
+  max-height: 280px;
+  display: flex;
+  flex-direction: column;
+  border-radius: 12px;
+  background: var(--win-bg);
+  border: 1px solid var(--win-border);
+  box-shadow: 0 18px 40px rgba(0, 0, 0, 0.56), var(--win-shadow);
+  overflow: hidden;
+  z-index: 40;
+}
+
+.rc-lang-chip {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 9999px;
+  font-size: 11px;
+  font-weight: 500;
+  background-color: var(--capsule-bg);
+  border: 1px solid var(--interactive-rim);
+  color: var(--text-muted);
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.rc-lang-chip:hover,
+.rc-lang-chip[data-selected="true"] {
+  background-color: var(--row-hover);
+  color: var(--text-primary);
+}
+
+.rc-lang-option {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: 7px;
+  font-size: 12.5px;
+  color: var(--text-primary);
+  text-align: left;
+  transition: background-color 120ms ease;
+}
+
+.rc-lang-option[data-highlighted="true"],
+.rc-lang-option:hover {
+  background-color: var(--row-hover);
+}
+
 @media (prefers-reduced-motion: reduce) {
   .rc-window-stage,
   .rc-switch-track,

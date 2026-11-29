@@ -1,10 +1,13 @@
 import { invoke } from "@tauri-apps/api/core";
+import { normalizeLanguageCode } from "./languages";
 import {
   createDefaultConfig,
   type AppConfig,
   type EdgeDockConfig,
   type GlossaError,
   type GlossaErrorCode,
+  type OcrLanguageInfo,
+  type TranslatePreferencePatch,
   type TranslateRequest,
   type TranslateResponse,
   type WordbookFilter,
@@ -80,6 +83,8 @@ function createInitialMockWords(): WordEntry[] {
       meaning: "Menghasilkan efek akhir yang sama meski dieksekusi berulang kali.",
       group: "Today",
       dateLabel: "Today",
+      sourceLang: "en",
+      targetLang: "id",
     },
     {
       id: 102,
@@ -89,6 +94,8 @@ function createInitialMockWords(): WordEntry[] {
       meaning: "Bersifat sementara dan tidak disimpan secara permanen saat sesi berakhir.",
       group: "Today",
       dateLabel: "Today",
+      sourceLang: "en",
+      targetLang: "id",
     },
     {
       id: 103,
@@ -98,6 +105,8 @@ function createInitialMockWords(): WordEntry[] {
       meaning: "Catatan peringatan atau batasan khusus yang perlu diperhatikan.",
       group: "Yesterday",
       dateLabel: "Yesterday",
+      sourceLang: "en",
+      targetLang: "id",
     },
     {
       id: 104,
@@ -107,6 +116,8 @@ function createInitialMockWords(): WordEntry[] {
       meaning: "Jumlah unit pekerjaan atau data yang berhasil diproses dalam rentang waktu tertentu.",
       group: "Yesterday",
       dateLabel: "Yesterday",
+      sourceLang: "en",
+      targetLang: "id",
     },
     {
       id: 105,
@@ -116,6 +127,8 @@ function createInitialMockWords(): WordEntry[] {
       meaning: "Masih tersedia namun tidak lagi disarankan karena akan digantikan versi baru.",
       group: "Earlier",
       dateLabel: "Nov 19",
+      sourceLang: "en",
+      targetLang: "id",
     },
     {
       id: 106,
@@ -125,6 +138,8 @@ function createInitialMockWords(): WordEntry[] {
       meaning: "Kemampuan sistem mengeksekusi beberapa tugas secara tumpang-tindih tanpa saling memblokir.",
       group: "Earlier",
       dateLabel: "Nov 14",
+      sourceLang: "en",
+      targetLang: "id",
     },
   ];
 }
@@ -169,6 +184,28 @@ export function getMockRuntimeSnapshot(): {
   };
 }
 
+function detectMockScriptLang(text: string): string | null {
+  if (/[\u3040-\u309F\u30A0-\u30FF]/.test(text)) {
+    return "ja";
+  }
+  if (/[\uAC00-\uD7AF\u1100-\u11FF]/.test(text)) {
+    return "ko";
+  }
+  if (/[\u0600-\u06FF]/.test(text)) {
+    return "ar";
+  }
+  if (/[\u0400-\u04FF]/.test(text)) {
+    return "ru";
+  }
+  if (/[\u0E00-\u0E7F]/.test(text)) {
+    return "th";
+  }
+  if (/[\u4E00-\u9FFF]/.test(text)) {
+    return "zh-CN";
+  }
+  return null;
+}
+
 function buildMockTranslation(req: TranslateRequest): TranslateResponse {
   const trimmed = req.text.trim();
   if (trimmed.length === 0) {
@@ -186,7 +223,31 @@ function buildMockTranslation(req: TranslateRequest): TranslateResponse {
     throw err;
   }
 
-  if (req.direction === "en-id") {
+  const reqSource = normalizeLanguageCode(req.sourceLang, true);
+  let effectiveTarget =
+    normalizeLanguageCode(req.targetLang, false) ??
+    (req.direction === "id-en" ? "en" : "id");
+  const scriptLang = reqSource === "auto" ? detectMockScriptLang(trimmed) : null;
+  const secondary = normalizeLanguageCode(mockState.config.secondaryTargetLang, false) ?? "en";
+
+  if (reqSource === "auto" && scriptLang && scriptLang === effectiveTarget && secondary !== effectiveTarget) {
+    effectiveTarget = secondary;
+  }
+
+  if (reqSource !== null && (reqSource !== "en" && reqSource !== "id" && reqSource !== "auto" || effectiveTarget !== "en" && effectiveTarget !== "id")) {
+    const resolvedSrc = reqSource === "auto" ? (scriptLang ?? "ja") : reqSource;
+    return {
+      reqId: req.reqId,
+      translatedText:
+        effectiveTarget === "en" && req.tone === "formal"
+          ? `[Formal EN]: ${trimmed}`
+          : `[${effectiveTarget.toUpperCase()} Translation]: ${trimmed}`,
+      detectedSourceLang: resolvedSrc,
+      effectiveTargetLang: effectiveTarget,
+    };
+  }
+
+  if (req.direction === "en-id" && effectiveTarget === "id") {
     const sampleEn =
       /Ensure every retry handler remains idempotent so duplicate webhook payloads never corrupt the account balance\.?/i;
     if (sampleEn.test(trimmed)) {
@@ -197,6 +258,8 @@ function buildMockTranslation(req: TranslateRequest): TranslateResponse {
         reqId: req.reqId,
         translatedText: trimmed.replace(sampleEn, replacement),
         detectedDirection: "en-id",
+        detectedSourceLang: scriptLang ?? "en",
+        effectiveTargetLang: "id",
       };
     }
 
@@ -209,6 +272,8 @@ function buildMockTranslation(req: TranslateRequest): TranslateResponse {
         reqId: req.reqId,
         translatedText: matchedEntry.meaning,
         detectedDirection: "en-id",
+        detectedSourceLang: scriptLang ?? "en",
+        effectiveTargetLang: "id",
         phonetic: matchedEntry.phonetic,
         partOfSpeech: matchedEntry.pos,
       };
@@ -218,6 +283,8 @@ function buildMockTranslation(req: TranslateRequest): TranslateResponse {
       reqId: req.reqId,
       translatedText: `[ID Translation]: ${trimmed}`,
       detectedDirection: "en-id",
+      detectedSourceLang: scriptLang ?? "en",
+      effectiveTargetLang: "id",
       phonetic: singleWord ? "/mock/" : undefined,
       partOfSpeech: singleWord ? "noun" : undefined,
     };
@@ -241,6 +308,8 @@ function buildMockTranslation(req: TranslateRequest): TranslateResponse {
       reqId: req.reqId,
       translatedText: trimmed.replace(sampleId, enReplacement),
       detectedDirection: "id-en",
+      detectedSourceLang: scriptLang ?? "id",
+      effectiveTargetLang: "en",
     };
   }
 
@@ -248,6 +317,8 @@ function buildMockTranslation(req: TranslateRequest): TranslateResponse {
     reqId: req.reqId,
     translatedText: req.tone === "formal" ? `[Formal EN]: ${trimmed}` : `[Casual EN]: ${trimmed}`,
     detectedDirection: "id-en",
+    detectedSourceLang: scriptLang ?? "id",
+    effectiveTargetLang: "en",
   };
 }
 
@@ -256,6 +327,8 @@ function mockSaveWord(
   meaning: string,
   phonetic?: string,
   pos?: string,
+  sourceLang?: string,
+  targetLang?: string,
 ): WordEntry {
   const cleanedTerm = truncateCodepoints(term.trim(), MAX_WORDBOOK_TERM_CHARS);
   const cleanedMeaning = meaning.trim();
@@ -267,8 +340,15 @@ function mockSaveWord(
     throw err;
   }
 
+  const resolvedSrc = normalizeLanguageCode(sourceLang, false) ?? "en";
+  const resolvedTgt = normalizeLanguageCode(targetLang, false) ?? "id";
   const lower = cleanedTerm.toLowerCase();
-  const existingIdx = mockState.words.findIndex((w) => w.term.toLowerCase() === lower);
+  const existingIdx = mockState.words.findIndex(
+    (w) =>
+      w.term.toLowerCase() === lower &&
+      (w.sourceLang ?? "en") === resolvedSrc &&
+      (w.targetLang ?? "id") === resolvedTgt,
+  );
   if (existingIdx >= 0) {
     const existing = mockState.words[existingIdx];
     const updated: WordEntry = {
@@ -279,6 +359,8 @@ function mockSaveWord(
       meaning: cleanedMeaning,
       group: "Today",
       dateLabel: "Today",
+      sourceLang: resolvedSrc,
+      targetLang: resolvedTgt,
     };
     mockState.words.splice(existingIdx, 1);
     mockState.words.unshift(updated);
@@ -293,6 +375,8 @@ function mockSaveWord(
     meaning: cleanedMeaning,
     group: "Today",
     dateLabel: "Today",
+    sourceLang: resolvedSrc,
+    targetLang: resolvedTgt,
   };
   mockState.words.unshift(created);
   return { ...created };
@@ -423,15 +507,19 @@ export async function saveWord(
   meaning: string,
   phonetic?: string,
   pos?: string,
+  sourceLang?: string,
+  targetLang?: string,
 ): Promise<WordEntry> {
   if (!isTauriRuntime()) {
-    return mockSaveWord(term, meaning, phonetic, pos);
+    return mockSaveWord(term, meaning, phonetic, pos, sourceLang, targetLang);
   }
   return runIpc<WordEntry>("save_word", {
     term,
     meaning,
     phonetic: phonetic ?? null,
     pos: pos ?? null,
+    sourceLang: sourceLang ?? null,
+    targetLang: targetLang ?? null,
   });
 }
 
@@ -512,6 +600,17 @@ export async function triggerSnapOcr(): Promise<string> {
   return runIpc<string>("trigger_snap_ocr");
 }
 
+export async function listOcrLanguages(): Promise<OcrLanguageInfo[]> {
+  if (!isTauriRuntime()) {
+    return [
+      { tag: "en-US", displayName: "English (United States)" },
+      { tag: "id-ID", displayName: "Indonesian (Indonesia)" },
+      { tag: "ja-JP", displayName: "Japanese (Japan)" },
+    ];
+  }
+  return runIpc<OcrLanguageInfo[]>("list_ocr_languages");
+}
+
 export async function getConfig(): Promise<AppConfig> {
   if (!isTauriRuntime()) {
     return structuredClone(mockState.config);
@@ -530,7 +629,7 @@ export async function saveConfig(config: AppConfig): Promise<AppConfig> {
 }
 
 export async function patchTranslatePreferences(
-  partial: Partial<Pick<AppConfig, "techSafe" | "defaultDirection" | "defaultTone">>,
+  partial: TranslatePreferencePatch,
 ): Promise<AppConfig> {
   if (!isTauriRuntime()) {
     if (partial.techSafe !== undefined) {
@@ -542,11 +641,27 @@ export async function patchTranslatePreferences(
     if (partial.defaultTone !== undefined) {
       mockState.config.defaultTone = partial.defaultTone;
     }
+    if (partial.sourceLang !== undefined) {
+      mockState.config.sourceLang = partial.sourceLang;
+    }
+    if (partial.targetLang !== undefined) {
+      mockState.config.targetLang = partial.targetLang;
+    }
+    if (partial.secondaryTargetLang !== undefined) {
+      mockState.config.secondaryTargetLang = partial.secondaryTargetLang;
+    }
+    if (partial.recentLanguages !== undefined) {
+      mockState.config.recentLanguages = [...partial.recentLanguages];
+    }
     return structuredClone(mockState.config);
   }
   return runIpc<AppConfig>("patch_translate_preferences", {
     techSafe: partial.techSafe ?? null,
     defaultDirection: partial.defaultDirection ?? null,
     defaultTone: partial.defaultTone ?? null,
+    sourceLang: partial.sourceLang ?? null,
+    targetLang: partial.targetLang ?? null,
+    secondaryTargetLang: partial.secondaryTargetLang ?? null,
+    recentLanguages: partial.recentLanguages ?? null,
   });
 }
