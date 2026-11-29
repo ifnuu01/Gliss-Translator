@@ -67,8 +67,7 @@ const state = {
   techSafe: true,
   pinned: false,
   compactMode: true,
-  swapAngle: 0,
-  customText: null
+  swapAngle: 0
 };
 
 const announcer = document.getElementById("live-announcer");
@@ -86,14 +85,6 @@ function getLangSpec(code) {
 
 function getDemoTexts() {
   const effectiveSrc = state.sourceLang === "auto" ? "en" : state.sourceLang;
-  if (state.customText !== null) {
-    const trimmed = state.customText.trim();
-    if (!trimmed) {
-      return { source: state.customText, target: "Type on the left to translate." };
-    }
-    const tag = state.targetLang === "en" ? `[EN ${state.tone}]` : `[${state.targetLang.toUpperCase()}]`;
-    return { source: state.customText, target: `${tag} ${trimmed}` };
-  }
 
   if (state.targetLang === "en") {
     if (state.techSafe) {
@@ -153,10 +144,7 @@ function renderAppPreview() {
   pinBtn.setAttribute("aria-pressed", String(state.pinned));
 
   const { source, target } = getDemoTexts();
-  const srcInput = document.getElementById("demo-source-input");
-  if (srcInput.value !== source) {
-    srcInput.value = source;
-  }
+  document.getElementById("demo-source-text").textContent = source;
   const tgtEl = document.getElementById("demo-target-text");
   tgtEl.textContent = target;
   tgtEl.style.color = target === "Type on the left to translate." ? "var(--text-muted)" : "var(--text-primary)";
@@ -238,15 +226,7 @@ function wireEvents() {
   });
 
   document.getElementById("demo-clear-btn").addEventListener("click", () => {
-    state.customText = "";
-    renderAppPreview();
-    document.getElementById("demo-source-input").focus();
-    announce("Cleared");
-  });
-
-  document.getElementById("demo-source-input").addEventListener("input", (event) => {
-    state.customText = event.currentTarget.value;
-    renderAppPreview();
+    announce("In the desktop app, Clear (Esc) resets the source text.");
   });
 
   document.getElementById("demo-speak-btn").addEventListener("click", () => {

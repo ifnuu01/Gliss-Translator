@@ -922,23 +922,19 @@
     color: var(--text-primary);
   }
 
-  .rc-source-textarea {
+  .rc-source-text {
     width: 100%;
     min-height: 92px;
     padding-right: 24px;
-    border: 0;
-    background: transparent;
-    resize: none;
     font-size: 15px;
     line-height: 1.62;
     font-weight: 400;
     letter-spacing: -0.008em;
     color: var(--text-source);
-    outline: none;
-  }
-
-  .rc-source-textarea::placeholder {
-    color: var(--text-muted);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    cursor: default;
+    user-select: text;
   }
 
   .rc-target-text {
