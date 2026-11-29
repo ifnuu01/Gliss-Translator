@@ -1,3 +1,6 @@
+(() => {
+"use strict";
+
 const SAMPLE = {
   en: "Use rusqlite::Connection in WAL mode and run --manifest-path before merging.",
   idShielded: "Gunakan rusqlite::Connection di WAL mode dan jalankan --manifest-path sebelum merge.",
@@ -218,9 +221,16 @@ function wireEvents() {
   });
 
   const copyBuildBtn = document.getElementById("copy-build-btn");
+  const copyBuildLabel = document.getElementById("copy-build-label");
   const buildCode = document.getElementById("build-cmd-code");
+  let copyBuildTimer;
   copyBuildBtn.addEventListener("click", () => {
-    copyWithFeedback(buildCode.textContent.trim(), copyBuildBtn, "Copy", "Copied", "Build commands copied");
+    copyWithFeedback(buildCode.textContent.trim(), copyBuildLabel, "Copy", "Copied", "Build commands copied");
+    copyBuildBtn.setAttribute("data-copied", "true");
+    window.clearTimeout(copyBuildTimer);
+    copyBuildTimer = window.setTimeout(() => {
+      copyBuildBtn.removeAttribute("data-copied");
+    }, 1400);
   });
 
   const menuBtn = document.getElementById("mobile-menu-btn");
@@ -243,5 +253,150 @@ function wireEvents() {
   });
 }
 
+function wireWorkflowShowcase() {
+  const tablist = document.getElementById("workflow-tablist");
+  if (!tablist) return;
+
+  const tabs = Array.from(tablist.querySelectorAll('[role="tab"]'));
+  const panels = Array.from(document.querySelectorAll('#workflow [role="tabpanel"]'));
+  if (!tabs.length || tabs.length !== panels.length) return;
+
+  let activeIndex = tabs.findIndex((tab) => tab.getAttribute("aria-selected") === "true");
+  if (activeIndex < 0) activeIndex = 0;
+
+  function selectWorkflowTab(nextIndex, { moveFocus = false, announceChange = false } = {}) {
+    const normalized = (nextIndex + tabs.length) % tabs.length;
+    activeIndex = normalized;
+
+    tabs.forEach((tab, index) => {
+      const selected = index === normalized;
+      tab.setAttribute("aria-selected", String(selected));
+      tab.tabIndex = selected ? 0 : -1;
+    });
+
+    panels.forEach((panel, index) => {
+      const selected = index === normalized;
+      if (selected) {
+        panel.hidden = false;
+        panel.tabIndex = 0;
+      } else {
+        panel.setAttribute("hidden", "until-found");
+        panel.removeAttribute("tabindex");
+      }
+    });
+
+    if (moveFocus) {
+      tabs[normalized].focus();
+    }
+
+    if (announceChange) {
+      const titleEl = tabs[normalized].querySelector(".wf-tab-title");
+      if (titleEl) {
+        announce(titleEl.textContent.trim());
+      }
+    }
+  }
+
+  tabs.forEach((tab, index) => {
+    tab.addEventListener("click", () => {
+      selectWorkflowTab(index, { moveFocus: false, announceChange: true });
+    });
+  });
+
+  tablist.addEventListener("keydown", (event) => {
+    switch (event.key) {
+      case "ArrowDown":
+      case "ArrowRight":
+        event.preventDefault();
+        selectWorkflowTab(activeIndex + 1, { moveFocus: true, announceChange: true });
+        break;
+      case "ArrowUp":
+      case "ArrowLeft":
+        event.preventDefault();
+        selectWorkflowTab(activeIndex - 1, { moveFocus: true, announceChange: true });
+        break;
+      case "Home":
+        event.preventDefault();
+        selectWorkflowTab(0, { moveFocus: true, announceChange: true });
+        break;
+      case "End":
+        event.preventDefault();
+        selectWorkflowTab(tabs.length - 1, { moveFocus: true, announceChange: true });
+        break;
+      default:
+        break;
+    }
+  });
+
+  panels.forEach((panel, index) => {
+    panel.addEventListener("beforematch", () => {
+      selectWorkflowTab(index, { moveFocus: false, announceChange: false });
+    });
+  });
+}
+
+function wireCliScroller() {
+  const scroller = document.getElementById("build-cmd-scroll");
+  if (!scroller) return;
+
+  scroller.addEventListener(
+    "wheel",
+    (event) => {
+      if (scroller.scrollWidth <= scroller.clientWidth) return;
+      if (Math.abs(event.deltaY) <= Math.abs(event.deltaX)) return;
+      const maxScroll = scroller.scrollWidth - scroller.clientWidth;
+      const next = scroller.scrollLeft + event.deltaY;
+      if ((event.deltaY > 0 && scroller.scrollLeft < maxScroll) || (event.deltaY < 0 && scroller.scrollLeft > 0)) {
+        event.preventDefault();
+        scroller.scrollLeft = Math.max(0, Math.min(maxScroll, next));
+      }
+    },
+    { passive: false }
+  );
+
+  let dragging = false;
+  let startX = 0;
+  let startScrollLeft = 0;
+
+  scroller.addEventListener("pointerdown", (event) => {
+    if (event.pointerType !== "mouse" || event.button !== 0) return;
+    if (scroller.scrollWidth <= scroller.clientWidth) return;
+    dragging = true;
+    startX = event.clientX;
+    startScrollLeft = scroller.scrollLeft;
+    scroller.classList.add("is-dragging");
+  });
+
+  window.addEventListener("pointermove", (event) => {
+    if (!dragging) return;
+    const dx = event.clientX - startX;
+    if (Math.abs(dx) > 3) {
+      scroller.scrollLeft = startScrollLeft - dx;
+    }
+  });
+
+  const endDrag = () => {
+    if (!dragging) return;
+    dragging = false;
+    scroller.classList.remove("is-dragging");
+  };
+  window.addEventListener("pointerup", endDrag);
+  window.addEventListener("pointercancel", endDrag);
+
+  if (!CSS.supports("animation-timeline", "scroll()")) {
+    const syncFades = () => {
+      const maxScroll = scroller.scrollWidth - scroller.clientWidth;
+      scroller.classList.toggle("more-start", scroller.scrollLeft > 2);
+      scroller.classList.toggle("more-end", scroller.scrollLeft < maxScroll - 2);
+    };
+    scroller.addEventListener("scroll", syncFades, { passive: true });
+    window.addEventListener("resize", syncFades);
+    syncFades();
+  }
+}
+
 renderAppPreview();
 wireEvents();
+wireWorkflowShowcase();
+wireCliScroller();
+})();

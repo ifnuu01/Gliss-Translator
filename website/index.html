@@ -4,10 +4,10 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Glossa - System-Wide Floating Translator for Windows 11</title>
-  <meta name="description" content="Open-source floating translator, selection mini-capsule, magnetic edge dock, offline Snap OCR, and local SQLite wordbook for Windows 11.">
+  <meta name="description" content="18-language floating translator, selection mini-capsule, magnetic edge dock, offline Snap OCR, and SM-2 flashcard wordbook for Windows 11.">
   <meta property="og:type" content="website">
   <meta property="og:title" content="Glossa - System-Wide Floating Translator for Windows 11">
-  <meta property="og:description" content="Highlight text anywhere on Windows 11, press Alt+Q, copy tech-safe EN/ID translations, and save phrases to a local SQLite wordbook.">
+  <meta property="og:description" content="Highlight text anywhere on Windows 11, press Alt+Q, translate across 18 languages with Tech-Safe + Custom Glossary, and learn with SM-2 flashcards.">
   <link rel="icon" type="image/svg+xml" href="./favicon.svg">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -71,12 +71,12 @@
           built for Windows 11
         </h1>
         <p class="hero-copy">
-          Highlight text in any window, press Alt+Q, copy tech-safe English or Indonesian translations, and save phrases to a local SQLite wordbook.
+          Highlight text in any window, press Alt+Q, copy tech-safe translations across 18 languages, and review saved words with built-in flashcards.
         </p>
 
         <div class="hero-cta-wrap">
           <a href="#download" class="liquid-cta"><span>Download for Windows 11</span></a>
-          <p class="hero-meta">Free &amp; open source &middot; MIT License &middot; 2.64 MiB installer</p>
+          <p class="hero-meta">18 languages &middot; MIT License &middot; 2.73 MiB installer</p>
         </div>
 
         <!-- 1:1 Replica of Real Glossa Desktop App -->
@@ -284,23 +284,27 @@
         <div id="engines-marquee" class="marquee-viewport">
           <div class="marquee-track">
             <ul class="marquee-group">
+              <li class="marquee-item">18 Languages</li>
               <li class="marquee-item">Google Translate</li>
               <li class="marquee-item">MyMemory</li>
               <li class="marquee-item">OpenAI BYOK</li>
               <li class="marquee-item">Google Gemini</li>
               <li class="marquee-item">Local Ollama</li>
               <li class="marquee-item">Windows.Media.Ocr</li>
+              <li class="marquee-item">SM-2 Flashcards</li>
               <li class="marquee-item">SQLite WAL</li>
               <li class="marquee-item">Win32 Direct2D</li>
             </ul>
 
             <ul class="marquee-group" aria-hidden="true">
+              <li class="marquee-item">18 Languages</li>
               <li class="marquee-item">Google Translate</li>
               <li class="marquee-item">MyMemory</li>
               <li class="marquee-item">OpenAI BYOK</li>
               <li class="marquee-item">Google Gemini</li>
               <li class="marquee-item">Local Ollama</li>
               <li class="marquee-item">Windows.Media.Ocr</li>
+              <li class="marquee-item">SM-2 Flashcards</li>
               <li class="marquee-item">SQLite WAL</li>
               <li class="marquee-item">Win32 Direct2D</li>
             </ul>
@@ -374,7 +378,7 @@
             <article class="bento-card">
               <div class="bento-copy">
                 <h3>Local SQLite Wordbook</h3>
-                <p>Save words or highlighted sub-phrases to %APPDATA%\Glossa\wordbook.db and search them offline.</p>
+                <p>Save words, examples, and personal notes to %APPDATA%\Glossa\wordbook.db. Filter by language or mastery, review with flashcards, and export to Anki.</p>
               </div>
               <div class="bento-stage" aria-hidden="true">
                 <div class="mini-wb-shell">
@@ -382,18 +386,19 @@
                     <span>Search saved words...</span>
                     <span class="mini-wb-seg">
                       <span class="mini-wb-seg-active">All</span>
-                      <span>Today</span>
+                      <span>Mastered</span>
+                      <span>Due</span>
                     </span>
                   </div>
-                  <div class="mini-wb-bucket">Today</div>
+                  <div class="mini-wb-bucket">Today &middot; 3 saved &middot; 5-day streak</div>
                   <div class="mini-wb-list">
                     <div class="mini-wb-row mini-wb-row--active">
-                      <span class="mini-wb-term">out-of-context hook</span>
-                      <span class="mini-wb-def">hook di luar konteks proses</span>
+                      <span class="mini-wb-term">caveat (EN -&gt; ID)</span>
+                      <span class="mini-wb-def">peringatan &middot; #legal</span>
                     </div>
                     <div class="mini-wb-row">
-                      <span class="mini-wb-term">snapped inside rcWork</span>
-                      <span class="mini-wb-def">menempel di area kerja monitor</span>
+                      <span class="mini-wb-term">開発 (JA -&gt; ID)</span>
+                      <span class="mini-wb-def">pengembangan &middot; Mastered</span>
                     </div>
                     <div class="mini-wb-row">
                       <span class="mini-wb-term">idle suspension</span>
@@ -406,8 +411,8 @@
 
             <article class="bento-card">
               <div class="bento-copy">
-                <h3>Tech-Safe Code Shield</h3>
-                <p>Keeps inline code, camelCase, snake_case, CLI flags, and URLs untouched across translations.</p>
+                <h3>Tech-Safe &amp; Custom Glossary</h3>
+                <p>Keeps inline code, identifiers, CLI flags, URLs, and up to 200 custom glossary rules intact across translations.</p>
               </div>
               <div class="bento-stage" aria-hidden="true">
                 <div class="mini-shield-shell">
@@ -465,16 +470,16 @@
                 <div class="mini-specs-shell">
                   <div class="mini-specs-grid">
                     <div class="mini-spec-cell">
-                      <span class="mini-spec-val">2.64 MiB</span>
+                      <span class="mini-spec-val">2.73 MiB</span>
                       <span class="mini-spec-lbl">NSIS Installer</span>
                     </div>
                     <div class="mini-spec-cell">
-                      <span class="mini-spec-val">7.35 MiB</span>
+                      <span class="mini-spec-val">7.60 MiB</span>
                       <span class="mini-spec-lbl">Portable .exe</span>
                     </div>
                     <div class="mini-spec-cell">
-                      <span class="mini-spec-val">0 Hooks</span>
-                      <span class="mini-spec-lbl">No WH_*_LL</span>
+                      <span class="mini-spec-val">18 Langs</span>
+                      <span class="mini-spec-lbl">Auto-Detect + TTS</span>
                     </div>
                     <div class="mini-spec-cell">
                       <span class="mini-spec-val">TrySuspend</span>
@@ -484,9 +489,66 @@
                   <div class="mini-shortcuts-strip">
                     <span class="mini-sc"><span class="raycast-keycap">Alt</span><span class="raycast-keycap">Q</span></span>
                     <span class="mini-sc"><span class="raycast-keycap">Alt</span><span class="raycast-keycap">W</span></span>
+                    <span class="mini-sc"><span class="raycast-keycap">Alt</span><span class="raycast-keycap">R</span></span>
                     <span class="mini-sc"><span class="raycast-keycap">Alt</span><span class="raycast-keycap">Shift</span><span class="raycast-keycap">Q</span></span>
                     <span class="mini-sc"><span class="raycast-keycap">Ctrl</span><span class="raycast-keycap">S</span></span>
                     <span class="mini-sc"><span class="raycast-keycap">&#8629;</span></span>
+                  </div>
+                </div>
+              </div>
+            </article>
+          </div>
+
+          <div class="bento-row bento-row--1-1">
+            <article class="bento-card">
+              <div class="bento-copy">
+                <h3>Rich Lexicon &amp; Inline Inspect</h3>
+                <p>Short lookups surface definitions, synonyms, romanization, and plain-text examples. Double-click or Alt+Click any translated word to inspect and save it inline.</p>
+              </div>
+              <div class="bento-stage" aria-hidden="true">
+                <div class="mini-shield-shell">
+                  <div class="mini-shield-top">
+                    <span class="mini-shield-dir">Lexicon &middot; /&#712;k&aelig;v.i.&aelig;t/</span>
+                    <span class="mini-wb-seg">
+                      <span class="mini-wb-seg-active">warning</span>
+                      <span>caution</span>
+                    </span>
+                  </div>
+                  <div class="mini-shield-lines">
+                    <div class="mini-shield-line">
+                      <span class="mini-shield-tag">DEF</span>
+                      <span>A warning or proviso of specific stipulations.</span>
+                    </div>
+                    <div class="mini-shield-line">
+                      <span class="mini-shield-tag">EX</span>
+                      <span>He added a caveat to the contract.</span>
+                    </div>
+                  </div>
+                  <div class="mini-shield-foot">Double-click or Alt+Click any word to inspect</div>
+                </div>
+              </div>
+            </article>
+
+            <article class="bento-card">
+              <div class="bento-copy">
+                <h3>SM-2 Flashcards &amp; Anki Export</h3>
+                <p>Press Alt+R in Wordbook to drill due cards with Space reveal and 1/2/3 ratings, edit notes with E, or export clean Anki .tsv and JSON backups.</p>
+              </div>
+              <div class="bento-stage" aria-hidden="true">
+                <div class="mini-wb-shell">
+                  <div class="mini-wb-search">
+                    <span>Review Mode &middot; Alt+R</span>
+                    <span class="mini-wb-seg">
+                      <span>Anki .tsv</span>
+                      <span>JSON</span>
+                    </span>
+                  </div>
+                  <div class="mini-wb-bucket">serendipity &middot; /&#716;ser.&#601;n&#712;d&#618;p.&#601;.ti/</div>
+                  <div class="mini-wb-list">
+                    <div class="mini-wb-row mini-wb-row--active">
+                      <span class="mini-wb-term">kebetulan yang menyenangkan</span>
+                      <span class="mini-wb-def">[1] Again &middot; [2] Good &middot; [3] Easy</span>
+                    </div>
                   </div>
                 </div>
               </div>
@@ -496,64 +558,195 @@
       </div>
     </section>
 
-    <section id="workflow" class="workflow-section reveal-on-scroll">
+    <section id="workflow" class="workflow-section reveal-on-scroll" aria-labelledby="workflow-heading">
       <div class="container">
-        <div class="section-intro">
-          <h2>Highlight. Press. Keep Moving.</h2>
-          <p>Four steps from encountering an unfamiliar phrase to saving it locally.</p>
-        </div>
+        <h2 id="workflow-heading" class="workflow-headline">
+          Translate anywhere, <span class="workflow-headline-accent">without breaking flow.</span>
+        </h2>
 
-        <div class="workflow-grid">
-          <article class="workflow-card">
-            <div class="workflow-content">
-              <h3>Highlight or Snap</h3>
-              <p>Select text in any editor, browser, or PDF, or press Alt+Shift+Q for offline Snap OCR.</p>
-            </div>
-            <span class="step-number-gradient" aria-hidden="true">1</span>
-          </article>
+        <div class="wf-showcase">
+          <div id="workflow-tablist" class="wf-tablist" role="tablist" aria-orientation="vertical" aria-labelledby="workflow-heading">
+            <button
+              type="button"
+              role="tab"
+              id="wf-tab-1"
+              class="wf-tab"
+              aria-selected="true"
+              tabindex="0"
+              aria-labelledby="wf-tab-title-1"
+              aria-describedby="wf-tab-desc-1"
+            >
+              <span id="wf-tab-title-1" class="wf-tab-title">Highlight anywhere. Or snap it.</span>
+              <span class="wf-tab-body">
+                <span id="wf-tab-desc-1" class="wf-tab-body-inner">Select a phrase in your editor, browser, or PDF and a non-activating 34px capsule surfaces right beneath your cursor. Text locked inside an image or dialog? Press Alt+Shift+Q for offline Windows.Media.Ocr.</span>
+              </span>
+            </button>
 
-          <article class="workflow-card">
-            <div class="workflow-content">
-              <h3>Summon Glossa</h3>
-              <p>Press Alt+Q, click the mini-capsule beneath your cursor, or tap the edge dock.</p>
-            </div>
-            <span class="step-number-gradient" aria-hidden="true">2</span>
-          </article>
+            <button
+              type="button"
+              role="tab"
+              id="wf-tab-2"
+              class="wf-tab"
+              aria-selected="false"
+              tabindex="-1"
+              aria-labelledby="wf-tab-title-2"
+              aria-describedby="wf-tab-desc-2"
+            >
+              <span id="wf-tab-title-2" class="wf-tab-title">Summon without losing focus.</span>
+              <span class="wf-tab-body">
+                <span id="wf-tab-desc-2" class="wf-tab-body-inner">Press Alt+Q, click the mini-capsule, or tap the 44x44 Magnetic Edge Dock tucked at your screen border. Glossa opens anchored beside your work with zero global keyloggers and zero app tracking.</span>
+              </span>
+            </button>
 
-          <article class="workflow-card">
-            <div class="workflow-content">
-              <h3>Copy Clean Output</h3>
-              <p>Switch Casual or Formal tone with code intact, then press Enter to copy cleanly.</p>
-            </div>
-            <span class="step-number-gradient" aria-hidden="true">3</span>
-          </article>
+            <button
+              type="button"
+              role="tab"
+              id="wf-tab-3"
+              class="wf-tab"
+              aria-selected="false"
+              tabindex="-1"
+              aria-labelledby="wf-tab-title-3"
+              aria-describedby="wf-tab-desc-3"
+            >
+              <span id="wf-tab-title-3" class="wf-tab-title">Clean output. Code stays intact.</span>
+              <span class="wf-tab-body">
+                <span id="wf-tab-desc-3" class="wf-tab-body-inner">Tech-Safe and up to 200 Custom Glossary rules keep identifiers intact across 18 languages, while short lookups surface a collapsible Lexicon strip and Double-Click lets you inspect single words inline.</span>
+              </span>
+            </button>
 
-          <article class="workflow-card">
-            <div class="workflow-content">
-              <h3>Save to Wordbook</h3>
-              <p>Press Ctrl+S to store the phrase in SQLite and open your history anytime with Alt+W.</p>
+            <button
+              type="button"
+              role="tab"
+              id="wf-tab-4"
+              class="wf-tab"
+              aria-selected="false"
+              tabindex="-1"
+              aria-labelledby="wf-tab-title-4"
+              aria-describedby="wf-tab-desc-4"
+            >
+              <span id="wf-tab-title-4" class="wf-tab-title">Save once. Recall offline.</span>
+              <span class="wf-tab-body">
+                <span id="wf-tab-desc-4" class="wf-tab-body-inner">Press Ctrl+S to save terms and examples to local SQLite. Open Alt+W to filter by language or mastery, press E for personal notes, review with Alt+R SM-2 flashcards, or export Anki .tsv decks.</span>
+              </span>
+            </button>
+          </div>
+
+          <div class="wf-stage-col">
+            <div class="wf-stage-glow" aria-hidden="true"></div>
+            <div class="wf-panels">
+              <div role="tabpanel" id="wf-panel-1" class="wf-panel" aria-labelledby="wf-tab-title-1" tabindex="0">
+                <figure class="wf-stage-shell">
+                  <div class="wf-stage-frame">
+                    <img
+                      class="wf-stage-img"
+                      src="./assets/wf-1-highlight.webp"
+                      width="1200"
+                      height="760"
+                      decoding="async"
+                      alt="Glossa 34px Selection Mini-Capsule surfacing beneath highlighted Rust documentation text with Translate Alt+Q and Save Word actions"
+                    >
+                  </div>
+                  <figcaption class="wf-stage-caption">UIAutomation text extraction with offline Windows.Media.Ocr fallback.</figcaption>
+                </figure>
+              </div>
+
+              <div role="tabpanel" id="wf-panel-2" class="wf-panel" aria-labelledby="wf-tab-title-2" hidden="until-found">
+                <figure class="wf-stage-shell">
+                  <div class="wf-stage-frame">
+                    <img
+                      class="wf-stage-img"
+                      src="./assets/wf-2-dock.webp"
+                      width="1200"
+                      height="760"
+                      decoding="async"
+                      alt="Glossa Split Card anchored 12px inward from the 44x44 Magnetic Edge Dock on the right screen border"
+                    >
+                  </div>
+                  <figcaption class="wf-stage-caption">Direct2D Layered Window clamped to active monitor rcWork bounds.</figcaption>
+                </figure>
+              </div>
+
+              <div role="tabpanel" id="wf-panel-3" class="wf-panel" aria-labelledby="wf-tab-title-3" hidden="until-found">
+                <figure class="wf-stage-shell">
+                  <div class="wf-stage-frame">
+                    <img
+                      class="wf-stage-img"
+                      src="./assets/wf-3-techsafe.webp"
+                      width="1200"
+                      height="760"
+                      decoding="async"
+                      alt="Glossa Indonesian to English Formal translation with Tech-Safe enabled and the Copy Translation Enter capsule highlighted"
+                    >
+                  </div>
+                  <figcaption class="wf-stage-caption">Tech-Safe token shielding with copy-only output and zero simulated Ctrl+V.</figcaption>
+                </figure>
+              </div>
+
+              <div role="tabpanel" id="wf-panel-4" class="wf-panel" aria-labelledby="wf-tab-title-4" hidden="until-found">
+                <figure class="wf-stage-shell">
+                  <div class="wf-stage-frame">
+                    <img
+                      class="wf-stage-img"
+                      src="./assets/wf-4-wordbook.webp"
+                      width="1200"
+                      height="760"
+                      decoding="async"
+                      alt="Glossa Wordbook view showing searchable saved vocabulary grouped under Today and Yesterday"
+                    >
+                  </div>
+                  <figcaption class="wf-stage-caption">Stored permanently in local SQLite WAL mode with zero cloud sync or telemetry.</figcaption>
+                </figure>
+              </div>
             </div>
-            <span class="step-number-gradient" aria-hidden="true">4</span>
-          </article>
+          </div>
         </div>
       </div>
     </section>
 
-    <section id="download" class="download-section reveal-on-scroll">
+    <section id="download" class="download-section reveal-on-scroll" aria-labelledby="download-heading">
       <div class="container">
-        <div class="section-intro">
-          <h2>Free and open source</h2>
-          <p>MIT licensed with zero accounts, subscriptions, or telemetry. Grab the Windows 11 build or compile from source.</p>
-        </div>
+        <div class="download-inner">
+          <h2 id="download-heading" class="download-title">Get Glossa for Windows 11</h2>
+          <p class="download-copy">Single local install, zero accounts or telemetry. Download the release build or compile from source.</p>
 
-        <div class="download-actions">
-          <a class="liquid-cta" href="https://github.com/ifnuu01/Glossa-/releases" target="_blank" rel="noopener noreferrer"><span>Download Latest Release</span></a>
-          <a class="secondary-link" href="https://github.com/ifnuu01/Glossa-" target="_blank" rel="noopener noreferrer">Browse Source on GitHub</a>
-        </div>
+          <div class="download-actions">
+            <a class="dl-btn dl-btn--primary" href="https://github.com/ifnuu01/Glossa-/releases" target="_blank" rel="noopener noreferrer">
+              <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M8 2.25v7.5"/>
+                <path d="M4.75 6.75L8 10l3.25-3.25"/>
+                <path d="M2.5 12.25v1a1 1 0 001 1h9a1 1 0 001-1v-1"/>
+              </svg>
+              <span>Download for Windows 11</span>
+            </a>
+            <a class="dl-btn dl-btn--secondary" href="https://github.com/ifnuu01/Glossa-" target="_blank" rel="noopener noreferrer">
+              <svg width="15" height="15" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+                <path fill-rule="evenodd" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/>
+              </svg>
+              <span>Browse Source on GitHub</span>
+            </a>
+          </div>
 
-        <div class="cli-bar" role="region" aria-label="Build from source commands">
-          <pre tabindex="0"><code id="build-cmd-code">git clone https://github.com/ifnuu01/Glossa-.git &amp;&amp; cd Glossa- &amp;&amp; npm install &amp;&amp; npm run tauri build</code></pre>
-          <button type="button" id="copy-build-btn" class="quiet-pill">Copy</button>
+          <ul class="download-meta-strip" aria-label="Release details">
+            <li>NSIS Installer 2.73 MiB</li>
+            <li>Portable .exe 7.60 MiB</li>
+            <li>MIT License</li>
+            <li>Windows 11 x64</li>
+          </ul>
+
+          <div class="cli-bar" role="region" aria-label="Build from source commands">
+            <span class="cli-prompt" aria-hidden="true">$</span>
+            <div id="build-cmd-scroll" class="cli-scroll" tabindex="0" aria-label="Build command, scroll horizontally to view full line">
+              <code id="build-cmd-code">git clone https://github.com/ifnuu01/Glossa-.git &amp;&amp; cd Glossa- &amp;&amp; npm install &amp;&amp; npm run tauri build</code>
+            </div>
+            <span class="cli-divider" aria-hidden="true"></span>
+            <button type="button" id="copy-build-btn" class="quiet-pill" aria-label="Copy build commands">
+              <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" aria-hidden="true">
+                <rect x="5.5" y="5.5" width="8" height="8" rx="1.5"/>
+                <path d="M10.5 5.5V3.75A1.25 1.25 0 009.25 2.5h-5.5A1.25 1.25 0 002.5 3.75v5.5A1.25 1.25 0 003.75 10.5H5.5"/>
+              </svg>
+              <span id="copy-build-label">Copy</span>
+            </button>
+          </div>
         </div>
       </div>
     </section>
@@ -568,7 +761,7 @@
               <path fill="currentColor" fill-rule="evenodd" clip-rule="evenodd" d="M6.5 3H19.5L16.7 6.2H7.8L5.8 8.5V15.5L7.8 17.8H16.2V13.6H11.6L13.8 10.6H19.5V19.2L17.2 21H6.5L2.8 16.8V7.2L6.5 3Z"/>
             </svg>
           </a>
-          <p>MIT License &middot; Open source floating translator for Windows 11</p>
+          <p>MIT License &middot; System-wide floating translator for Windows 11</p>
         </div>
 
         <div class="footer-nav-groups">
@@ -597,6 +790,6 @@
   </footer>
 
   <div id="live-announcer" class="sr-only" aria-live="polite" aria-atomic="true"></div>
-  <script type="module" src="./app.js"></script>
+  <script defer src="./app.js"></script>
 </body>
 </html>

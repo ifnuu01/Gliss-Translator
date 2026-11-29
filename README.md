@@ -9,28 +9,32 @@
 
 ---
 
-Glossa is a free, open-source Windows 11 desktop utility built for fast bilingual reading and technical writing (`EN <-> ID`). Highlight text in any editor, browser, PDF viewer, or terminal, press `Alt+Q` or click the floating Selection Mini-Capsule, inspect a clean tech-safe translation without leaving your window, copy with `Enter`, and save vocabulary into a permanent local SQLite wordbook.
+Glossa is a lightweight Windows 11 desktop translator and vocabulary workbench supporting **18 languages** with auto-detect. Highlight text in any editor, browser, PDF viewer, or terminal, press `Alt+Q` or click the floating Selection Mini-Capsule, copy a tech-safe translation with `Enter`, and retain new vocabulary with a local SQLite Wordbook and SM-2 Lite flashcards.
 
 ## Core Features
 
-- **Unified Bidirectional Split-Card (`EN <-> ID`)**: Automatic language detection (`>= 2` words when direction is not manually locked via `Alt+S`), `Casual` and `Formal` tone switch, debounced translation, clear button, and a copy-only `Enter` flow.
-- **Tech-Safe Code Shield**: Preserves inline backticks, `camelCase` and `snake_case` identifiers, CLI flags, file paths, and URLs so technical snippets stay intact across translations.
-- **Selection Mini-Capsule (`34px`)**: Non-activating Win32 Direct2D overlay (`WS_EX_NOACTIVATE`) anchored `10px` below highlighted text using out-of-context `SetWinEventHook` and `UIAutomation`, with zero-history clipboard fallback (`ExcludeClipboardContentFromMonitorProcessing`).
+- **18-Language Split-Card with Smart Auto-Detect**: Searchable language picker (`Auto Detect` + 18 target languages), automatic secondary-target flip when source matches target, `Casual` and `Formal` English tone switch, language-aware BCP-47 speech playback, and copy-only `Enter` flow.
+- **Tech-Safe Code Shield & Custom Glossary**: Preserves inline backticks, `camelCase` and `snake_case` identifiers, CLI flags, file paths, URLs, plus up to `200` user-defined Custom Glossary rules (never-translate or preferred replacement) configured in Settings.
+- **Collapsible Rich Lexicon Strip & Inline Word Inspect**: Short queries (`<= 4` words) display romanization, concise definition, clickable copyable synonyms, and plain-text example sentences. `Double-Click` or `Alt+Click` any word in the translated output to inspect its meaning and save it inline without disturbing the main text.
+- **Selection Mini-Capsule (`34px`)**: Non-activating Win32 Direct2D overlay (`WS_EX_NOACTIVATE`) anchored `10px` below highlighted text using out-of-context `SetWinEventHook` and `UIAutomation`, with multi-format clipboard preservation (`ExcludeClipboardContentFromMonitorProcessing`).
 - **Magnetic Edge Dock (`44x44`)**: Always-on-top native Direct2D tab docked to the left or right monitor work area (`rcWork`), turning into a floating pill during drag and tucking to a `6px` idle edge peek.
-- **Offline Snap OCR (`Alt+Shift+Q`)**: Drag to capture text from screenshots, images, dialog boxes, and non-selectable PDFs using Windows' built-in offline `Windows.Media.Ocr` engine.
-- **Lifelong Local Wordbook (`Alt+W`)**: Persistent SQLite database (`rusqlite` bundled, WAL mode) at `%APPDATA%\Glossa\wordbook.db` with instant search, `[ All | Today ]` filters, chronological groups (`Today`, `Yesterday`, `Earlier`), infinite scroll, sub-selection saving, and bulk delete confirmation.
+- **Offline Snap OCR (`Alt+Shift+Q`)**: Drag to capture text from screenshots, images, dialog boxes, and non-selectable PDFs using Windows' built-in offline `Windows.Media.Ocr` engine with selectable installed OCR language packs.
+- **Lifelong Wordbook, SM-2 Flashcards & Anki Export (`Alt+W`)**: Persistent SQLite database (`rusqlite` bundled, WAL mode) at `%APPDATA%\Glossa\wordbook.db` featuring language & mastery filters (`All | Learning | Mastered | Due`), inline personal notes & tags (`E`), local study streak pulse, `Alt+R` Micro-Flashcard Review (`Space` reveal + `1/2/3` SM-2 Lite ratings), and `Anki (.tsv)` / `JSON` export and idempotent import.
 
 ## Keyboard Shortcuts
 
 | Shortcut | Action |
 | :--- | :--- |
-| `Alt+Q` | Translate selected text or toggle the Glossa window |
-| `Alt+W` | Open Wordbook view directly |
-| `Alt+Shift+Q` | Start Snap OCR region capture |
-| `Alt+S` | Swap translation direction (`EN <-> ID`) |
-| `Ctrl+S` | Save current entry (or highlighted source phrase) to Wordbook |
+| `Alt+Q` | Translate selected text or toggle the Glossa window (customizable) |
+| `Alt+W` | Open Wordbook view directly (customizable) |
+| `Alt+Shift+Q` | Start Snap OCR region capture (customizable) |
+| `Alt+S` | Swap source and target languages |
+| `Alt+R` | Toggle Micro-Flashcard Review Mode inside Wordbook |
+| `E` | Edit personal note & tags on the selected Wordbook entry |
+| `Double-Click` / `Alt+Click` | Inspect any single word inside translated output |
+| `Ctrl+S` | Save current entry (or highlighted source phrase) + example to Wordbook |
 | `Enter` | Copy translated output to clipboard |
-| `Esc` | Cancel OCR capture or hide the floating window |
+| `Esc` | Dismiss active popover/editor, exit Review Mode, or hide the floating window |
 
 ## Translation Engines
 
@@ -48,8 +52,8 @@ Glossa is a free, open-source Windows 11 desktop utility built for fast bilingua
 
 All platform, database, and translation logic lives in a shared Rust crate so desktop frontends remain thin:
 
-- **`crates/glossa-core`**: Shared Rust library (`159` unit and integration tests) covering the translation pipeline, Tech-Safe Shield, SQLite Wordbook store, Win32 `SetWinEventHook` / `UIAutomation` extractor, Direct2D Magnetic Edge Dock, Selection Mini-Capsule, and `Windows.Media.Ocr`.
-- **`src/` + `src-tauri/` (Primary Edition)**: Tauri v2 + SolidJS + Tailwind CSS v4 (`Glossa_0.1.0_x64-setup.exe` NSIS installer at `2.64 MiB`, portable `glossa.exe` at `7.35 MiB`).
+- **`crates/glossa-core`**: Shared Rust library (`178` unit and integration tests) covering the translation pipeline, Tech-Safe Shield, Custom Glossary, SQLite Wordbook store + SM-2 Lite SRS, Win32 `SetWinEventHook` / `UIAutomation` extractor, Direct2D Magnetic Edge Dock, Selection Mini-Capsule, and `Windows.Media.Ocr`.
+- **`src/` + `src-tauri/` (Primary Edition)**: Tauri v2 + SolidJS + Tailwind CSS v4 (`Glossa_0.1.0_x64-setup.exe` NSIS installer at `2.73 MiB`, portable `glossa.exe` at `7.60 MiB`).
 - **`src-native/` (Experimental, On Hold)**: Standalone `iced 0.13` (`tiny-skia`) zero-WebView2 experiment (`31` tests). Currently on hold due to desktop mouse-wheel stepping ergonomics in `iced`; the Tauri + WebView2 build is the supported daily driver.
 
 ## Download & Build From Source
@@ -98,7 +102,7 @@ python -m http.server 4173 --directory website
 ### Verification & Test Suite
 
 ```powershell
-# Frontend typecheck, unit tests (49 tests), and production Vite build
+# Frontend typecheck, unit tests (66 tests), and production Vite build
 npm run typecheck
 npm run test
 npm run build
