@@ -1206,6 +1206,43 @@
     color: rgba(255, 255, 255, 0.88);
   }
 
+  .marquee-viewport--sub {
+    margin-top: 14px;
+    opacity: 0.88;
+  }
+
+  .marquee-item--lang {
+    font-size: 0.88rem;
+    font-weight: 500;
+    color: var(--text-muted);
+    gap: 8px;
+  }
+
+  .lang-tag {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    height: 18px;
+    padding: 0 5px;
+    border-radius: 4px;
+    font-size: 10px;
+    font-weight: 600;
+    font-family: var(--font-mono);
+    background: rgba(255, 255, 255, 0.08);
+    color: rgba(255, 255, 255, 0.76);
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    letter-spacing: 0.04em;
+  }
+
+  @keyframes gl-marquee-reverse {
+    from {
+      transform: translateX(-50%);
+    }
+    to {
+      transform: translateX(0);
+    }
+  }
+
   .marquee-viewport:hover .marquee-track {
     animation-play-state: paused;
   }
@@ -1219,6 +1256,10 @@
   @media (prefers-reduced-motion: no-preference) {
     .marquee-track {
       animation: gl-marquee var(--marquee-duration) linear infinite;
+    }
+
+    .marquee-track--reverse {
+      animation: gl-marquee-reverse 34s linear infinite;
     }
   }
 
