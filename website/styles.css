@@ -428,7 +428,7 @@
     color: #ffffff;
   }
 
-  /* Section 1: Hero */
+  /* Section 1: Hero with White Raycast Studio Lighting */
   .hero {
     position: relative;
     padding-block: 52px 56px;
@@ -441,7 +441,24 @@
     }
   }
 
+  .hero-ambient {
+    position: absolute;
+    inset-inline: 0;
+    top: -120px;
+    height: 540px;
+    pointer-events: none;
+    z-index: 0;
+    background:
+      radial-gradient(54% 46% at 50% 0%, rgba(255, 255, 255, 0.16) 0%, rgba(255, 255, 255, 0.06) 38%, transparent 74%),
+      linear-gradient(112deg, transparent 34%, rgba(255, 255, 255, 0.045) 48%, rgba(255, 255, 255, 0.075) 50%, rgba(255, 255, 255, 0.03) 53%, transparent 66%),
+      linear-gradient(248deg, transparent 34%, rgba(255, 255, 255, 0.04) 48%, rgba(255, 255, 255, 0.065) 50%, rgba(255, 255, 255, 0.025) 53%, transparent 66%);
+    -webkit-mask-image: linear-gradient(180deg, #000 0%, #000 58%, transparent 100%);
+    mask-image: linear-gradient(180deg, #000 0%, #000 58%, transparent 100%);
+  }
+
   .hero-inner {
+    position: relative;
+    z-index: 1;
     display: flex;
     flex-direction: column;
     align-items: center;
@@ -502,14 +519,15 @@
 
   .hero-stage-glow {
     position: absolute;
-    top: -32px;
+    top: -54px;
     left: 50%;
     transform: translateX(-50%);
-    width: 90%;
-    height: 170px;
+    width: 108%;
+    height: 220px;
     pointer-events: none;
-    background: radial-gradient(60% 70% at 50% 50%, rgba(255, 255, 255, 0.13), rgba(255, 255, 255, 0.03) 50%, transparent 75%);
-    filter: blur(28px);
+    background:
+      radial-gradient(56% 60% at 50% 48%, rgba(255, 255, 255, 0.32) 0%, rgba(255, 255, 255, 0.13) 38%, rgba(255, 255, 255, 0.03) 64%, transparent 80%);
+    filter: blur(34px);
     z-index: 0;
   }
 
@@ -522,11 +540,23 @@
     overflow: hidden;
     font-family: var(--font-app);
     background: var(--win-bg);
-    border: 1px solid var(--win-border);
+    border: 1px solid rgba(255, 255, 255, 0.22);
     border-radius: 16px;
-    box-shadow: var(--win-shadow), 0 32px 96px rgba(0, 0, 0, 0.85);
+    box-shadow: var(--win-shadow), 0 -10px 44px rgba(255, 255, 255, 0.06), 0 32px 96px rgba(0, 0, 0, 0.85);
     color: var(--text-primary);
     text-align: left;
+  }
+
+  .raycast-window::before {
+    content: "";
+    position: absolute;
+    top: 0;
+    left: 12%;
+    right: 12%;
+    height: 1px;
+    pointer-events: none;
+    background: linear-gradient(90deg, transparent 0%, rgba(255, 255, 255, 0.78) 50%, transparent 100%);
+    z-index: 3;
   }
 
   .rc-header {
@@ -1083,15 +1113,17 @@
     background-color: var(--divider);
   }
 
-  /* Section 2: Marquee */
+  /* Section 2: Engines Strip with Monochrome Icons */
   .engines-section {
-    padding-block: 24px 64px;
+    position: relative;
+    padding-block: 36px 64px;
+    background: radial-gradient(65% 80% at 50% 50%, rgba(255, 255, 255, 0.03), transparent 72%);
   }
 
   .engines-head {
     text-align: center;
     max-width: 620px;
-    margin: 0 auto 28px;
+    margin: 0 auto 30px;
   }
 
   .engines-head h2 {
@@ -1111,8 +1143,8 @@
     max-width: 1080px;
     margin-inline: auto;
     overflow: hidden;
-    -webkit-mask-image: linear-gradient(90deg, transparent 0%, #000 12%, #000 88%, transparent 100%);
-    mask-image: linear-gradient(90deg, transparent 0%, #000 12%, #000 88%, transparent 100%);
+    -webkit-mask-image: linear-gradient(90deg, transparent 0%, #000 14%, #000 86%, transparent 100%);
+    mask-image: linear-gradient(90deg, transparent 0%, #000 14%, #000 86%, transparent 100%);
   }
 
   .marquee-track {
@@ -1123,47 +1155,36 @@
   .marquee-group {
     display: flex;
     align-items: center;
-    gap: 44px;
-    padding-inline-end: 44px;
+    gap: 32px;
+    padding-inline-end: 32px;
     flex-shrink: 0;
   }
 
   .marquee-item {
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
     white-space: nowrap;
-    font-size: 1rem;
+    font-size: 0.96875rem;
     font-weight: 600;
-    color: rgba(255, 255, 255, 0.85);
+    color: rgba(255, 255, 255, 0.9);
   }
 
-  .marquee-viewport[data-paused="true"] .marquee-track,
-  .marquee-viewport:hover .marquee-track {
-    animation-play-state: paused;
-  }
-
-  .marquee-control-wrap {
-    margin-top: 18px;
-    display: flex;
-    justify-content: center;
-  }
-
-  .quiet-pill {
+  .engine-badge {
+    width: 30px;
+    height: 30px;
+    border-radius: 9px;
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    min-height: 30px;
-    padding: 4px 12px;
-    border-radius: 9999px;
-    border: 1px solid var(--interactive-rim);
-    background-color: var(--capsule-bg);
-    color: var(--text-secondary);
-    font-size: 0.78125rem;
-    font-weight: 500;
-    transition: background-color 0.15s ease, color 0.15s ease;
+    background-color: rgba(255, 255, 255, 0.06);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    color: #f5f5f5;
+    flex-shrink: 0;
   }
 
-  .quiet-pill:hover {
-    background-color: var(--row-hover);
-    color: #ffffff;
+  .marquee-viewport:hover .marquee-track {
+    animation-play-state: paused;
   }
 
   @keyframes gl-marquee {
@@ -1197,13 +1218,12 @@
       padding-inline-end: 0;
     }
 
-    .marquee-group[aria-hidden="true"],
-    .marquee-control-wrap {
+    .marquee-group[aria-hidden="true"] {
       display: none;
     }
   }
 
-  /* Section 3: Asymmetric Real-UI Monochrome Bento Grid */
+  /* Section 3: Symmetric Left-Right Real-UI Monochrome Bento Grid */
   .features-section {
     padding-block: 64px;
   }
@@ -1220,16 +1240,8 @@
   }
 
   @media (min-width: 900px) {
-    .bento-row--3-2 {
-      grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
-    }
-
-    .bento-row--1-1 {
-      grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-    }
-
-    .bento-row--2-3 {
-      grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+    .bento-row {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
     }
   }
 
@@ -1244,7 +1256,7 @@
     border-radius: 18px;
     background: linear-gradient(180deg, #161616 0%, #111111 100%);
     border: 1px solid rgba(255, 255, 255, 0.08);
-    transition: border-color 180ms ease;
+    transition: border-color 180ms ease, transform 220ms var(--ease-out);
   }
 
   .bento-card::after {
@@ -1267,7 +1279,7 @@
   }
 
   .bento-card:hover {
-    border-color: rgba(255, 255, 255, 0.16);
+    border-color: rgba(255, 255, 255, 0.2);
   }
 
   .bento-copy {
@@ -1294,6 +1306,9 @@
     z-index: 1;
     flex: 1;
     min-height: 176px;
+    margin: 0 18px 18px;
+    border-radius: 12px;
+    border: 1px solid rgba(255, 255, 255, 0.08);
     background-color: #0b0b0b;
     overflow: hidden;
     display: flex;
@@ -1301,18 +1316,8 @@
     justify-content: center;
   }
 
-  .bento-stage--tl {
-    margin-left: 18px;
-    border-top-left-radius: 14px;
-    border-top: 1px solid rgba(255, 255, 255, 0.09);
-    border-left: 1px solid rgba(255, 255, 255, 0.09);
-  }
-
-  .bento-stage--tr {
-    margin-right: 18px;
-    border-top-right-radius: 14px;
-    border-top: 1px solid rgba(255, 255, 255, 0.09);
-    border-right: 1px solid rgba(255, 255, 255, 0.09);
+  .bento-stage--flush-r .mini-desktop-wall {
+    padding-right: 0;
   }
 
   /* Bento 1: Selection Mini-Capsule scene */
@@ -1916,6 +1921,66 @@
   }
 
   @media (prefers-reduced-motion: no-preference) {
+    @keyframes gl-hero-in {
+      from {
+        opacity: 0;
+        transform: translateY(14px);
+      }
+      to {
+        opacity: 1;
+        transform: translateY(0);
+      }
+    }
+
+    @keyframes gl-stage-in {
+      from {
+        opacity: 0;
+        transform: translateY(18px) scale(0.988);
+      }
+      to {
+        opacity: 1;
+        transform: translateY(0) scale(1);
+      }
+    }
+
+    @keyframes gl-halo-breathe {
+      0%,
+      100% {
+        opacity: 0.82;
+        transform: translateX(-50%) scale(0.985);
+      }
+      50% {
+        opacity: 1;
+        transform: translateX(-50%) scale(1.03);
+      }
+    }
+
+    .hero-title {
+      animation: gl-hero-in 620ms var(--ease-out) backwards;
+    }
+
+    .hero-copy {
+      animation: gl-hero-in 620ms var(--ease-out) 80ms backwards;
+    }
+
+    .hero-cta-wrap {
+      animation: gl-hero-in 620ms var(--ease-out) 150ms backwards;
+    }
+
+    .hero-stage {
+      animation: gl-stage-in 680ms var(--ease-out) 220ms backwards;
+    }
+
+    .hero-stage-glow {
+      animation: gl-halo-breathe 8s ease-in-out infinite;
+    }
+
+    .bento-card:hover,
+    .workflow-card:hover {
+      transform: translateY(-2px);
+      border-color: rgba(255, 255, 255, 0.2);
+    }
+
     @supports ((animation-timeline: view()) and (animation-range: entry)) {
       @keyframes gl-reveal-up {
         from {

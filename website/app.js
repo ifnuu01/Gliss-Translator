@@ -217,14 +217,6 @@ function wireEvents() {
     announce("Wordbook opens your saved SQLite entries via Alt+W.");
   });
 
-  const marquee = document.getElementById("engines-marquee");
-  const marqueeToggle = document.getElementById("marquee-toggle-btn");
-  marqueeToggle.addEventListener("click", () => {
-    const paused = marquee.getAttribute("data-paused") === "true";
-    marquee.setAttribute("data-paused", String(!paused));
-    marqueeToggle.textContent = paused ? "Pause motion" : "Resume motion";
-  });
-
   const copyBuildBtn = document.getElementById("copy-build-btn");
   const buildCode = document.getElementById("build-cmd-code");
   copyBuildBtn.addEventListener("click", () => {
