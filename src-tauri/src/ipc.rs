@@ -54,8 +54,55 @@ pub fn query_wordbook(
     filter: WordbookFilter,
     limit: Option<usize>,
     offset: Option<usize>,
+    lang_filter: Option<String>,
+    mastery_filter: Option<MasteryFilter>,
 ) -> Result<WordbookPayload, GlossaError> {
-    state.query_wordbook_page(&query, filter, limit, offset)
+    state.query_wordbook_filtered(
+        &query,
+        filter,
+        limit,
+        offset,
+        lang_filter.as_deref(),
+        mastery_filter.unwrap_or_default(),
+    )
+}
+
+#[tauri::command]
+pub fn list_wordbook_languages(state: State<'_, AppState>) -> Result<Vec<String>, GlossaError> {
+    state.list_wordbook_languages()
+}
+
+#[tauri::command]
+pub fn update_word_notes(
+    state: State<'_, AppState>,
+    id: i64,
+    notes: String,
+    tags: String,
+) -> Result<WordEntry, GlossaError> {
+    state.update_word_notes(id, &notes, &tags)
+}
+
+#[tauri::command]
+pub fn get_study_pulse(state: State<'_, AppState>) -> Result<StudyPulse, GlossaError> {
+    state.query_study_pulse()
+}
+
+#[tauri::command]
+pub fn export_wordbook_tsv(state: State<'_, AppState>) -> Result<String, GlossaError> {
+    state.export_anki_tsv()
+}
+
+#[tauri::command]
+pub fn export_wordbook_json(state: State<'_, AppState>) -> Result<String, GlossaError> {
+    state.export_wordbook_json()
+}
+
+#[tauri::command]
+pub fn import_wordbook_json(
+    state: State<'_, AppState>,
+    json: String,
+) -> Result<ImportWordbookResult, GlossaError> {
+    state.import_wordbook_json(&json)
 }
 
 #[tauri::command]

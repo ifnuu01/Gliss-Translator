@@ -5,6 +5,7 @@ export type ReplyTone = "casual" | "formal";
 export type DockSide = "left" | "right";
 
 export type WordbookFilter = "all" | "today";
+export type MasteryFilter = "all" | "learning" | "mastered" | "due";
 
 export type DateBucket = "Today" | "Yesterday" | "Earlier";
 
@@ -58,6 +59,18 @@ export interface WordEntry {
   nextReviewDate?: string;
   lastReviewedEpoch?: number;
   exampleSentence?: string;
+  notes?: string;
+  tags?: string;
+}
+
+export interface StudyPulse {
+  savedToday: number;
+  streakDays: number;
+}
+
+export interface ImportWordbookResult {
+  imported: number;
+  updated: number;
 }
 
 export interface DueReviewPayload {

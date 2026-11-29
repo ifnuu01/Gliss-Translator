@@ -18,12 +18,28 @@ import { WordbookReviewPanel } from "../components/WordbookReviewPanel";
 import {
   bulkDeleteWords,
   deleteWord,
+  exportWordbookJson,
+  exportWordbookTsv,
   getDueReviewCards,
+  getStudyPulse,
+  importWordbookJson,
+  listWordbookLanguages,
   normalizeGlossaError,
   queryWordbook,
+  updateWordNotes,
 } from "../lib/ipc";
-import { getLanguageShortCode, getTtsLangTag } from "../lib/languages";
-import type { DateBucket, WordEntry, WordbookFilter } from "../lib/types";
+import {
+  getLanguageName,
+  getLanguageShortCode,
+  getTtsLangTag,
+} from "../lib/languages";
+import type {
+  DateBucket,
+  MasteryFilter,
+  StudyPulse,
+  WordEntry,
+  WordbookFilter,
+} from "../lib/types";
 import { startWindowDragFromMouseDown } from "../lib/windowControls";
 
 const SEARCH_DEBOUNCE_MS = 120;
@@ -38,6 +54,41 @@ const FILTER_OPTIONS: readonly [
   { value: "all", label: "All", id: "wb-filter-all" },
   { value: "today", label: "Today", id: "wb-filter-today" },
 ];
+
+const MASTERY_FILTER_OPTIONS: ReadonlyArray<{ value: MasteryFilter; label: string }> = [
+  { value: "all", label: "All" },
+  { value: "learning", label: "Learning" },
+  { value: "mastered", label: "Mastered" },
+  { value: "due", label: "Due" },
+];
+
+function triggerTextDownload(filename: string, content: string, mimeType: string): void {
+  if (typeof document === "undefined" || typeof URL === "undefined") {
+    return;
+  }
+  const blob = new Blob([content], { type: mimeType });
+  const href = typeof URL.createObjectURL === "function" ? URL.createObjectURL(blob) : "";
+  if (href === "") {
+    return;
+  }
+  const anchor = document.createElement("a");
+  anchor.href = href;
+  anchor.download = filename;
+  anchor.style.display = "none";
+  document.body.appendChild(anchor);
+  anchor.click();
+  document.body.removeChild(anchor);
+  if (typeof URL.revokeObjectURL === "function") {
+    URL.revokeObjectURL(href);
+  }
+}
+
+function parseEntryTags(tags: string | undefined): string[] {
+  return (tags ?? "")
+    .split(",")
+    .map((part) => part.trim())
+    .filter((part) => part.length > 0);
+}
 
 interface IndexedWordRow {
   entry: WordEntry;
@@ -127,6 +178,17 @@ export const WordbookView: Component<WordbookViewProps> = (props) => {
   const [confirmDelete, setConfirmDelete] = createSignal<DeleteConfirmTarget | null>(null);
   const [reviewMode, setReviewMode] = createSignal(false);
   const [dueCount, setDueCount] = createSignal(0);
+  const [masteryFilter, setMasteryFilter] = createSignal<MasteryFilter>("all");
+  const [langFilter, setLangFilter] = createSignal<string>("all");
+  const [availableLanguages, setAvailableLanguages] = createSignal<string[]>([]);
+  const [studyPulse, setStudyPulse] = createSignal<StudyPulse>({
+    savedToday: 0,
+    streakDays: 0,
+  });
+  const [editingEntryId, setEditingEntryId] = createSignal<number | null>(null);
+  const [draftNotes, setDraftNotes] = createSignal("");
+  const [draftTags, setDraftTags] = createSignal("");
+  const [savingNoteId, setSavingNoteId] = createSignal<number | null>(null);
   const [statusMessage, setStatusMessage] = createSignal("");
   const [scrollContainerEl, setScrollContainerEl] = createSignal<HTMLDivElement | undefined>(
     undefined,
@@ -134,6 +196,8 @@ export const WordbookView: Component<WordbookViewProps> = (props) => {
   const [sentinelEl, setSentinelEl] = createSignal<HTMLDivElement | undefined>(undefined);
 
   let searchInputRef: HTMLInputElement | undefined;
+  let importInputRef: HTMLInputElement | undefined;
+  let noteInputRef: HTMLInputElement | undefined;
   let debounceTimerId: number | undefined;
   let activeRequestSeq = 0;
   let isDisposed = false;
@@ -178,7 +242,11 @@ export const WordbookView: Component<WordbookViewProps> = (props) => {
   );
 
   const hasActiveFilter = createMemo(
-    () => query().trim().length > 0 || filter() === "today",
+    () =>
+      query().trim().length > 0 ||
+      filter() === "today" ||
+      masteryFilter() !== "all" ||
+      langFilter() !== "all",
   );
 
   const clearPendingDebounce = (): void => {
@@ -192,6 +260,8 @@ export const WordbookView: Component<WordbookViewProps> = (props) => {
     nextQuery: string,
     nextFilter: WordbookFilter,
     preserveSelection = false,
+    nextLang = langFilter(),
+    nextMastery = masteryFilter(),
   ): Promise<void> => {
     const reqSeq = ++activeRequestSeq;
     setLoading(true);
@@ -199,12 +269,16 @@ export const WordbookView: Component<WordbookViewProps> = (props) => {
     setErrorMessage(null);
 
     try {
-      const payload = await queryWordbook(
-        nextQuery,
-        nextFilter,
-        WORDBOOK_PAGE_SIZE,
-        0,
-      );
+      const payload = await (nextLang === "all" && nextMastery === "all"
+        ? queryWordbook(nextQuery, nextFilter, WORDBOOK_PAGE_SIZE, 0)
+        : queryWordbook(
+            nextQuery,
+            nextFilter,
+            WORDBOOK_PAGE_SIZE,
+            0,
+            nextLang === "all" ? undefined : nextLang,
+            nextMastery,
+          ));
       if (isDisposed || reqSeq !== activeRequestSeq) {
         return;
       }
@@ -248,12 +322,18 @@ export const WordbookView: Component<WordbookViewProps> = (props) => {
     setLoadingMore(true);
 
     try {
-      const payload = await queryWordbook(
-        nextQuery,
-        nextFilter,
-        WORDBOOK_PAGE_SIZE,
-        offset,
-      );
+      const curLang = langFilter();
+      const curMastery = masteryFilter();
+      const payload = await (curLang === "all" && curMastery === "all"
+        ? queryWordbook(nextQuery, nextFilter, WORDBOOK_PAGE_SIZE, offset)
+        : queryWordbook(
+            nextQuery,
+            nextFilter,
+            WORDBOOK_PAGE_SIZE,
+            offset,
+            curLang === "all" ? undefined : curLang,
+            curMastery,
+          ));
       if (isDisposed || reqSeq !== activeRequestSeq) {
         return;
       }
@@ -326,8 +406,109 @@ export const WordbookView: Component<WordbookViewProps> = (props) => {
     clearPendingDebounce();
     setQuery("");
     setFilter("all");
-    void runQuery("", "all");
+    setLangFilter("all");
+    setMasteryFilter("all");
+    void runQuery("", "all", false, "all", "all");
     searchInputRef?.focus();
+  };
+
+  const handleMasteryFilterChange = (nextMastery: MasteryFilter): void => {
+    if (nextMastery === masteryFilter()) {
+      return;
+    }
+    clearPendingDebounce();
+    setMasteryFilter(nextMastery);
+    void runQuery(query(), filter(), false, langFilter(), nextMastery);
+  };
+
+  const handleLangFilterChange = (nextLang: string): void => {
+    if (nextLang === langFilter()) {
+      return;
+    }
+    clearPendingDebounce();
+    setLangFilter(nextLang);
+    void runQuery(query(), filter(), false, nextLang, masteryFilter());
+  };
+
+  const openNoteEditor = (entry: WordEntry): void => {
+    setEditingEntryId(entry.id);
+    setDraftNotes(entry.notes ?? "");
+    setDraftTags(entry.tags ?? "");
+    queueMicrotask(() => {
+      noteInputRef?.focus();
+    });
+  };
+
+  const closeNoteEditor = (): void => {
+    setEditingEntryId(null);
+    setDraftNotes("");
+    setDraftTags("");
+  };
+
+  const handleSaveNote = async (entryId: number): Promise<void> => {
+    if (savingNoteId() === entryId) {
+      return;
+    }
+    setSavingNoteId(entryId);
+    setErrorMessage(null);
+    try {
+      const updated = await updateWordNotes(entryId, draftNotes(), draftTags());
+      if (isDisposed) {
+        return;
+      }
+      setItems((prev) => prev.map((item) => (item.id === entryId ? updated : item)));
+      closeNoteEditor();
+      setStatusMessage(`Saved note for ${updated.term}`);
+    } catch (err: unknown) {
+      if (!isDisposed) {
+        setErrorMessage(normalizeGlossaError(err).message);
+      }
+    } finally {
+      if (!isDisposed) {
+        setSavingNoteId(null);
+      }
+    }
+  };
+
+  const handleExportTsv = async (): Promise<void> => {
+    try {
+      const tsv = await exportWordbookTsv();
+      triggerTextDownload("glossa-anki.tsv", tsv, "text/tab-separated-values;charset=utf-8");
+      setStatusMessage("Exported Anki (.tsv)");
+    } catch (err: unknown) {
+      setErrorMessage(normalizeGlossaError(err).message);
+    }
+  };
+
+  const handleExportJson = async (): Promise<void> => {
+    try {
+      const json = await exportWordbookJson();
+      triggerTextDownload("glossa-wordbook.json", json, "application/json;charset=utf-8");
+      setStatusMessage("Exported Wordbook (.json)");
+    } catch (err: unknown) {
+      setErrorMessage(normalizeGlossaError(err).message);
+    }
+  };
+
+  const handleImportFile = async (file: File | undefined): Promise<void> => {
+    if (!file) {
+      return;
+    }
+    setErrorMessage(null);
+    try {
+      const rawJson = await file.text();
+      const result = await importWordbookJson(rawJson);
+      if (isDisposed) {
+        return;
+      }
+      setStatusMessage(`Imported ${result.imported}, updated ${result.updated}`);
+      await runQuery(query(), filter());
+      void refreshWordbookMeta();
+    } catch (err: unknown) {
+      if (!isDisposed) {
+        setErrorMessage(normalizeGlossaError(err).message);
+      }
+    }
   };
 
   const handleArrowNavigation = (event: KeyboardEvent): void => {
@@ -535,10 +716,26 @@ export const WordbookView: Component<WordbookViewProps> = (props) => {
     }
   };
 
+  const refreshWordbookMeta = async (): Promise<void> => {
+    try {
+      const [langs, pulse] = await Promise.all([
+        listWordbookLanguages(),
+        getStudyPulse(),
+      ]);
+      if (!isDisposed) {
+        setAvailableLanguages(langs);
+        setStudyPulse(pulse);
+      }
+    } catch {
+      // Non-fatal metadata refresh.
+    }
+  };
+
   onMount(() => {
     searchInputRef?.focus();
     void runQuery(query(), filter());
     void refreshDueCount();
+    void refreshWordbookMeta();
 
     const handleGlobalKeyDown = (event: KeyboardEvent): void => {
       if (event.altKey && !event.ctrlKey && !event.metaKey && event.key.toLowerCase() === "r") {
@@ -549,9 +746,14 @@ export const WordbookView: Component<WordbookViewProps> = (props) => {
 
       if (event.key === "Escape") {
         event.preventDefault();
+        if (editingEntryId() !== null) {
+          closeNoteEditor();
+          return;
+        }
         if (reviewMode()) {
           setReviewMode(false);
           void refreshDueCount();
+          void refreshWordbookMeta();
           return;
         }
         if (confirmDelete() !== null) {
@@ -559,6 +761,27 @@ export const WordbookView: Component<WordbookViewProps> = (props) => {
           return;
         }
         props.onBack();
+        return;
+      }
+
+      if (
+        !event.ctrlKey &&
+        !event.metaKey &&
+        !event.altKey &&
+        event.key.toLowerCase() === "e" &&
+        !reviewMode() &&
+        confirmDelete() === null &&
+        editingEntryId() === null
+      ) {
+        const activeTag = document.activeElement?.tagName;
+        if (activeTag === "INPUT" || activeTag === "TEXTAREA" || activeTag === "SELECT") {
+          return;
+        }
+        const selectedRow = flatRows()[selectedIndex()];
+        if (selectedRow) {
+          event.preventDefault();
+          openNoteEditor(selectedRow.entry);
+        }
       }
     };
 
@@ -689,6 +912,110 @@ export const WordbookView: Component<WordbookViewProps> = (props) => {
               <span class="raycast-keycap">Clear</span>
             </button>
           </Show>
+          </div>
+
+          <div
+            data-testid="wb-filter-bar"
+            class="rc-header-pad flex items-center justify-between gap-2 px-5 py-2 border-t flex-wrap"
+            style={{ "border-color": "var(--divider)" }}
+          >
+            <div class="flex items-center gap-1.5 flex-wrap min-w-0">
+              <For each={MASTERY_FILTER_OPTIONS}>
+                {(opt) => (
+                  <button
+                    type="button"
+                    data-testid={`wb-mastery-${opt.value}`}
+                    data-active={String(masteryFilter() === opt.value)}
+                    aria-pressed={masteryFilter() === opt.value}
+                    onClick={() => handleMasteryFilterChange(opt.value)}
+                    class="rc-lang-chip"
+                  >
+                    {opt.label}
+                  </button>
+                )}
+              </For>
+
+              <Show when={availableLanguages().length > 0}>
+                <span
+                  aria-hidden="true"
+                  class="mx-1 h-3.5 w-[1px]"
+                  style={{ "background-color": "var(--divider)" }}
+                />
+                <button
+                  type="button"
+                  data-testid="wb-lang-chip-all"
+                  data-active={String(langFilter() === "all")}
+                  aria-pressed={langFilter() === "all"}
+                  onClick={() => handleLangFilterChange("all")}
+                  class="rc-lang-chip"
+                >
+                  All Langs
+                </button>
+                <For each={availableLanguages()}>
+                  {(code) => (
+                    <button
+                      type="button"
+                      data-testid={`wb-lang-chip-${code}`}
+                      data-active={String(langFilter() === code)}
+                      aria-pressed={langFilter() === code}
+                      title={getLanguageName(code)}
+                      onClick={() => handleLangFilterChange(code)}
+                      class="rc-lang-chip"
+                    >
+                      {getLanguageShortCode(code)}
+                    </button>
+                  )}
+                </For>
+              </Show>
+            </div>
+
+            <div class="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                data-testid="wb-export-tsv-btn"
+                title="Export Anki flashcards (.tsv)"
+                onClick={() => {
+                  void handleExportTsv();
+                }}
+                class="rc-pill-btn"
+              >
+                Anki .tsv
+              </button>
+              <button
+                type="button"
+                data-testid="wb-export-json-btn"
+                title="Export Wordbook backup (.json)"
+                onClick={() => {
+                  void handleExportJson();
+                }}
+                class="rc-pill-btn"
+              >
+                JSON
+              </button>
+              <button
+                type="button"
+                data-testid="wb-import-json-btn"
+                title="Import Wordbook backup (.json)"
+                onClick={() => importInputRef?.click()}
+                class="rc-pill-btn"
+              >
+                Import
+              </button>
+              <input
+                ref={(el) => {
+                  importInputRef = el;
+                }}
+                type="file"
+                data-testid="wb-import-file-input"
+                accept=".json,application/json"
+                class="sr-only"
+                onChange={(event) => {
+                  const file = event.currentTarget.files?.[0];
+                  event.currentTarget.value = "";
+                  void handleImportFile(file);
+                }}
+              />
+            </div>
           </div>
         </Show>
 
@@ -945,6 +1272,114 @@ export const WordbookView: Component<WordbookViewProps> = (props) => {
                                 {row.entry.exampleSentence}
                               </p>
                             </Show>
+                            <Show
+                              when={
+                                editingEntryId() !== row.entry.id &&
+                                ((row.entry.notes ?? "").trim().length > 0 ||
+                                  parseEntryTags(row.entry.tags).length > 0)
+                              }
+                            >
+                              <div class="mt-1.5 space-y-1">
+                                <Show when={(row.entry.notes ?? "").trim().length > 0}>
+                                  <p
+                                    data-testid="wb-row-notes"
+                                    dir="auto"
+                                    class="text-xs leading-relaxed text-left break-words"
+                                    style={{ color: "var(--text-muted)" }}
+                                  >
+                                    {`Note: ${row.entry.notes}`}
+                                  </p>
+                                </Show>
+                                <Show when={parseEntryTags(row.entry.tags).length > 0}>
+                                  <div
+                                    data-testid="wb-row-tags"
+                                    class="flex items-center gap-1 flex-wrap"
+                                  >
+                                    <For each={parseEntryTags(row.entry.tags)}>
+                                      {(tag) => <span class="raycast-lang-pill">{tag}</span>}
+                                    </For>
+                                  </div>
+                                </Show>
+                              </div>
+                            </Show>
+                            <Show when={editingEntryId() === row.entry.id}>
+                              <div
+                                data-testid="wb-note-editor"
+                                onClick={(event) => event.stopPropagation()}
+                                class="mt-2 rounded-[9px] p-2.5 border space-y-2"
+                                style={{
+                                  "background-color": "var(--capsule-bg)",
+                                  "border-color": "var(--interactive-rim)",
+                                }}
+                              >
+                                <input
+                                  ref={(el) => {
+                                    noteInputRef = el;
+                                  }}
+                                  type="text"
+                                  data-testid="wb-note-input"
+                                  value={draftNotes()}
+                                  placeholder="Personal note (where you encountered this)..."
+                                  onInput={(event) => setDraftNotes(event.currentTarget.value)}
+                                  onKeyDown={(event) => {
+                                    if (event.key === "Enter") {
+                                      event.preventDefault();
+                                      void handleSaveNote(row.entry.id);
+                                    } else if (event.key === "Escape") {
+                                      event.preventDefault();
+                                      event.stopPropagation();
+                                      closeNoteEditor();
+                                    }
+                                  }}
+                                  class="rc-clean-input w-full bg-transparent border-0 p-0 text-xs focus:outline-none"
+                                  style={{ color: "var(--text-primary)" }}
+                                />
+                                <input
+                                  type="text"
+                                  data-testid="wb-tags-input"
+                                  value={draftTags()}
+                                  placeholder="Tags (comma separated)..."
+                                  onInput={(event) => setDraftTags(event.currentTarget.value)}
+                                  onKeyDown={(event) => {
+                                    if (event.key === "Enter") {
+                                      event.preventDefault();
+                                      void handleSaveNote(row.entry.id);
+                                    } else if (event.key === "Escape") {
+                                      event.preventDefault();
+                                      event.stopPropagation();
+                                      closeNoteEditor();
+                                    }
+                                  }}
+                                  class="rc-clean-input w-full bg-transparent border-t pt-1.5 text-xs focus:outline-none"
+                                  style={{
+                                    "border-color": "var(--divider)",
+                                    color: "var(--text-muted)",
+                                  }}
+                                />
+                                <div class="flex items-center justify-end gap-1.5">
+                                  <button
+                                    type="button"
+                                    data-testid="wb-cancel-note-btn"
+                                    onClick={closeNoteEditor}
+                                    class="rc-pill-btn"
+                                  >
+                                    Cancel
+                                  </button>
+                                  <button
+                                    type="button"
+                                    data-testid="wb-save-note-btn"
+                                    disabled={savingNoteId() === row.entry.id}
+                                    onClick={() => {
+                                      void handleSaveNote(row.entry.id);
+                                    }}
+                                    class="rc-pill-btn"
+                                    data-active="true"
+                                  >
+                                    Save Note
+                                  </button>
+                                </div>
+                              </div>
+                            </Show>
                           </div>
 
                           <div class="flex items-center gap-1 shrink-0 pt-0.5">
@@ -961,6 +1396,41 @@ export const WordbookView: Component<WordbookViewProps> = (props) => {
                                 {row.entry.dateLabel}
                               </span>
                             </Show>
+
+                            <button
+                              type="button"
+                              data-testid={`wb-edit-note-btn-${row.entry.id}`}
+                              aria-label={`Edit note for ${row.entry.term}`}
+                              title={`Edit note for ${row.entry.term} (E)`}
+                              onClick={(event) => {
+                                event.stopPropagation();
+                                if (editingEntryId() === row.entry.id) {
+                                  closeNoteEditor();
+                                } else {
+                                  openNoteEditor(row.entry);
+                                }
+                              }}
+                              class="hit-44 hit-center hit-compact-y opacity-65 group-hover:opacity-100 focus-visible:opacity-100 transition-opacity"
+                            >
+                              <span
+                                class="inline-flex items-center justify-center w-7 h-7 rounded-full"
+                                style={{ color: "var(--text-muted)" }}
+                              >
+                                <svg
+                                  aria-hidden="true"
+                                  width="13"
+                                  height="13"
+                                  viewBox="0 0 16 16"
+                                  fill="none"
+                                  stroke="currentColor"
+                                  stroke-width="1.5"
+                                  stroke-linecap="round"
+                                  stroke-linejoin="round"
+                                >
+                                  <path d="M11.8 2.5a1.5 1.5 0 012.1 2.1L6 12.5 2.5 13.5l1-3.5 8.3-7.5z" />
+                                </svg>
+                              </span>
+                            </button>
 
                             <button
                               type="button"
@@ -1104,13 +1574,22 @@ export const WordbookView: Component<WordbookViewProps> = (props) => {
           </button>
 
           <span
-            role="status"
-            aria-live="polite"
+            data-testid="wb-study-pulse"
             class="text-xs truncate"
             style={{ color: "var(--text-muted)" }}
           >
-            {statusMessage()}
+            {`${studyPulse().savedToday} saved today \u00B7 ${studyPulse().streakDays}-day streak`}
           </span>
+          <Show when={statusMessage().trim().length > 0}>
+            <span
+              role="status"
+              aria-live="polite"
+              class="text-xs truncate"
+              style={{ color: "var(--text-primary)" }}
+            >
+              {statusMessage()}
+            </span>
+          </Show>
         </div>
 
         <div class="raycast-bottom-capsule shrink-0">

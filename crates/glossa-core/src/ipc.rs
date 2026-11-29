@@ -38,6 +38,16 @@ pub enum WordbookFilter {
     Today,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MasteryFilter {
+    #[default]
+    All,
+    Learning,
+    Mastered,
+    Due,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DateBucket {
     Today,
@@ -142,6 +152,24 @@ pub struct WordEntry {
     pub last_reviewed_epoch: i64,
     #[serde(default)]
     pub example_sentence: String,
+    #[serde(default)]
+    pub notes: String,
+    #[serde(default)]
+    pub tags: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StudyPulse {
+    pub saved_today: u64,
+    pub streak_days: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportWordbookResult {
+    pub imported: usize,
+    pub updated: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -591,12 +619,59 @@ impl AppState {
         limit: Option<usize>,
         offset: Option<usize>,
     ) -> Result<WordbookPayload, GlossaError> {
+        self.query_wordbook_filtered(query, filter, limit, offset, None, MasteryFilter::All)
+    }
+
+    pub fn query_wordbook_filtered(
+        &self,
+        query: &str,
+        filter: WordbookFilter,
+        limit: Option<usize>,
+        offset: Option<usize>,
+        lang_filter: Option<&str>,
+        mastery_filter: MasteryFilter,
+    ) -> Result<WordbookPayload, GlossaError> {
         let clamped_limit = limit
             .unwrap_or(DEFAULT_WORDBOOK_PAGE_SIZE)
             .clamp(1, WORDBOOK_QUERY_LIMIT);
         let page_offset = offset.unwrap_or(0);
-        self.wordbook()
-            .query_wordbook_page(query, filter, clamped_limit, page_offset)
+        self.wordbook().query_wordbook_filtered(
+            query,
+            filter,
+            clamped_limit,
+            page_offset,
+            lang_filter,
+            mastery_filter,
+        )
+    }
+
+    pub fn list_wordbook_languages(&self) -> Result<Vec<String>, GlossaError> {
+        self.wordbook().list_wordbook_languages()
+    }
+
+    pub fn update_word_notes(
+        &self,
+        id: i64,
+        notes: &str,
+        tags: &str,
+    ) -> Result<WordEntry, GlossaError> {
+        self.wordbook().update_word_notes(id, notes, tags)
+    }
+
+    pub fn query_study_pulse(&self) -> Result<StudyPulse, GlossaError> {
+        self.wordbook().query_study_pulse()
+    }
+
+    pub fn export_anki_tsv(&self) -> Result<String, GlossaError> {
+        self.wordbook().export_anki_tsv()
+    }
+
+    pub fn export_wordbook_json(&self) -> Result<String, GlossaError> {
+        self.wordbook().export_wordbook_json()
+    }
+
+    pub fn import_wordbook_json(&self, json: &str) -> Result<ImportWordbookResult, GlossaError> {
+        self.wordbook().import_wordbook_json(json)
     }
 
     pub fn delete_word_checked(&self, id: i64) -> Result<(), GlossaError> {
@@ -888,6 +963,8 @@ mod tests {
                 next_review_date: String::new(),
                 last_reviewed_epoch: 0,
                 example_sentence: String::new(),
+                notes: String::new(),
+                tags: String::new(),
             }],
             total_count: 10,
             has_more: true,

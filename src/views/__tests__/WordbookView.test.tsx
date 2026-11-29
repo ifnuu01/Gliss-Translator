@@ -820,4 +820,96 @@ describe("SettingsView", () => {
       "Finding Glossa was pure serendipity.",
     );
   });
+
+  it("supports mastery and language filters, inline notes/tags via E and Esc isolation, study pulse, and Anki TSV/JSON export/import", async () => {
+    const onBack = vi.fn();
+    const jaEntry = await ipc.saveWord("開発", "pengembangan", "kaihatsu", "noun", "ja", "id");
+    // Promote jaEntry to easeLevel >= 4 (Mastered) via two Easy reviews
+    await ipc.submitWordReview(jaEntry.id, "easy");
+    await ipc.submitWordReview(jaEntry.id, "easy");
+
+    const tsvSpy = vi.spyOn(ipc, "exportWordbookTsv");
+    const jsonSpy = vi.spyOn(ipc, "exportWordbookJson");
+    const importSpy = vi.spyOn(ipc, "importWordbookJson");
+    if (typeof URL.createObjectURL !== "function") {
+      Object.defineProperty(URL, "createObjectURL", {
+        value: vi.fn(() => "blob:mock-url"),
+        configurable: true,
+      });
+    } else {
+      vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:mock-url");
+    }
+    if (typeof URL.revokeObjectURL !== "function") {
+      Object.defineProperty(URL, "revokeObjectURL", {
+        value: vi.fn(),
+        configurable: true,
+      });
+    }
+
+    render(() => <WordbookView onBack={onBack} />);
+
+    // Study pulse & dynamic language chip appear cleanly
+    const pulse = await screen.findByTestId("wb-study-pulse");
+    expect(pulse.textContent).toContain("saved today");
+    expect(pulse.textContent).toContain("-day streak");
+    expect(await screen.findByTestId("wb-lang-chip-ja")).toBeTruthy();
+
+    // Language filter `JA` + Mastery filter `Mastered` narrows strictly to jaEntry
+    fireEvent.click(screen.getByTestId("wb-lang-chip-ja"));
+    fireEvent.click(screen.getByTestId("wb-mastery-mastered"));
+    await waitFor(() => {
+      expect(screen.getByTestId("wb-count-badge").textContent?.trim()).toBe("1");
+      expect(screen.getByText("開発")).toBeTruthy();
+    });
+
+    // Blur search input & press `e` -> opens inline note/tags editor; Escape closes ONLY editor
+    const rowsRegion = document.getElementById("wb-rows-container") as HTMLElement;
+    rowsRegion.focus();
+    fireEvent.keyDown(window, { key: "e" });
+    expect(await screen.findByTestId("wb-note-editor")).toBeTruthy();
+
+    fireEvent.keyDown(screen.getByTestId("wb-note-input"), { key: "Escape" });
+    await waitFor(() => {
+      expect(screen.queryByTestId("wb-note-editor")).toBeNull();
+    });
+    expect(onBack).not.toHaveBeenCalled();
+
+    // Edit and save notes + tags
+    fireEvent.click(screen.getByTestId(`wb-edit-note-btn-${jaEntry.id}`));
+    fireEvent.input(await screen.findByTestId("wb-note-input"), {
+      target: { value: "Read in release notes" },
+    });
+    fireEvent.input(screen.getByTestId("wb-tags-input"), {
+      target: { value: "engineering, jp" },
+    });
+    fireEvent.click(screen.getByTestId("wb-save-note-btn"));
+
+    await waitFor(() => {
+      expect(screen.getByTestId("wb-row-notes").textContent).toContain("Read in release notes");
+      expect(screen.getByTestId("wb-row-tags").textContent).toContain("engineering");
+    });
+
+    // Export TSV & JSON + Import JSON file
+    fireEvent.click(screen.getByTestId("wb-export-tsv-btn"));
+    await waitFor(() => expect(tsvSpy).toHaveBeenCalledTimes(1));
+
+    fireEvent.click(screen.getByTestId("wb-export-json-btn"));
+    await waitFor(() => expect(jsonSpy).toHaveBeenCalledTimes(1));
+
+    const fileInput = screen.getByTestId("wb-import-file-input") as HTMLInputElement;
+    const payloadJson = JSON.stringify({
+      version: 1,
+      items: [{ term: "latency", meaning: "latensi", sourceLang: "en", targetLang: "id" }],
+    });
+    const mockFile = {
+      name: "wordbook.json",
+      text: async () => payloadJson,
+    } as unknown as File;
+    Object.defineProperty(fileInput, "files", { value: [mockFile], configurable: true });
+    fireEvent.change(fileInput);
+
+    await waitFor(() => {
+      expect(importSpy).toHaveBeenCalledWith(payloadJson);
+    });
+  });
 });

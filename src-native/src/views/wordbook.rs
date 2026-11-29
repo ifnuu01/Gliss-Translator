@@ -706,6 +706,8 @@ mod tests {
             next_review_date: String::new(),
             last_reviewed_epoch: 0,
             example_sentence: String::new(),
+            notes: String::new(),
+            tags: String::new(),
         }
     }
 

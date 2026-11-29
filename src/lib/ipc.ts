@@ -7,8 +7,11 @@ import {
   type EdgeDockConfig,
   type GlossaError,
   type GlossaErrorCode,
+  type ImportWordbookResult,
+  type MasteryFilter,
   type OcrLanguageInfo,
   type ReviewRating,
+  type StudyPulse,
   type TranslatePreferencePatch,
   type TranslateRequest,
   type TranslateResponse,
@@ -386,6 +389,8 @@ function mockSaveWord(
       nextReviewDate: existing.nextReviewDate ?? "",
       lastReviewedEpoch: existing.lastReviewedEpoch ?? 0,
       exampleSentence: cleanedExample !== "" ? cleanedExample : (existing.exampleSentence ?? ""),
+      notes: existing.notes ?? "",
+      tags: existing.tags ?? "",
     };
     mockState.words.splice(existingIdx, 1);
     mockState.words.unshift(updated);
@@ -484,8 +489,12 @@ function mockQueryWordbook(
   filter: WordbookFilter,
   limit = DEFAULT_WORDBOOK_PAGE_SIZE,
   offset = 0,
+  langFilter?: string,
+  masteryFilter: MasteryFilter = "all",
 ): WordbookPayload {
   const q = query.trim().toLowerCase();
+  const cleanLang = (langFilter ?? "").trim().toLowerCase();
+  const today = localIsoDateOffset(0);
   const groupRank: Record<WordEntry["group"], number> = {
     Today: 0,
     Yesterday: 1,
@@ -497,11 +506,30 @@ function mockQueryWordbook(
       if (filter === "today" && entry.group !== "Today") {
         return false;
       }
+      if (cleanLang !== "" && cleanLang !== "all" && (entry.sourceLang ?? "en").toLowerCase() !== cleanLang) {
+        return false;
+      }
+      const ease = entry.easeLevel ?? 0;
+      if (masteryFilter === "learning" && ease >= 4) {
+        return false;
+      }
+      if (masteryFilter === "mastered" && ease < 4) {
+        return false;
+      }
+      if (masteryFilter === "due") {
+        const nextDate = entry.nextReviewDate ?? "";
+        if (nextDate !== "" && nextDate > today) {
+          return false;
+        }
+      }
       if (q.length === 0) {
         return true;
       }
       return (
-        entry.term.toLowerCase().includes(q) || entry.meaning.toLowerCase().includes(q)
+        entry.term.toLowerCase().includes(q) ||
+        entry.meaning.toLowerCase().includes(q) ||
+        (entry.notes ?? "").toLowerCase().includes(q) ||
+        (entry.tags ?? "").toLowerCase().includes(q)
       );
     })
     .sort((a, b) => groupRank[a.group] - groupRank[b.group]);
@@ -518,6 +546,167 @@ function mockQueryWordbook(
     totalCount,
     hasMore: safeOffset + items.length < totalCount,
   };
+}
+
+function sanitizeMockTsvField(raw: string): string {
+  return raw.replace(/\t/g, " ").replace(/\r\n|\r|\n/g, "<br>").trim();
+}
+
+function mockListWordbookLanguages(): string[] {
+  return Array.from(
+    new Set(mockState.words.map((w) => (w.sourceLang ?? "en").trim()).filter(Boolean)),
+  ).sort();
+}
+
+function mockUpdateWordNotes(id: number, notes: string, tags: string): WordEntry {
+  const idx = mockState.words.findIndex((entry) => entry.id === id);
+  if (idx < 0) {
+    const err: GlossaError = {
+      code: "NOT_FOUND",
+      message: `Word entry ${id} was not found.`,
+    };
+    throw err;
+  }
+  const updated: WordEntry = {
+    ...mockState.words[idx],
+    notes: notes.trim(),
+    tags: tags.trim(),
+  };
+  mockState.words[idx] = updated;
+  return { ...updated };
+}
+
+function mockGetStudyPulse(): StudyPulse {
+  const savedToday = mockState.words.filter((entry) => entry.group === "Today").length;
+  const hasTodayActivity =
+    savedToday > 0 || mockState.words.some((entry) => (entry.lastReviewedEpoch ?? 0) > 0);
+  const hasYesterdayActivity = mockState.words.some((entry) => entry.group === "Yesterday");
+  let streakDays = 0;
+  if (hasTodayActivity) {
+    streakDays = hasYesterdayActivity ? 2 : 1;
+  } else if (hasYesterdayActivity) {
+    streakDays = 1;
+  }
+  return { savedToday, streakDays };
+}
+
+function mockExportWordbookTsv(): string {
+  return mockState.words
+    .map((entry) => {
+      const extra: string[] = [entry.meaning];
+      if ((entry.exampleSentence ?? "").trim() !== "") {
+        extra.push(entry.exampleSentence!.trim());
+      }
+      if ((entry.notes ?? "").trim() !== "") {
+        extra.push(entry.notes!.trim());
+      }
+      return `${sanitizeMockTsvField(entry.term)}\t${sanitizeMockTsvField(extra.join("\n"))}\t${sanitizeMockTsvField(entry.tags ?? "")}`;
+    })
+    .join("\n");
+}
+
+function mockExportWordbookJson(): string {
+  return JSON.stringify(
+    {
+      version: 1,
+      items: mockState.words.map((entry) => ({
+        term: entry.term,
+        meaning: entry.meaning,
+        phonetic: entry.phonetic,
+        pos: entry.pos,
+        sourceLang: entry.sourceLang ?? "en",
+        targetLang: entry.targetLang ?? "id",
+        exampleSentence: entry.exampleSentence ?? "",
+        notes: entry.notes ?? "",
+        tags: entry.tags ?? "",
+      })),
+    },
+    null,
+    2,
+  );
+}
+
+function mockImportWordbookJson(rawJson: string): ImportWordbookResult {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawJson);
+  } catch {
+    const err: GlossaError = {
+      code: "INVALID_INPUT",
+      message: "Invalid Wordbook JSON payload.",
+    };
+    throw err;
+  }
+  const rows = Array.isArray(parsed)
+    ? parsed
+    : typeof parsed === "object" &&
+        parsed !== null &&
+        Array.isArray((parsed as { items?: unknown }).items)
+      ? (parsed as { items: unknown[] }).items
+      : null;
+  if (rows === null) {
+    const err: GlossaError = {
+      code: "INVALID_INPUT",
+      message: "Wordbook JSON must be an array or an object with items.",
+    };
+    throw err;
+  }
+
+  let imported = 0;
+  let updated = 0;
+  for (const item of rows) {
+    if (typeof item !== "object" || item === null) {
+      const err: GlossaError = {
+        code: "INVALID_INPUT",
+        message: "Wordbook import entry must be an object.",
+      };
+      throw err;
+    }
+    const rec = item as Record<string, unknown>;
+    const term = typeof rec.term === "string" ? rec.term.trim() : "";
+    const meaning = typeof rec.meaning === "string" ? rec.meaning.trim() : "";
+    if (term === "" || meaning === "") {
+      const err: GlossaError = {
+        code: "INVALID_INPUT",
+        message: "Imported words must include non-empty term and meaning.",
+      };
+      throw err;
+    }
+    const src =
+      typeof rec.sourceLang === "string" && rec.sourceLang.trim() !== ""
+        ? rec.sourceLang.trim()
+        : "en";
+    const tgt =
+      typeof rec.targetLang === "string" && rec.targetLang.trim() !== ""
+        ? rec.targetLang.trim()
+        : "id";
+    const existingIdx = mockState.words.findIndex(
+      (w) =>
+        w.term.toLowerCase() === term.toLowerCase() &&
+        (w.sourceLang ?? "en").toLowerCase() === src.toLowerCase() &&
+        (w.targetLang ?? "id").toLowerCase() === tgt.toLowerCase(),
+    );
+    const saved = mockSaveWord(
+      term,
+      meaning,
+      typeof rec.phonetic === "string" ? rec.phonetic : undefined,
+      typeof rec.pos === "string" ? rec.pos : undefined,
+      src,
+      tgt,
+      typeof rec.exampleSentence === "string" ? rec.exampleSentence : undefined,
+    );
+    const notes = typeof rec.notes === "string" ? rec.notes : "";
+    const tags = typeof rec.tags === "string" ? rec.tags : "";
+    if (notes.trim() !== "" || tags.trim() !== "") {
+      mockUpdateWordNotes(saved.id, notes, tags);
+    }
+    if (existingIdx >= 0) {
+      updated += 1;
+    } else {
+      imported += 1;
+    }
+  }
+  return { imported, updated };
 }
 
 function mockDeleteWord(id: number): void {
@@ -635,11 +824,66 @@ export async function queryWordbook(
   filter: WordbookFilter,
   limit = DEFAULT_WORDBOOK_PAGE_SIZE,
   offset = 0,
+  langFilter?: string,
+  masteryFilter: MasteryFilter = "all",
 ): Promise<WordbookPayload> {
   if (!isTauriRuntime()) {
-    return mockQueryWordbook(query, filter, limit, offset);
+    return mockQueryWordbook(query, filter, limit, offset, langFilter, masteryFilter);
   }
-  return runIpc<WordbookPayload>("query_wordbook", { query, filter, limit, offset });
+  const args: Record<string, unknown> = { query, filter, limit, offset };
+  if (langFilter !== undefined && langFilter !== "") {
+    args.langFilter = langFilter;
+  }
+  if (masteryFilter !== "all") {
+    args.masteryFilter = masteryFilter;
+  }
+  return runIpc<WordbookPayload>("query_wordbook", args);
+}
+
+export async function listWordbookLanguages(): Promise<string[]> {
+  if (!isTauriRuntime()) {
+    return mockListWordbookLanguages();
+  }
+  return runIpc<string[]>("list_wordbook_languages");
+}
+
+export async function updateWordNotes(
+  id: number,
+  notes: string,
+  tags: string,
+): Promise<WordEntry> {
+  if (!isTauriRuntime()) {
+    return mockUpdateWordNotes(id, notes, tags);
+  }
+  return runIpc<WordEntry>("update_word_notes", { id, notes, tags });
+}
+
+export async function getStudyPulse(): Promise<StudyPulse> {
+  if (!isTauriRuntime()) {
+    return mockGetStudyPulse();
+  }
+  return runIpc<StudyPulse>("get_study_pulse");
+}
+
+export async function exportWordbookTsv(): Promise<string> {
+  if (!isTauriRuntime()) {
+    return mockExportWordbookTsv();
+  }
+  return runIpc<string>("export_wordbook_tsv");
+}
+
+export async function exportWordbookJson(): Promise<string> {
+  if (!isTauriRuntime()) {
+    return mockExportWordbookJson();
+  }
+  return runIpc<string>("export_wordbook_json");
+}
+
+export async function importWordbookJson(json: string): Promise<ImportWordbookResult> {
+  if (!isTauriRuntime()) {
+    return mockImportWordbookJson(json);
+  }
+  return runIpc<ImportWordbookResult>("import_wordbook_json", { json });
 }
 
 export async function deleteWord(id: number): Promise<void> {
