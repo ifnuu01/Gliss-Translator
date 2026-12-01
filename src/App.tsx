@@ -265,6 +265,9 @@ export const App: Component<AppProps> = (props) => {
                 return;
               }
               setView("translate");
+              requestAnimationFrame(() => {
+                document.getElementById("gliss-source-input")?.focus();
+              });
             }),
             listen("gliss://open-wordbook", () => {
               setView("wordbook");

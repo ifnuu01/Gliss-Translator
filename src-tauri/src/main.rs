@@ -17,14 +17,15 @@ use tauri::{
     AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, Position, Size, WindowEvent,
 };
 use windows::Win32::Foundation::{LPARAM, POINT, WPARAM};
-use windows::Win32::System::Threading::GetCurrentThreadId;
+use windows::Win32::System::Threading::{GetCurrentProcessId, GetCurrentThreadId};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     RegisterHotKey, UnregisterHotKey, HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT,
     MOD_SHIFT, MOD_WIN,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    DispatchMessageW, GetCursorPos, GetMessageW, PeekMessageW, PostThreadMessageW,
-    TranslateMessage, MSG, PM_REMOVE, WM_HOTKEY, WM_QUIT, WM_USER,
+    DispatchMessageW, GetCursorPos, GetForegroundWindow, GetMessageW, GetWindowThreadProcessId,
+    PeekMessageW, PostThreadMessageW, TranslateMessage, MSG, PM_REMOVE, WM_HOTKEY, WM_QUIT,
+    WM_USER,
 };
 
 use gliss_core::config::{
@@ -279,6 +280,40 @@ struct ShellRuntime {
     shutdown_pair: (Mutex<bool>, Condvar),
 }
 
+fn should_reposition_on_view_switch(already_visible: bool) -> bool {
+    !already_visible
+}
+
+fn should_toggle_hide_on_translate_hotkey(window_visible: bool, own_foreground: bool) -> bool {
+    window_visible && own_foreground
+}
+
+fn is_foreground_own_process() -> bool {
+    // SAFETY: Read-only Win32 foreground HWND + PID comparison; never reads process names.
+    let hwnd = unsafe { GetForegroundWindow() };
+    if hwnd.0.is_null() {
+        return false;
+    }
+    let mut fg_pid = 0u32;
+    // SAFETY: Writes foreground process PID into stack variable.
+    unsafe {
+        GetWindowThreadProcessId(hwnd, Some(&mut fg_pid));
+    }
+    if fg_pid == 0 {
+        return false;
+    }
+    // SAFETY: Read-only current PID query.
+    let own_pid = unsafe { GetCurrentProcessId() };
+    fg_pid == own_pid
+}
+
+fn is_main_window_visible_in(coordinator: &Mutex<WindowCoordinator>) -> bool {
+    coordinator
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .is_visible()
+}
+
 impl ShellRuntime {
     fn new(app: AppHandle) -> Arc<Self> {
         Arc::new(Self {
@@ -419,6 +454,10 @@ impl ShellRuntime {
             });
     }
 
+    fn is_main_window_visible(&self) -> bool {
+        is_main_window_visible_in(&self.coordinator)
+    }
+
     fn show_explicit(&self, trigger: AnchorTrigger) {
         let needs_resume = {
             let mut guard = self
@@ -504,12 +543,26 @@ impl ShellRuntime {
     }
 
     fn open_wordbook_view(&self, trigger: AnchorTrigger) {
-        self.show_explicit(trigger);
+        if should_reposition_on_view_switch(self.is_main_window_visible()) {
+            self.show_explicit(trigger);
+        } else {
+            let _ = bump_hide_seq(&self.hide_seq);
+            self.run_on_main_window(|window| {
+                let _ = window.set_focus();
+            });
+        }
         let _ = self.app.emit(EVENT_OPEN_WORDBOOK, ());
     }
 
     fn open_settings_view(&self, trigger: AnchorTrigger) {
-        self.show_explicit(trigger);
+        if should_reposition_on_view_switch(self.is_main_window_visible()) {
+            self.show_explicit(trigger);
+        } else {
+            let _ = bump_hide_seq(&self.hide_seq);
+            self.run_on_main_window(|window| {
+                let _ = window.set_focus();
+            });
+        }
         let _ = self.app.emit(EVENT_OPEN_SETTINGS, ());
     }
 
@@ -557,6 +610,13 @@ impl ShellRuntime {
     }
 
     fn trigger_translate_selection_hotkey(self: &Arc<Self>) {
+        if should_toggle_hide_on_translate_hotkey(
+            self.is_main_window_visible(),
+            is_foreground_own_process(),
+        ) {
+            self.hide_explicit();
+            return;
+        }
         let runtime = Arc::clone(self);
         thread::spawn(move || {
             let cursor = Self::current_cursor();
@@ -567,7 +627,7 @@ impl ShellRuntime {
                     runtime.open_elevated_notice(trigger);
                 }
                 Err(_) => {
-                    runtime.open_translate_view(trigger, None, true);
+                    runtime.open_translate_view(trigger, None, false);
                 }
             }
         });
@@ -1515,5 +1575,16 @@ mod tests {
         assert!(!coordinator.is_pinned());
         assert_eq!(coordinator.on_blur(3_000), BlurAction::Hide);
         assert!(!coordinator.is_visible());
+    }
+
+    #[test]
+    fn hotkey_helpers_switch_views_in_place_and_toggle_hide_when_focused() {
+        assert!(should_reposition_on_view_switch(false));
+        assert!(!should_reposition_on_view_switch(true));
+
+        assert!(!should_toggle_hide_on_translate_hotkey(false, false));
+        assert!(!should_toggle_hide_on_translate_hotkey(false, true));
+        assert!(!should_toggle_hide_on_translate_hotkey(true, false));
+        assert!(should_toggle_hide_on_translate_hotkey(true, true));
     }
 }
