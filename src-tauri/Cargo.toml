@@ -1,6 +1,6 @@
 [package]
 name = "gliss"
-version = "0.1.0"
+version = "0.1.1"
 description = "Gliss: floating translator, selection capsule, edge dock, snap OCR, and personal wordbook for Windows 11"
 edition = "2021"
 publish = false

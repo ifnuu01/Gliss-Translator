@@ -16,7 +16,7 @@
   <meta property="og:image:secure_url" content="https://ifnuu01.github.io/Gliss-Translator/assets/og-image.jpg">
   <meta property="og:image:type" content="image/jpeg">
   <meta property="og:image:width" content="1200">
-  <meta property="og:image:height" content="720">
+  <meta property="og:image:height" content="776">
   <meta property="og:image:alt" content="Gliss System-Wide Floating Translator for Windows 11 - Hero Preview">
 
   <!-- Twitter / X -->
@@ -28,7 +28,7 @@
   <link rel="icon" type="image/svg+xml" href="./favicon.svg">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="./styles.css">
 </head>
 <body>
@@ -162,11 +162,19 @@
                   </span>
 
                   <div class="rc-pane rc-pane-left">
-                    <button type="button" id="demo-clear-btn" class="rc-corner-btn" aria-label="Clear text" title="Clear">
-                      <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true">
-                        <path d="M4.5 4.5l7 7M11.5 4.5l-7 7"/>
-                      </svg>
-                    </button>
+                    <div class="rc-corner-cluster">
+                      <button type="button" id="demo-copy-src-btn" class="rc-corner-btn" aria-label="Copy source text" title="Copy Source">
+                        <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                          <rect x="5" y="5" width="8.5" height="8.5" rx="1.5"/>
+                          <path d="M11 3H4a1.5 1.5 0 0 0-1.5 1.5V11"/>
+                        </svg>
+                      </button>
+                      <button type="button" id="demo-clear-btn" class="rc-corner-btn" aria-label="Clear text" title="Clear">
+                        <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true">
+                          <path d="M4.5 4.5l7 7M11.5 4.5l-7 7"/>
+                        </svg>
+                      </button>
+                    </div>
 
                     <p id="demo-source-text" class="rc-source-text">Use rusqlite::Connection in WAL mode and run --manifest-path before merging.</p>
 
@@ -181,12 +189,20 @@
                   </div>
 
                   <div class="rc-pane rc-pane-right">
-                    <button type="button" id="demo-speak-btn" class="rc-corner-btn" aria-label="Listen to translation" title="Listen">
-                      <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
-                        <path d="M2.5 6v4h2.8L9 13V3L5.3 6H2.5z" stroke-linejoin="round"/>
-                        <path d="M11.5 5.5a3.5 3.5 0 010 5M13.2 3.8a6 6 0 010 8.4" stroke-linecap="round"/>
-                      </svg>
-                    </button>
+                    <div class="rc-corner-cluster">
+                      <button type="button" id="demo-copy-tgt-btn" class="rc-corner-btn" aria-label="Copy translation" title="Copy · ↵">
+                        <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                          <rect x="5" y="5" width="8.5" height="8.5" rx="1.5"/>
+                          <path d="M11 3H4a1.5 1.5 0 0 0-1.5 1.5V11"/>
+                        </svg>
+                      </button>
+                      <button type="button" id="demo-speak-btn" class="rc-corner-btn" aria-label="Listen to translation" title="Listen">
+                        <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+                          <path d="M2.5 6v4h2.8L9 13V3L5.3 6H2.5z" stroke-linejoin="round"/>
+                          <path d="M11.5 5.5a3.5 3.5 0 010 5M13.2 3.8a6 6 0 010 8.4" stroke-linecap="round"/>
+                        </svg>
+                      </button>
+                    </div>
 
                     <p id="demo-target-text" class="rc-target-text">Gunakan rusqlite::Connection di WAL mode dan jalankan --manifest-path sebelum merge.</p>
 
@@ -203,67 +219,12 @@
               </div>
             </div>
 
-            <!-- Exact Collapsible Quick Actions Drawer (Collapsed by default matching Compact Mode) -->
-            <div id="demo-quick-actions" class="rc-quick-actions" hidden>
-              <div class="rc-qa-label">Quick Actions</div>
-              <div>
-                <button type="button" id="demo-qa-save" class="rc-command-row" data-selected="true">
-                  <span class="rc-cmd-left">
-                    <span class="rc-cmd-icon" aria-hidden="true">
-                      <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6">
-                        <path d="M4 2.5h8a1 1 0 011 1v10l-5-3-5 3v-10a1 1 0 011-1z" stroke-linejoin="round"/>
-                      </svg>
-                    </span>
-                    <span class="rc-cmd-title">Save to Wordbook</span>
-                    <span class="rc-cmd-sub">Keep permanently in personal dictionary</span>
-                  </span>
-                  <span class="rc-keycaps" aria-hidden="true">
-                    <span class="raycast-keycap">Ctrl</span>
-                    <span class="raycast-keycap">S</span>
-                  </span>
-                </button>
-
-                <button type="button" id="demo-qa-wordbook" class="rc-command-row">
-                  <span class="rc-cmd-left">
-                    <span class="rc-cmd-icon" aria-hidden="true">
-                      <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6">
-                        <path d="M3 3.5h10M3 8h10M3 12.5h6" stroke-linecap="round"/>
-                      </svg>
-                    </span>
-                    <span class="rc-cmd-title">Open Wordbook</span>
-                    <span class="rc-cmd-sub">Browse saved vocabulary</span>
-                  </span>
-                  <span class="rc-keycaps" aria-hidden="true">
-                    <span class="raycast-keycap">Alt</span>
-                    <span class="raycast-keycap">W</span>
-                  </span>
-                </button>
-
-                <button type="button" id="demo-qa-swap" class="rc-command-row">
-                  <span class="rc-cmd-left">
-                    <span class="rc-cmd-icon" aria-hidden="true">
-                      <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
-                        <path d="M3.5 6h9M9.5 3.5L12.5 6l-3 2.5M12.5 10.5h-9M6.5 8L3.5 10.5 6.5 13"/>
-                      </svg>
-                    </span>
-                    <span class="rc-cmd-title">Swap Languages</span>
-                    <span class="rc-cmd-sub">Click the left pane anytime to type</span>
-                  </span>
-                  <span class="rc-keycaps" aria-hidden="true">
-                    <span class="raycast-keycap">Alt</span>
-                    <span class="raycast-keycap">S</span>
-                  </span>
-                </button>
-              </div>
-            </div>
-
             <!-- Exact BottomCapsuleBar -->
             <div class="rc-footer-bar">
               <div class="rc-footer-left">
-                <button type="button" id="demo-compact-btn" class="raycast-circle-btn" aria-pressed="true" aria-label="Show Quick Actions" title="Show Quick Actions">
-                  <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" aria-hidden="true">
-                    <path d="M3.5 6.25h9"/>
-                    <path d="M3.5 9.75h5.5"/>
+                <button type="button" id="demo-wordbook-btn" class="raycast-circle-btn" aria-label="Open Wordbook" title="Wordbook · Alt+W">
+                  <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M4 2.5h8a1 1 0 0 1 1 1v10l-5-3-5 3v-10a1 1 0 0 1 1-1z"/>
                   </svg>
                 </button>
 
@@ -274,7 +235,7 @@
                   </svg>
                 </button>
 
-                <button type="button" id="demo-hide-btn" class="raycast-circle-btn" aria-label="Hide window to Edge Dock" title="Hide Window">
+                <button type="button" id="demo-hide-btn" class="raycast-circle-btn" aria-label="Hide window to Edge Dock" title="Hide Window · Esc">
                   <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" aria-hidden="true">
                     <path d="M3.25 8h9.5"/>
                   </svg>
@@ -282,12 +243,19 @@
               </div>
 
               <div class="raycast-bottom-capsule">
-                <button type="button" id="demo-copy-btn" class="rc-capsule-btn" aria-label="Copy Translation">
-                  <span id="demo-copy-label">Copy Translation</span>
+                <button type="button" id="demo-copy-btn" class="rc-capsule-btn" aria-label="Copy translation">
+                  <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <rect x="5" y="5" width="8.5" height="8.5" rx="1.5"/>
+                    <path d="M11 3H4a1.5 1.5 0 0 0-1.5 1.5V11"/>
+                  </svg>
+                  <span id="demo-copy-label">Copy</span>
                   <span class="raycast-keycap" aria-hidden="true">&#8629;</span>
                 </button>
                 <span class="rc-capsule-divider" aria-hidden="true"></span>
                 <button type="button" id="demo-save-btn" class="rc-capsule-btn rc-capsule-btn--muted" aria-label="Save to Wordbook">
+                  <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M4 2.5h8a1 1 0 0 1 1 1v10l-5-3-5 3v-10a1 1 0 0 1 1-1z"/>
+                  </svg>
                   <span id="demo-save-label">Save</span>
                   <span class="raycast-keycap" aria-hidden="true">Ctrl</span>
                   <span class="raycast-keycap" aria-hidden="true">S</span>
@@ -388,8 +356,8 @@
     <section id="features" class="features-section reveal-on-scroll">
       <div class="container">
         <div class="section-intro">
-          <h2>Built to stay out of your way</h2>
-          <p>Native Win32 overlays, deterministic anchoring, and zero low-level global hooks.</p>
+          <h2>Built to stay out of your way.</h2>
+          <p>Zero tab-switching. Zero clipboard clutter. Instant translation across every Windows 11 app.</p>
         </div>
 
         <div class="bento-stack">
@@ -397,7 +365,7 @@
             <article class="bento-card">
               <div class="bento-copy">
                 <h3>Selection Mini-Capsule</h3>
-                <p>Highlight text in any Windows 11 app and a non-activating 34px capsule surfaces right beneath your cursor.</p>
+                <p>Highlight text in any app, browser, or Trello card and a 34px capsule surfaces right below your cursor without stealing focus.</p>
               </div>
               <div class="bento-stage" aria-hidden="true">
                 <div class="mini-editor">
@@ -405,10 +373,10 @@
                     <span class="mini-dot"></span>
                     <span class="mini-dot"></span>
                     <span class="mini-dot"></span>
-                    <span class="mini-editor-file">extractor.rs</span>
+                    <span class="mini-editor-file">PR #142 &middot; Release Notes</span>
                   </div>
                   <div class="mini-editor-body">
-                    <span>Win32 selection uses </span><mark class="mini-highlight">out-of-context</mark><span> SetWinEventHook + UIAutomation.</span>
+                    <span>Ensure the webhook payload is </span><mark class="mini-highlight">idempotent across retries</mark><span> before enabling auto-sync.</span>
                   </div>
                   <div class="mini-capsule-float">
                     <span class="mini-capsule-g">
@@ -428,19 +396,19 @@
             <article class="bento-card">
               <div class="bento-copy">
                 <h3>Magnetic Edge Dock</h3>
-                <p>An always-on-top 44x44 Win32 Direct2D tab snapped quietly inside your monitor edge.</p>
+                <p>An always-on-top 44x44 tab anchored quietly to your screen edge. Click or press Alt+Q to summon Gliss anywhere.</p>
               </div>
               <div class="bento-stage bento-stage--flush-r" aria-hidden="true">
                 <div class="mini-desktop-wall">
                   <div class="mini-dock-cluster">
-                    <span class="mini-dock-tooltip">Click to open &middot; Alt+Q</span>
+                    <span class="mini-dock-tooltip">Click or Alt+Q</span>
                     <span class="mini-edge-dock">
                       <svg width="16" height="16" viewBox="2.5 3 17.5 18" fill="none">
                         <path fill="#F5F5F5" fill-rule="evenodd" clip-rule="evenodd" d="M6.5 3H19.5L16.7 6.2H7.8L5.8 8.5V15.5L7.8 17.8H16.2V13.6H11.6L13.8 10.6H19.5V19.2L17.2 21H6.5L2.8 16.8V7.2L6.5 3Z"/>
                       </svg>
                     </span>
                   </div>
-                  <div class="mini-wall-meta">rcWork clamped &middot; 6px idle peek</div>
+                  <div class="mini-wall-meta">Snaps to screen edge &middot; 6px idle peek</div>
                 </div>
               </div>
             </article>
@@ -450,7 +418,7 @@
             <article class="bento-card">
               <div class="bento-copy">
                 <h3>Local SQLite Wordbook</h3>
-                <p>Save words, sentences, examples, and personal notes to %APPDATA%\Gliss\wordbook.db. Filter by Words or Sentences and language, or back up via JSON and TSV Export/Import.</p>
+                <p>Save words and sentences offline on disk. Filter by type or language, review daily, and back up anytime with Export/Import.</p>
               </div>
               <div class="bento-stage" aria-hidden="true">
                 <div class="mini-wb-shell">
@@ -504,7 +472,7 @@
             <article class="bento-card">
               <div class="bento-copy">
                 <h3>Tech-Safe &amp; Custom Glossary</h3>
-                <p>Keeps inline code, identifiers, CLI flags, URLs, and up to 200 custom glossary rules intact across translations.</p>
+                <p>Translates naturally without breaking your code. Protects inline identifiers, CLI flags, URLs, and up to 200 custom glossary terms.</p>
               </div>
               <div class="bento-stage" aria-hidden="true">
                 <div class="mini-shield-shell">
@@ -527,7 +495,7 @@
                       <span>Jalankan <code class="mini-code">cargo clippy</code> dengan <code class="mini-code">--manifest-path</code> dulu.</span>
                     </div>
                   </div>
-                  <div class="mini-shield-foot">Protected tokens restored verbatim</div>
+                  <div class="mini-shield-foot"><span class="mini-status-dot"></span>Protected verbatim</div>
                 </div>
               </div>
             </article>
@@ -537,7 +505,7 @@
             <article class="bento-card">
               <div class="bento-copy">
                 <h3>Offline Snap OCR</h3>
-                <p>Press Alt+Shift+Q to drag across images, dialogs, or locked PDFs with offline Windows.Media.Ocr.</p>
+                <p>Grab text from images, locked PDFs, or error dialogs with Alt+Shift+Q, powered 100% offline by Windows OCR.</p>
               </div>
               <div class="bento-stage" aria-hidden="true">
                 <div class="mini-ocr-backdrop">
@@ -556,17 +524,17 @@
             <article class="bento-card">
               <div class="bento-copy">
                 <h3>Private &amp; Lightweight</h3>
-                <p>Engineered in Rust and Win32 with zero global keyloggers, zero app tracking, and copy-only output.</p>
+                <p>Tiny 2.75 MB installer, zero global keyloggers, zero app tracking, and automatic idle sleep.</p>
               </div>
               <div class="bento-stage" aria-hidden="true">
                 <div class="mini-specs-shell">
                   <div class="mini-specs-grid">
                     <div class="mini-spec-cell">
-                      <span class="mini-spec-val">2.75 MiB</span>
+                      <span class="mini-spec-val">2.75 MB</span>
                       <span class="mini-spec-lbl">NSIS Installer</span>
                     </div>
                     <div class="mini-spec-cell">
-                      <span class="mini-spec-val">7.65 MiB</span>
+                      <span class="mini-spec-val">7.65 MB</span>
                       <span class="mini-spec-lbl">Portable .exe</span>
                     </div>
                     <div class="mini-spec-cell">
@@ -574,8 +542,8 @@
                       <span class="mini-spec-lbl">Auto-Detect + TTS</span>
                     </div>
                     <div class="mini-spec-cell">
-                      <span class="mini-spec-val">TrySuspend</span>
-                      <span class="mini-spec-lbl">Idle WebView2 Sleep</span>
+                      <span class="mini-spec-val">Auto Sleep</span>
+                      <span class="mini-spec-lbl">Idle WebView Suspend</span>
                     </div>
                   </div>
                   <div class="mini-shortcuts-strip">
@@ -595,7 +563,7 @@
             <article class="bento-card">
               <div class="bento-copy">
                 <h3>Inline Synonyms &amp; Word Inspect</h3>
-                <p>Single-word and short lookups surface part of speech, phonetics, clickable synonyms, definitions, and examples directly inside the right pane. Double-click or Alt+Click any translated word to inspect and save it inline.</p>
+                <p>Short lookups surface phonetics, clickable synonyms, definitions, and examples. Double-click any translated word to inspect it inline.</p>
               </div>
               <div class="bento-stage" aria-hidden="true">
                 <div class="mini-app-stack">
@@ -635,7 +603,7 @@
             <article class="bento-card">
               <div class="bento-copy">
                 <h3>Randomized Word Quiz</h3>
-                <p>Press Alt+R in Wordbook to quiz saved single words anytime while skipping sentences. Pick 5, 10, 15, or All words, shuffle with R, pronounce with S, and answer 3 randomized meaning choices via 1/2/3.</p>
+                <p>Press Alt+R in Wordbook to drill saved single words in rounds of 5, 10, 15, or All with quick 1/2/3 choices.</p>
               </div>
               <div class="bento-stage" aria-hidden="true">
                 <div class="mini-app-stack mini-quiz-shell">

@@ -152,14 +152,6 @@ function renderAppPreview() {
   document.getElementById("demo-src-label").textContent = srcSpec.name;
   document.getElementById("demo-tgt-label").textContent = tgtSpec.name;
   document.getElementById("demo-swap-btn").style.transform = `rotate(${state.swapAngle}deg)`;
-
-  const qa = document.getElementById("demo-quick-actions");
-  qa.hidden = state.compactMode;
-  const compactBtn = document.getElementById("demo-compact-btn");
-  compactBtn.setAttribute("aria-pressed", String(!state.compactMode));
-  const compactLabel = state.compactMode ? "Show Quick Actions" : "Compact Mode";
-  compactBtn.setAttribute("aria-label", compactLabel);
-  compactBtn.setAttribute("title", compactLabel);
 }
 
 async function copyWithFeedback(text, labelEl, defaultLabel, copiedLabel, announcement) {
@@ -201,7 +193,6 @@ function flashSaveFeedback() {
 
 function wireEvents() {
   document.getElementById("demo-swap-btn").addEventListener("click", swapDirection);
-  document.getElementById("demo-qa-swap").addEventListener("click", swapDirection);
 
   document.getElementById("demo-tone-casual").addEventListener("click", () => {
     state.tone = "casual";
@@ -225,8 +216,38 @@ function wireEvents() {
     announce(state.pinned ? "Window pinned on top" : "Window unpinned");
   });
 
+  document.getElementById("demo-copy-src-btn").addEventListener("click", () => {
+    const text = document.getElementById("demo-source-text").textContent;
+    const btn = document.getElementById("demo-copy-src-btn");
+    btn.style.color = "var(--text-primary)";
+    btn.setAttribute("title", "Copied");
+    announce("Source text copied to clipboard");
+    if (navigator.clipboard && window.isSecureContext) {
+      navigator.clipboard.writeText(text).catch(() => {});
+    }
+    window.setTimeout(() => {
+      btn.style.color = "";
+      btn.setAttribute("title", "Copy Source");
+    }, 1400);
+  });
+
   document.getElementById("demo-clear-btn").addEventListener("click", () => {
     announce("In the desktop app, Clear (Esc) resets the source text.");
+  });
+
+  document.getElementById("demo-copy-tgt-btn").addEventListener("click", () => {
+    const text = document.getElementById("demo-target-text").textContent;
+    const btn = document.getElementById("demo-copy-tgt-btn");
+    btn.style.color = "var(--text-primary)";
+    btn.setAttribute("title", "Copied");
+    announce("Copied to clipboard");
+    if (navigator.clipboard && window.isSecureContext) {
+      navigator.clipboard.writeText(text).catch(() => {});
+    }
+    window.setTimeout(() => {
+      btn.style.color = "";
+      btn.setAttribute("title", "Copy · ↵");
+    }, 1400);
   });
 
   document.getElementById("demo-speak-btn").addEventListener("click", () => {
@@ -240,9 +261,8 @@ function wireEvents() {
     announce("Playing audio");
   });
 
-  document.getElementById("demo-compact-btn").addEventListener("click", () => {
-    state.compactMode = !state.compactMode;
-    renderAppPreview();
+  document.getElementById("demo-wordbook-btn").addEventListener("click", () => {
+    announce("Wordbook opens your saved SQLite entries via Alt+W.");
   });
 
   document.getElementById("demo-settings-btn").addEventListener("click", () => {
@@ -256,14 +276,10 @@ function wireEvents() {
   const copyLabel = document.getElementById("demo-copy-label");
   document.getElementById("demo-copy-btn").addEventListener("click", () => {
     const text = document.getElementById("demo-target-text").textContent;
-    copyWithFeedback(text, copyLabel, "Copy Translation", "Copied", "Copied to clipboard");
+    copyWithFeedback(text, copyLabel, "Copy", "Copied", "Copied to clipboard");
   });
 
   document.getElementById("demo-save-btn").addEventListener("click", flashSaveFeedback);
-  document.getElementById("demo-qa-save").addEventListener("click", flashSaveFeedback);
-  document.getElementById("demo-qa-wordbook").addEventListener("click", () => {
-    announce("Wordbook opens your saved SQLite entries via Alt+W.");
-  });
 
   const copyBuildBtn = document.getElementById("copy-build-btn");
   const copyBuildLabel = document.getElementById("copy-build-label");

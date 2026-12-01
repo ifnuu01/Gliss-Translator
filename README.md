@@ -54,7 +54,7 @@ Get the latest release for **Windows 11 (64-bit)** from [GitHub Releases](https:
 
 | Package | Size | Description |
 |---|---|---|
-| [**Gliss_0.1.0_x64-setup.exe**](https://github.com/ifnuu01/Gliss-Translator/releases/latest/download/Gliss_0.1.0_x64-setup.exe) | **2.75 MB** | **Recommended.** Official Windows installer with Start Menu shortcut, auto-start, and clean uninstaller. |
+| [**Gliss_0.1.1_x64-setup.exe**](https://github.com/ifnuu01/Gliss-Translator/releases/latest/download/Gliss_0.1.1_x64-setup.exe) | **2.75 MB** | **Recommended.** Official Windows installer with Start Menu shortcut, auto-start, and clean uninstaller. |
 | [**gliss.exe**](https://github.com/ifnuu01/Gliss-Translator/releases/latest/download/gliss.exe) | **7.65 MB** | **Portable.** Zero-install standalone executable. Double-click and run anywhere. |
 
 ## Privacy & Guarantees

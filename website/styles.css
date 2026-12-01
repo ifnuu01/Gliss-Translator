@@ -70,7 +70,7 @@
     color-scheme: dark;
     --font-sans: "Figtree", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
     --font-app: -apple-system, BlinkMacSystemFont, "Segoe UI Variable Text", "Segoe UI", "Figtree", system-ui, sans-serif;
-    --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
+    --font-mono: "JetBrains Mono", ui-monospace, "Cascadia Code", Consolas, monospace;
 
     /* Pure Neutral Achromatic Raycast Monochrome Smoked Glass (R == G == B) */
     --bg-canvas: #000000;
@@ -873,11 +873,17 @@
     padding-left: 28px;
   }
 
-  .rc-corner-btn {
+  .rc-corner-cluster {
     position: absolute;
     top: 8px;
     right: 10px;
     z-index: 5;
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+  }
+
+  .rc-corner-btn {
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -896,7 +902,7 @@
   .rc-source-text {
     width: 100%;
     min-height: 92px;
-    padding-right: 24px;
+    padding-right: 48px;
     font-size: 15px;
     line-height: 1.62;
     font-weight: 400;
@@ -909,7 +915,7 @@
   }
 
   .rc-target-text {
-    padding-right: 24px;
+    padding-right: 48px;
     min-height: 92px;
     font-size: 15px;
     line-height: 1.62;
@@ -1293,10 +1299,13 @@
     justify-content: space-between;
     overflow: hidden;
     min-width: 0;
-    border-radius: 18px;
-    background: linear-gradient(180deg, #161616 0%, #111111 100%);
-    border: 1px solid rgba(255, 255, 255, 0.08);
-    transition: border-color 180ms ease, transform 220ms var(--ease-out);
+    border-radius: 20px;
+    background:
+      radial-gradient(90% 55% at 50% 0%, rgba(255, 255, 255, 0.055), transparent 65%),
+      linear-gradient(180deg, #171717 0%, #101010 100%);
+    border: 1px solid rgba(255, 255, 255, 0.09);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.1), 0 16px 40px rgba(0, 0, 0, 0.45);
+    transition: border-color 180ms ease, transform 220ms var(--ease-out), box-shadow 220ms ease;
   }
 
   .bento-card::after {
@@ -1319,37 +1328,45 @@
   }
 
   .bento-card:hover {
-    border-color: rgba(255, 255, 255, 0.2);
+    border-color: rgba(255, 255, 255, 0.22);
+    transform: translateY(-2px);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14), 0 22px 52px rgba(0, 0, 0, 0.6);
   }
 
   .bento-copy {
     position: relative;
     z-index: 1;
-    padding: 22px 24px 18px;
+    padding: 24px 26px 18px;
   }
 
   .bento-copy h3 {
-    font-size: 1.0625rem;
+    font-size: 1.125rem;
     font-weight: 600;
+    letter-spacing: -0.02em;
     color: #ffffff;
     margin-bottom: 6px;
   }
 
   .bento-copy p {
-    font-size: 0.9rem;
-    line-height: 1.55;
-    color: var(--text-secondary);
+    font-size: 0.915rem;
+    line-height: 1.56;
+    color: #a3a3a3;
   }
 
   .bento-stage {
     position: relative;
     z-index: 1;
     flex: 1;
-    min-height: 176px;
+    min-height: 180px;
     margin: 0 18px 18px;
-    border-radius: 12px;
-    border: 1px solid rgba(255, 255, 255, 0.08);
+    border-radius: 13px;
+    border: 1px solid rgba(255, 255, 255, 0.09);
     background-color: #0b0b0b;
+    background-image:
+      radial-gradient(65% 55% at 50% 0%, rgba(255, 255, 255, 0.045), transparent 72%),
+      radial-gradient(rgba(255, 255, 255, 0.055) 1px, transparent 1px);
+    background-size: 100% 100%, 18px 18px;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
     overflow: hidden;
     display: flex;
     flex-direction: column;
@@ -1389,18 +1406,18 @@
   }
 
   .mini-editor-body {
-    font-family: var(--font-mono);
-    font-size: 13px;
+    font-family: var(--font-sans);
+    font-size: 13.5px;
     line-height: 1.65;
-    color: var(--text-secondary);
+    color: #c7c7c7;
   }
 
   .mini-highlight {
-    background-color: rgba(255, 255, 255, 0.2);
+    background-color: rgba(59, 130, 246, 0.34);
     color: #ffffff;
-    padding: 1px 4px;
+    padding: 2px 5px;
     border-radius: 3px;
-    border-right: 1.5px solid #ffffff;
+    border-right: 2px solid #60a5fa;
   }
 
   .mini-capsule-float {
@@ -1878,15 +1895,27 @@
   .mini-code {
     font-family: var(--font-mono);
     font-size: 11.5px;
-    color: #f5f5f5;
-    background-color: rgba(255, 255, 255, 0.1);
-    padding: 1px 5px;
-    border-radius: 4px;
+    color: #a7f3d0;
+    background-color: rgba(52, 211, 153, 0.14);
+    border: 1px solid rgba(52, 211, 153, 0.32);
+    padding: 1px 6px;
+    border-radius: 5px;
   }
 
   .mini-shield-foot {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
     font-size: 11.5px;
     color: var(--text-muted);
+  }
+
+  .mini-status-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 9999px;
+    background-color: #34d399;
+    box-shadow: 0 0 8px rgba(52, 211, 153, 0.65);
   }
 
   /* Bento 5: Offline Snap OCR scene */
@@ -1903,15 +1932,16 @@
   .mini-ocr-rect {
     position: relative;
     padding: 14px 16px;
-    border: 1px dashed rgba(255, 255, 255, 0.55);
-    background-color: rgba(255, 255, 255, 0.04);
+    border: 1px dashed rgba(96, 165, 250, 0.72);
+    background-color: rgba(59, 130, 246, 0.08);
+    border-radius: 4px;
   }
 
   .mini-ocr-handle {
     position: absolute;
     width: 6px;
     height: 6px;
-    background-color: #f5f5f5;
+    background-color: #93c5fd;
   }
 
   .mini-ocr-handle--tl {
