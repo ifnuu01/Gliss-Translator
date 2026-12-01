@@ -95,7 +95,7 @@ pub struct LexiconInfo {
     pub romanization: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub definition: Option<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default)]
     pub synonyms: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub example: Option<String>,
@@ -1254,5 +1254,16 @@ mod tests {
         assert_eq!(patched.default_tone, ReplyTone::Formal);
         assert_eq!(patched.edge_dock.side, DockSide::Left);
         assert!((patched.edge_dock.y_ratio - 0.32).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn lexicon_info_always_serializes_synonyms_array_when_empty() {
+        let info = LexiconInfo {
+            definition: Some("a word".to_owned()),
+            synonyms: vec![],
+            ..Default::default()
+        };
+        let json = serde_json::to_string(&info).expect("serialize LexiconInfo");
+        assert!(json.contains(r#""synonyms":[]"#), "unexpected json: {json}");
     }
 }

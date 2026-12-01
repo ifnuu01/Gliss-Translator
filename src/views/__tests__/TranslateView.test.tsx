@@ -54,31 +54,27 @@ describe("TranslateView & StatusNoticeView", () => {
     vi.useRealTimers();
   });
 
-  it("renders 100% English UI chrome, Raycast split layout, and zero Gliss title or Indonesian labels", () => {
+  it("renders 100% English UI chrome, Raycast split layout, direct bottom Wordbook button, and zero Gliss title or Indonesian labels", () => {
+    const openWordbookSpy = vi.fn();
     const { container, getByText, getByPlaceholderText, getByTestId, queryByTestId } = render(() => (
-      <TranslateView savedWordCount={6} />
+      <TranslateView savedWordCount={6} onOpenWordbook={openWordbookSpy} />
     ));
 
     expect(getByTestId("header-direction-label").textContent).toBe("English to Indonesian");
     expect(getByText("Tech-Safe")).toBeTruthy();
     expect(getByPlaceholderText("Select text anywhere or type here...")).toBeTruthy();
     expect(getByText("Type on the left to translate.")).toBeTruthy();
-    expect(getByText("Copy Translation")).toBeTruthy();
-    expect(getByText("Save")).toBeTruthy();
+    expect(getByTestId("capsule-copy-label").textContent).toBe("Copy");
+    expect(getByTestId("capsule-save-label").textContent).toBe("Save");
 
-    // Quick Actions starts collapsed by default (Compact Mode)
-    const compactBtn = getByTestId("compact-mode-btn");
-    expect(compactBtn.getAttribute("aria-pressed")).toBe("true");
-    expect(compactBtn.getAttribute("aria-label")).toBe("Show Quick Actions");
+    // Quick Actions drawer is replaced by direct bottom-left Wordbook button with tooltip
+    expect(queryByTestId("compact-mode-btn")).toBeNull();
     expect(queryByTestId("quick-actions-section")).toBeNull();
-
-    fireEvent.click(compactBtn);
-    expect(compactBtn.getAttribute("aria-pressed")).toBe("false");
-    expect(getByTestId("quick-actions-section")).toBeTruthy();
-    expect(getByText("Quick Actions")).toBeTruthy();
-    expect(getByText("Save to Wordbook")).toBeTruthy();
-    expect(getByText("Open Wordbook")).toBeTruthy();
-    expect(getByText("Swap Languages")).toBeTruthy();
+    const wordbookBtn = getByTestId("bottom-wordbook-btn");
+    expect(wordbookBtn.getAttribute("aria-label")).toBe("Open Wordbook");
+    expect(wordbookBtn.querySelector(".rc-tooltip")?.textContent?.trim()).toBe("Wordbook (6) · Alt+W");
+    fireEvent.click(wordbookBtn);
+    expect(openWordbookSpy).toHaveBeenCalledTimes(1);
 
     const fullText = container.textContent ?? "";
     expect(fullText).not.toContain("Gliss");
@@ -107,8 +103,8 @@ describe("TranslateView & StatusNoticeView", () => {
       expect(area.classList.contains("min-h-0")).toBe(true);
       expect(area.classList.contains("max-h-[196px]")).toBe(false);
     });
-    expect(scrollAreas[0]?.classList.contains("pr-6")).toBe(true);
-    expect(scrollAreas[1]?.classList.contains("pr-6")).toBe(true);
+    expect(scrollAreas[0]?.classList.contains("pr-14")).toBe(true);
+    expect(scrollAreas[1]?.classList.contains("pr-14")).toBe(true);
 
     const targetText = getByTestId("translate-target-text");
     expect(targetText.classList.contains("text-left")).toBe(true);
@@ -116,7 +112,7 @@ describe("TranslateView & StatusNoticeView", () => {
 
     expect(getByTestId("header-tech-safe-btn").classList.contains("hit-44")).toBe(true);
     expect(getByTestId("header-pin-btn").classList.contains("hit-44")).toBe(true);
-    expect(compactBtn.classList.contains("hit-44")).toBe(true);
+    expect(wordbookBtn.classList.contains("hit-44")).toBe(true);
   });
 
   it("preserves DOM node identity on Tech-Safe switch and updates ARIA/data attributes smoothly", async () => {
@@ -431,7 +427,7 @@ describe("TranslateView & StatusNoticeView", () => {
     expect(Array.from(savedTermArg).length).toBe(240);
   });
 
-  it("handles Copy Translation [Enter] 1000ms feedback, Shift+Enter newline safety, focused button safety, Compact Mode, and Wordbook callback", async () => {
+  it("handles Copy [Enter] feedback, per-pane Copy buttons, Shift+Enter newline safety, focused button safety, and Wordbook callback", async () => {
     vi.spyOn(ipc, "translateText").mockResolvedValue({
       reqId: 1,
       translatedText: "Hasil terjemahan bersih.",
@@ -439,7 +435,7 @@ describe("TranslateView & StatusNoticeView", () => {
     const copySpy = vi.spyOn(ipc, "copyCleanText").mockResolvedValue();
     const openWordbookSpy = vi.fn();
 
-    const { getByTestId, queryByTestId } = render(() => (
+    const { getByTestId } = render(() => (
       <TranslateView initialText="Clean translation result." onOpenWordbook={openWordbookSpy} />
     ));
     await flushMicrotasks();
@@ -452,35 +448,42 @@ describe("TranslateView & StatusNoticeView", () => {
     await flushMicrotasks();
     expect(copySpy).not.toHaveBeenCalled();
 
-    // Enter inside textarea triggers copy + 1000ms "Copied" feedback
+    // Enter inside textarea triggers copy + 1400ms "Copied" feedback
     fireEvent.keyDown(textarea, { key: "Enter", shiftKey: false });
     await flushMicrotasks();
     expect(copySpy).toHaveBeenCalledWith("Hasil terjemahan bersih.");
     expect(getByTestId("capsule-copy-label").textContent).toBe("Copied");
 
-    vi.advanceTimersByTime(1000);
-    expect(getByTestId("capsule-copy-label").textContent).toBe("Copy Translation");
+    vi.advanceTimersByTime(1400);
+    expect(getByTestId("capsule-copy-label").textContent).toBe("Copy");
+
+    // Per-pane quick Copy buttons work independently for source and target panes
+    const copySourceBtn = getByTestId("copy-source-btn");
+    fireEvent.click(copySourceBtn);
+    await flushMicrotasks();
+    expect(copySpy).toHaveBeenLastCalledWith("Clean translation result.");
+    expect(copySourceBtn.querySelector(".rc-tooltip")?.textContent?.trim()).toBe("Copied");
+
+    const copyTargetBtn = getByTestId("copy-target-btn");
+    fireEvent.click(copyTargetBtn);
+    await flushMicrotasks();
+    expect(copySpy).toHaveBeenLastCalledWith("Hasil terjemahan bersih.");
+    expect(copyTargetBtn.querySelector(".rc-tooltip")?.textContent?.trim()).toBe("Copied");
 
     // Enter when focused on a button must not intercept for copy
-    const compactBtn = getByTestId("compact-mode-btn");
-    compactBtn.focus();
-    fireEvent.keyDown(compactBtn, { key: "Enter" });
+    const wordbookBtn = getByTestId("bottom-wordbook-btn");
+    wordbookBtn.focus();
+    fireEvent.keyDown(wordbookBtn, { key: "Enter" });
     await flushMicrotasks();
-    expect(copySpy).toHaveBeenCalledTimes(1);
+    expect(copySpy).toHaveBeenCalledTimes(3);
 
-    // Compact Mode starts collapsed and toggles Quick Actions visibility
-    expect(compactBtn.getAttribute("aria-pressed")).toBe("true");
-    expect(queryByTestId("quick-actions-section")).toBeNull();
-    fireEvent.click(compactBtn);
-    expect(compactBtn.getAttribute("aria-pressed")).toBe("false");
-    expect(getByTestId("quick-actions-section")).toBeTruthy();
-    fireEvent.click(compactBtn);
-    expect(compactBtn.getAttribute("aria-pressed")).toBe("true");
-    expect(queryByTestId("quick-actions-section")).toBeNull();
+    // Clicking bottom Wordbook icon button invokes onOpenWordbook
+    fireEvent.click(wordbookBtn);
+    expect(openWordbookSpy).toHaveBeenCalledTimes(1);
 
     // Alt+W invokes onOpenWordbook
     fireEvent.keyDown(window, { key: "w", altKey: true });
-    expect(openWordbookSpy).toHaveBeenCalledTimes(1);
+    expect(openWordbookSpy).toHaveBeenCalledTimes(2);
   });
 
   it("renders StatusNoticeView ready and elevated modes with proper ARIA roles and Snap OCR trigger", async () => {
@@ -533,8 +536,8 @@ describe("TranslateView & StatusNoticeView", () => {
     expect(ocrResultSpy).toHaveBeenCalledWith("Captured from elevated window");
   });
 
-  it("keeps symmetrical 2-column split card, container-query hooks, and compact padding classes across all widths", () => {
-    const { container, getByTestId } = render(() => <TranslateView savedWordCount={4} />);
+  it("keeps symmetrical 2-column split card, container-query hooks, and compact padding classes across all widths", async () => {
+    const { container } = render(() => <TranslateView savedWordCount={4} />);
 
     const splitPane = container.querySelector(".raycast-split-pane");
     expect(splitPane).toBeTruthy();
@@ -560,29 +563,33 @@ describe("TranslateView & StatusNoticeView", () => {
     expect(panes?.[1]?.classList.contains("pl-7")).toBe(true);
     expect(panes?.[1]?.classList.contains("min-w-0")).toBe(true);
 
-    fireEvent.click(getByTestId("compact-mode-btn"));
-    const quickActions = getByTestId("quick-actions-section");
-    expect(quickActions.classList.contains("rc-quick-actions-wrap")).toBe(true);
-    const subtitles = quickActions.querySelectorAll(".rc-row-subtitle");
-    expect(subtitles.length).toBe(3);
-
-    expect(getByTestId("header-drag-region").classList.contains("rc-header-pad")).toBe(true);
-    expect(getByTestId("header-drag-region").classList.contains("rc-drag-region")).toBe(true);
-    expect(container.querySelector(".rc-footer-pad")).toBeTruthy();
-
-    const compactTooltip = getByTestId("compact-mode-btn").querySelector(".rc-tooltip");
-    expect(compactTooltip?.classList.contains("rc-tooltip-start")).toBe(true);
-
     const settingsRender = render(() => (
-      <TranslateView onOpenSettings={() => {}} onMinimizeToDock={() => {}} />
+      <TranslateView
+        initialText="hello"
+        savedWordCount={4}
+        onOpenWordbook={() => {}}
+        onOpenSettings={() => {}}
+        onMinimizeToDock={() => {}}
+      />
     ));
+    await flushMicrotasks();
+
+    const wordbookBtn = settingsRender.getByTestId("bottom-wordbook-btn");
+    const wordbookTooltip = wordbookBtn.querySelector(".rc-tooltip");
+    expect(wordbookTooltip?.classList.contains("rc-tooltip-start")).toBe(true);
+    expect(wordbookTooltip?.textContent?.trim()).toBe("Wordbook (4) · Alt+W");
+
+    const copySourceTooltip = settingsRender.getByTestId("copy-source-btn").querySelector(".rc-tooltip");
+    expect(copySourceTooltip?.classList.contains("rc-tooltip-below")).toBe(true);
+    expect(copySourceTooltip?.classList.contains("rc-tooltip-end")).toBe(true);
+
     const settingsSvg = settingsRender.getByTestId("bottom-settings-btn").querySelector("svg");
     expect(settingsSvg?.getAttribute("viewBox")).toBe("0 0 24 24");
     expect(settingsSvg?.querySelectorAll("path").length).toBe(2);
 
     const dockBtn = settingsRender.getByTestId("bottom-dock-btn");
     expect(dockBtn.getAttribute("aria-label")).toBe("Hide window to Edge Dock");
-    expect(dockBtn.querySelector(".rc-tooltip")?.textContent?.trim()).toBe("Hide Window");
+    expect(dockBtn.querySelector(".rc-tooltip")?.textContent?.trim()).toBe("Hide Window · Esc");
     const dockSvg = dockBtn.querySelector("svg");
     expect(dockSvg?.getAttribute("viewBox")).toBe("0 0 16 16");
     expect(dockSvg?.querySelectorAll("rect").length).toBe(0);
@@ -591,88 +598,26 @@ describe("TranslateView & StatusNoticeView", () => {
     settingsRender.unmount();
   });
 
-  it("syncs compact mode with setWindowCompactMode IPC and ResizeObserver height <= 455px", async () => {
-    const originalResizeObserver = globalThis.ResizeObserver;
-    let windowObserverCallback: ResizeObserverCallback | undefined;
-    const windowDisconnectMock = vi.fn();
-
-    class MockResizeObserver {
-      private cb: ResizeObserverCallback;
-      private isWindowObserver = false;
-      constructor(cb: ResizeObserverCallback) {
-        this.cb = cb;
-      }
-      observe = vi.fn((target: Element) => {
-        if (target.classList.contains("raycast-window")) {
-          this.isWindowObserver = true;
-          windowObserverCallback = this.cb;
-        }
-      });
-      unobserve = vi.fn();
-      disconnect = vi.fn(() => {
-        if (this.isWindowObserver) {
-          windowDisconnectMock();
-        }
-      });
-    }
-
-    Object.defineProperty(globalThis, "ResizeObserver", {
-      value: MockResizeObserver,
-      configurable: true,
-      writable: true,
+  it("renders lexicon definition cleanly when lexicon.synonyms is omitted or undefined (e.g. workflows / noun)", async () => {
+    vi.spyOn(ipc, "translateText").mockResolvedValue({
+      reqId: 1,
+      translatedText: "kata benda",
+      partOfSpeech: "noun",
+      lexicon: {
+        definition: "A word used to identify any of a class of people, places, or things.",
+        synonyms: undefined as unknown as string[],
+      },
     });
 
-    try {
-      const compactSpy = vi.spyOn(ipc, "setWindowCompactMode").mockResolvedValue();
-      const { getByTestId, queryByTestId, unmount } = render(() => <TranslateView />);
+    const { getByTestId, queryByTestId } = render(() => (
+      <TranslateView initialText="noun" />
+    ));
+    await flushMicrotasks();
 
-      const compactBtn = getByTestId("compact-mode-btn");
-      expect(compactBtn.getAttribute("aria-pressed")).toBe("true");
-      expect(queryByTestId("quick-actions-section")).toBeNull();
-      expect(windowObserverCallback).toBeDefined();
-
-      // Expand Quick Actions first (compact = false).
-      fireEvent.click(compactBtn);
-      await flushMicrotasks();
-      expect(compactSpy).toHaveBeenCalledWith(false);
-      expect(compactBtn.getAttribute("aria-pressed")).toBe("false");
-      expect(getByTestId("quick-actions-section")).toBeTruthy();
-
-      // Simulate native window resized shorter than 455px -> button reflects Show Quick Actions.
-      windowObserverCallback?.(
-        [
-          {
-            contentRect: { height: 420 } as DOMRectReadOnly,
-          } as ResizeObserverEntry,
-        ],
-        {} as ResizeObserver,
-      );
-
-      expect(compactBtn.getAttribute("aria-pressed")).toBe("true");
-      expect(compactBtn.getAttribute("aria-label")).toBe("Show Quick Actions");
-      expect(queryByTestId("quick-actions-section")).toBeNull();
-
-      // Clicking "Show Quick Actions" requests native window expansion (compact = false).
-      fireEvent.click(compactBtn);
-      await flushMicrotasks();
-      expect(compactSpy).toHaveBeenCalledWith(false);
-      expect(compactBtn.getAttribute("aria-pressed")).toBe("false");
-      expect(getByTestId("quick-actions-section")).toBeTruthy();
-
-      // Clicking again requests native window shrink (compact = true).
-      fireEvent.click(compactBtn);
-      await flushMicrotasks();
-      expect(compactSpy).toHaveBeenCalledWith(true);
-
-      unmount();
-      expect(windowDisconnectMock).toHaveBeenCalledTimes(1);
-    } finally {
-      Object.defineProperty(globalThis, "ResizeObserver", {
-        value: originalResizeObserver,
-        configurable: true,
-        writable: true,
-      });
-    }
+    expect(queryByTestId("translate-inline-error")).toBeNull();
+    expect(getByTestId("translate-target-text").textContent).toBe("kata benda");
+    expect(getByTestId("lexicon-definition").textContent).toContain("A word used to identify");
+    expect(queryByTestId("lexicon-synonym-chip")).toBeNull();
   });
 
   it("auto-detects Indonesian initialText onMount, recognizes expanded technical English markers, and sends directionLocked", async () => {
@@ -719,7 +664,7 @@ describe("TranslateView & StatusNoticeView", () => {
     fireEvent.input(textarea, { target: { value: "pending request text" } });
     const clearBtn = getByTestId("clear-source-btn");
     expect(clearBtn.getAttribute("aria-label")).toBe("Clear text");
-    expect(clearBtn.getAttribute("title")).toBe("Clear");
+    expect(clearBtn.querySelector(".rc-tooltip")?.textContent?.trim()).toBe("Clear");
     expect(clearBtn.classList.contains("hit-44")).toBe(true);
 
     // Fire debounce so request 1 is in-flight
@@ -816,18 +761,21 @@ describe("TranslateView & StatusNoticeView", () => {
       dateLabel: "Today",
     });
 
-    const { getByTestId, getByText } = render(() => (
-      <TranslateView initialText="hello" savedWordCount={4} onWordSaved={onWordSaved} />
+    const { getByTestId } = render(() => (
+      <TranslateView initialText="hello" savedWordCount={4} onWordSaved={onWordSaved} onOpenWordbook={() => {}} />
     ));
     await flushMicrotasks();
 
-    fireEvent.click(getByTestId("compact-mode-btn"));
-    expect(getByText("4 saved words")).toBeTruthy();
+    expect(
+      getByTestId("bottom-wordbook-btn").querySelector(".rc-tooltip")?.textContent?.trim(),
+    ).toBe("Wordbook (4) · Alt+W");
 
     fireEvent.click(getByTestId("capsule-save-btn"));
     await flushMicrotasks();
     expect(onWordSaved).toHaveBeenCalledTimes(1);
-    expect(getByText("4 saved words")).toBeTruthy();
+    expect(
+      getByTestId("bottom-wordbook-btn").querySelector(".rc-tooltip")?.textContent?.trim(),
+    ).toBe("Wordbook (4) · Alt+W");
   });
 
   it("opens LanguagePickerPopover, translates Japanese -> Indonesian, supports dir=auto and language-aware TTS", async () => {

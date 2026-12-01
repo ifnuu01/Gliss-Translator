@@ -50,16 +50,8 @@ describe("Gliss App E2E Integration", () => {
     expect(document.documentElement.getAttribute("data-theme")).toBe("dark");
     expect(screen.getByText("English to Indonesian")).toBeTruthy();
 
-    // Quick Actions starts collapsed by default; expand it via compact-mode-btn
-    const compactBtn = screen.getByTestId("compact-mode-btn");
-    expect(compactBtn.getAttribute("aria-pressed")).toBe("true");
-    expect(screen.queryByTestId("quick-actions-section")).toBeNull();
-    await fireEvent.click(compactBtn);
-    expect(compactBtn.getAttribute("aria-pressed")).toBe("false");
-    expect(screen.getByTestId("quick-actions-section")).toBeTruthy();
-
-    // Open Wordbook from Translate quick actions
-    const openWordbookBtn = screen.getByTestId("row-open-wordbook");
+    // Open Wordbook directly from BottomCapsuleBar Wordbook icon button
+    const openWordbookBtn = screen.getByTestId("bottom-wordbook-btn");
     await fireEvent.click(openWordbookBtn);
 
     await waitFor(() => {
@@ -67,13 +59,12 @@ describe("Gliss App E2E Integration", () => {
       expect(screen.getByRole("heading", { name: "Wordbook" })).toBeTruthy();
     });
 
-    // Return from Wordbook via Escape and verify expanded Quick Actions persisted in App state
+    // Return from Wordbook via Escape
     await fireEvent.keyDown(window, { key: "Escape" });
     await waitFor(() => {
       expect(shell.getAttribute("data-active-view")).toBe("translate");
     });
-    expect(screen.getByTestId("compact-mode-btn").getAttribute("aria-pressed")).toBe("false");
-    expect(screen.getByTestId("quick-actions-section")).toBeTruthy();
+    expect(screen.getByTestId("bottom-wordbook-btn")).toBeTruthy();
 
     // Open Settings via BottomCapsuleBar settings trigger
     const settingsBtn = screen.getByTestId("bottom-settings-btn");
@@ -396,13 +387,16 @@ describe("Gliss App E2E Integration", () => {
     expect(storedConfig.edgeDock.side).toBe("left");
     expect(storedConfig.edgeDock.yRatio).toBe(0.25);
 
-    // Expand Quick Actions and press Save on an existing word (upsert keeps count = 6).
-    await fireEvent.click(screen.getByTestId("compact-mode-btn"));
-    expect(screen.getByText("6 saved words")).toBeTruthy();
+    // Press Save on an existing word (upsert keeps count = 6 in Wordbook button tooltip).
+    expect(
+      screen.getByTestId("bottom-wordbook-btn").querySelector(".rc-tooltip")?.textContent?.trim(),
+    ).toBe("Wordbook (6) · Alt+W");
     await fireEvent.click(screen.getByTestId("capsule-save-btn"));
     await waitFor(() => {
       expect(totalSaved).toBe(6);
     });
-    expect(screen.getByText("6 saved words")).toBeTruthy();
+    expect(
+      screen.getByTestId("bottom-wordbook-btn").querySelector(".rc-tooltip")?.textContent?.trim(),
+    ).toBe("Wordbook (6) · Alt+W");
   });
 });

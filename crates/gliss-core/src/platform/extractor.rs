@@ -96,6 +96,9 @@ pub const MAX_UIA_RANGE_CHARS: i32 = 8192;
 /// Maximum character count accepted from an extracted selection.
 pub const MAX_EXTRACTED_CHARS: usize = 8192;
 
+/// Maximum ancestor depth walked when probing UIA `ElementFromPoint` in nested Chromium/Electron DOMs.
+pub const MAX_UIA_ANCESTOR_DEPTH: usize = 16;
+
 /// Virtual-key code for the ASCII `'C'` key.
 const VK_KEY_C: VIRTUAL_KEY = VIRTUAL_KEY(0x43);
 
@@ -665,14 +668,50 @@ fn extract_text_pattern_selection(element: &IUIAutomationElement) -> Option<UiaS
     })
 }
 
+/// Deduplicates probe coordinates while preserving order.
+pub fn dedup_probe_points(points: &[(i32, i32)]) -> Vec<(i32, i32)> {
+    let mut out = Vec::with_capacity(points.len());
+    for &pt in points {
+        if !out.contains(&pt) {
+            out.push(pt);
+        }
+    }
+    out
+}
+
+fn extract_text_pattern_with_ancestors(
+    automation: &IUIAutomation,
+    start: IUIAutomationElement,
+    max_depth: usize,
+) -> Option<UiaSelectionSnapshot> {
+    if let Some(snapshot) = extract_text_pattern_selection(&start) {
+        return Some(snapshot);
+    }
+    // SAFETY: Accessing UIA ControlViewWalker to inspect up to `max_depth` ancestor elements.
+    let walker = unsafe { automation.ControlViewWalker() }.ok()?;
+    let mut current = start;
+    for _ in 0..max_depth {
+        // SAFETY: Walking parent element in ControlView tree.
+        let Ok(parent) = (unsafe { walker.GetParentElement(&current) }) else {
+            break;
+        };
+        if let Some(snapshot) = extract_text_pattern_selection(&parent) {
+            return Some(snapshot);
+        }
+        current = parent;
+    }
+    None
+}
+
 /// Attempts to read the active text selection and its screen bounding rectangle via COM
 /// `IUIAutomationTextPattern::GetSelection` and `IUIAutomationTextRange::GetBoundingRectangles`.
 ///
-/// Tries `GetFocusedElement()` first; when that yields `None` and `point` is provided, falls back
-/// to `ElementFromPoint` and walks up to 4 ancestors via `ControlViewWalker`. Never queries
-/// process or application names.
-pub fn try_extract_via_uia_with_rect_at(
-    point: Option<(i32, i32)>,
+/// Tries `GetFocusedElement()` first (including up to `MAX_UIA_ANCESTOR_DEPTH` ancestors); when
+/// that yields `None`, iterates through deduplicated `points`, calling `ElementFromPoint` and
+/// walking up to `MAX_UIA_ANCESTOR_DEPTH` ancestors via `ControlViewWalker`. Never queries process
+/// or application names.
+pub fn try_extract_via_uia_with_rect_points(
+    points: &[(i32, i32)],
 ) -> Result<Option<UiaSelectionSnapshot>, GlissError> {
     let _com = ComGuard::init_sta()?;
     // SAFETY: Creating standard in-process UI Automation COM server on an STA thread.
@@ -686,36 +725,36 @@ pub fn try_extract_via_uia_with_rect_at(
 
     // SAFETY: Calling COM method on valid `IUIAutomation` instance.
     if let Ok(focused) = unsafe { automation.GetFocusedElement() } {
-        if let Some(snapshot) = extract_text_pattern_selection(&focused) {
+        if let Some(snapshot) =
+            extract_text_pattern_with_ancestors(&automation, focused, MAX_UIA_ANCESTOR_DEPTH)
+        {
             return Ok(Some(snapshot));
         }
     }
 
-    if let Some((x, y)) = point {
+    for (x, y) in dedup_probe_points(points) {
         // SAFETY: Querying UIA element at physical screen coordinates (no process/app name queried).
         if let Ok(element) = unsafe { automation.ElementFromPoint(POINT { x, y }) } {
-            if let Some(snapshot) = extract_text_pattern_selection(&element) {
+            if let Some(snapshot) =
+                extract_text_pattern_with_ancestors(&automation, element, MAX_UIA_ANCESTOR_DEPTH)
+            {
                 return Ok(Some(snapshot));
-            }
-
-            // SAFETY: Accessing UIA ControlViewWalker to inspect up to 4 ancestor elements.
-            if let Ok(walker) = unsafe { automation.ControlViewWalker() } {
-                let mut current = element;
-                for _ in 0..4 {
-                    // SAFETY: Walking parent element in ControlView tree.
-                    let Ok(parent) = (unsafe { walker.GetParentElement(&current) }) else {
-                        break;
-                    };
-                    if let Some(snapshot) = extract_text_pattern_selection(&parent) {
-                        return Ok(Some(snapshot));
-                    }
-                    current = parent;
-                }
             }
         }
     }
 
     Ok(None)
+}
+
+/// Attempts to read the active text selection and its screen bounding rectangle via COM
+/// `IUIAutomationTextPattern::GetSelection` and `IUIAutomationTextRange::GetBoundingRectangles`.
+pub fn try_extract_via_uia_with_rect_at(
+    point: Option<(i32, i32)>,
+) -> Result<Option<UiaSelectionSnapshot>, GlissError> {
+    match point {
+        Some(pt) => try_extract_via_uia_with_rect_points(&[pt]),
+        None => try_extract_via_uia_with_rect_points(&[]),
+    }
 }
 
 /// Attempts to read the active text selection and its screen bounding rectangle via COM
@@ -1193,5 +1232,15 @@ mod tests {
         assert!(can_append_backup_bytes(0, MAX_CLIPBOARD_BACKUP_BYTES));
         assert!(!can_append_backup_bytes(0, MAX_CLIPBOARD_BACKUP_BYTES + 1));
         assert!(!can_append_backup_bytes(1024, 0));
+    }
+
+    #[test]
+    fn uia_ancestor_depth_and_probe_dedup_cover_deep_doms() {
+        const { assert!(MAX_UIA_ANCESTOR_DEPTH >= 16) };
+        assert_eq!(dedup_probe_points(&[]), Vec::<(i32, i32)>::new());
+        assert_eq!(
+            dedup_probe_points(&[(100, 200), (100, 200), (50, 120), (100, 200)]),
+            vec![(100, 200), (50, 120)]
+        );
     }
 }

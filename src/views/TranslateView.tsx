@@ -19,7 +19,6 @@ import {
   minimizeToEdgeDock,
   normalizeGlissError,
   saveWord,
-  setWindowCompactMode,
   translateText,
 } from "../lib/ipc";
 import {
@@ -502,13 +501,8 @@ export const TranslateView: Component<TranslateViewProps> = (props) => {
   const [techSafe, setTechSafe] = createSignal<boolean>(props.config?.techSafe ?? true);
   const [tone, setTone] = createSignal<ReplyTone>(props.config?.defaultTone ?? "casual");
   const [localPinned, setLocalPinned] = createSignal<boolean>(props.pinned ?? false);
-  const [localCompactMode, setLocalCompactMode] = createSignal<boolean>(
-    props.compactMode ?? true,
-  );
-  const [isShortWindow, setIsShortWindow] = createSignal<boolean>(false);
 
   const isPinned = (): boolean => props.pinned ?? localPinned();
-  const isCompactMode = (): boolean => props.compactMode ?? localCompactMode();
 
   const handlePinnedChange = (next: boolean): void => {
     setLocalPinned(next);
@@ -535,11 +529,11 @@ export const TranslateView: Component<TranslateViewProps> = (props) => {
   const [swapAngle, setSwapAngle] = createSignal<number>(0);
   const [swapPhase, setSwapPhase] = createSignal<"idle" | "out" | "in">("idle");
   const [copiedFeedback, setCopiedFeedback] = createSignal<boolean>(false);
+  const [copiedSourceFeedback, setCopiedSourceFeedback] = createSignal<boolean>(false);
   const [savedFeedback, setSavedFeedback] = createSignal<boolean>(false);
   const [liveStatus, setLiveStatus] = createSignal<string>("");
   const [localSavedDelta, setLocalSavedDelta] = createSignal<number>(0);
 
-  let windowRef: HTMLDivElement | undefined;
   let textareaRef: HTMLTextAreaElement | undefined;
   let srcPillBtnRef: HTMLButtonElement | undefined;
   let tgtPillBtnRef: HTMLButtonElement | undefined;
@@ -548,6 +542,7 @@ export const TranslateView: Component<TranslateViewProps> = (props) => {
   let debounceTimer: ReturnType<typeof setTimeout> | undefined;
   let swapTimer: ReturnType<typeof setTimeout> | undefined;
   let copyTimer: ReturnType<typeof setTimeout> | undefined;
+  let copySourceTimer: ReturnType<typeof setTimeout> | undefined;
   let saveTimer: ReturnType<typeof setTimeout> | undefined;
   let statusTimer: ReturnType<typeof setTimeout> | undefined;
   let lastSyncedSeq = props.incomingTextSeq ?? 0;
@@ -1059,6 +1054,28 @@ export const TranslateView: Component<TranslateViewProps> = (props) => {
     }
   };
 
+  const handleCopySource = async (): Promise<void> => {
+    const textToCopy = sourceText().trim();
+    if (textToCopy.length === 0) {
+      return;
+    }
+    try {
+      await copyCleanText(textToCopy);
+      setCopiedSourceFeedback(true);
+      announce("Source text copied to clipboard");
+      if (copySourceTimer !== undefined) {
+        clearTimeout(copySourceTimer);
+      }
+      copySourceTimer = setTimeout(() => {
+        copySourceTimer = undefined;
+        setCopiedSourceFeedback(false);
+      }, FEEDBACK_FLASH_MS);
+    } catch (err: unknown) {
+      const normalized = normalizeGlissError(err);
+      announce(normalized.message);
+    }
+  };
+
   const handleCopyTranslation = async (): Promise<void> => {
     const textToCopy = translatedText().trim();
     if (textToCopy.length === 0) {
@@ -1244,13 +1261,8 @@ export const TranslateView: Component<TranslateViewProps> = (props) => {
     });
   };
 
-  const wordbookSubtitle = (): string => {
-    if (props.savedWordCount !== undefined) {
-      const total = props.savedWordCount + localSavedDelta();
-      return `${total} saved ${total === 1 ? "word" : "words"}`;
-    }
-    return "Browse saved vocabulary";
-  };
+  const resolvedWordbookCount = (): number | undefined =>
+    props.savedWordCount !== undefined ? props.savedWordCount + localSavedDelta() : undefined;
 
   const fadeStyle = (axis: "left" | "right" | "header"): JSX.CSSProperties => {
     const phase = swapPhase();
@@ -1337,32 +1349,8 @@ export const TranslateView: Component<TranslateViewProps> = (props) => {
     }
   });
 
-  const handleToggleCompactMode = (): void => {
-    const nextCompact = !(isCompactMode() || isShortWindow());
-    setLocalCompactMode(nextCompact);
-    props.onCompactModeChange?.(nextCompact);
-    if (!nextCompact) {
-      setIsShortWindow(false);
-    }
-    void setWindowCompactMode(nextCompact).catch((err: unknown) => {
-      console.warn("Failed to synchronize compact mode window size:", err);
-    });
-  };
-
   onMount(() => {
     syncTextareaHeight();
-    let resizeObserver: ResizeObserver | undefined;
-    if (typeof ResizeObserver !== "undefined" && windowRef) {
-      resizeObserver = new ResizeObserver((entries) => {
-        for (const entry of entries) {
-          const height = entry.contentRect.height;
-          if (height > 0) {
-            setIsShortWindow(height <= 455);
-          }
-        }
-      });
-      resizeObserver.observe(windowRef);
-    }
 
     const initial = sourceText().trim();
     if (initial.length > 0) {
@@ -1443,7 +1431,6 @@ export const TranslateView: Component<TranslateViewProps> = (props) => {
 
     window.addEventListener("keydown", handleGlobalKeyDown);
     onCleanup(() => {
-      resizeObserver?.disconnect();
       window.removeEventListener("keydown", handleGlobalKeyDown);
       clearDebounce();
       if (swapTimer !== undefined) {
@@ -1451,6 +1438,9 @@ export const TranslateView: Component<TranslateViewProps> = (props) => {
       }
       if (copyTimer !== undefined) {
         clearTimeout(copyTimer);
+      }
+      if (copySourceTimer !== undefined) {
+        clearTimeout(copySourceTimer);
       }
       if (saveTimer !== undefined) {
         clearTimeout(saveTimer);
@@ -1463,9 +1453,6 @@ export const TranslateView: Component<TranslateViewProps> = (props) => {
 
   return (
     <div
-      ref={(el) => {
-        windowRef = el;
-      }}
       onMouseDown={(event) => {
         if (inspectState() === null) {
           return;
@@ -1546,39 +1533,99 @@ export const TranslateView: Component<TranslateViewProps> = (props) => {
             </button>
 
             <div class="rc-pane-pad rc-pane-left px-5 pt-[18px] pb-[16px] pr-7 min-w-0 min-h-0 flex flex-col justify-between h-full relative">
-              <Show when={sourceText().length > 0 || translatedText().length > 0 || errorMessage() !== null}>
-                <button
-                  type="button"
-                  data-testid="clear-source-btn"
-                  aria-label="Clear text"
-                  title="Clear"
-                  class="hit-44 hit-center absolute top-1.5 right-2.5 z-10"
-                  onClick={handleClearText}
-                >
-                  <span
-                    class="inline-flex items-center justify-center w-7 h-7 rounded-full transition-colors hover:bg-[var(--row-hover)]"
-                    style={{ color: "var(--text-muted)" }}
-                  >
-                    <svg
-                      aria-hidden="true"
-                      width="13"
-                      height="13"
-                      viewBox="0 0 16 16"
-                      fill="none"
-                      stroke="currentColor"
-                      stroke-width="1.6"
-                      stroke-linecap="round"
+              <Show when={sourceText().trim().length > 0 || sourceText().length > 0 || translatedText().length > 0 || errorMessage() !== null}>
+                <div class="absolute top-1.5 right-2.5 z-10 flex items-center gap-0.5">
+                  <Show when={sourceText().trim().length > 0}>
+                    <button
+                      type="button"
+                      data-testid="copy-source-btn"
+                      aria-label="Copy source text"
+                      class="circle-btn-wrap hit-44 hit-center relative"
+                      onClick={() => {
+                        void handleCopySource();
+                      }}
                     >
-                      <path d="M4.5 4.5l7 7M11.5 4.5l-7 7" />
-                    </svg>
-                  </span>
-                </button>
+                      <span
+                        class="inline-flex items-center justify-center w-7 h-7 rounded-full transition-colors hover:bg-[var(--row-hover)]"
+                        style={{ color: copiedSourceFeedback() ? "var(--text-primary)" : "var(--text-muted)" }}
+                      >
+                        <Show
+                          when={copiedSourceFeedback()}
+                          fallback={
+                            <svg
+                              aria-hidden="true"
+                              width="13"
+                              height="13"
+                              viewBox="0 0 16 16"
+                              fill="none"
+                              stroke="currentColor"
+                              stroke-width="1.55"
+                              stroke-linecap="round"
+                              stroke-linejoin="round"
+                            >
+                              <rect x="5" y="5" width="8.5" height="8.5" rx="1.5" />
+                              <path d="M11 3H4a1.5 1.5 0 0 0-1.5 1.5V11" />
+                            </svg>
+                          }
+                        >
+                          <svg
+                            aria-hidden="true"
+                            width="13"
+                            height="13"
+                            viewBox="0 0 16 16"
+                            fill="none"
+                            stroke="currentColor"
+                            stroke-width="1.7"
+                            stroke-linecap="round"
+                            stroke-linejoin="round"
+                          >
+                            <path d="M3.5 8.5l3 3 6-6.5" />
+                          </svg>
+                        </Show>
+                      </span>
+                      <span class="rc-tooltip rc-tooltip-below rc-tooltip-end z-20" aria-hidden="true">
+                        {copiedSourceFeedback() ? "Copied" : "Copy Source"}
+                      </span>
+                    </button>
+                  </Show>
+
+                  <Show when={sourceText().length > 0 || translatedText().length > 0 || errorMessage() !== null}>
+                    <button
+                      type="button"
+                      data-testid="clear-source-btn"
+                      aria-label="Clear text"
+                      class="circle-btn-wrap hit-44 hit-center relative"
+                      onClick={handleClearText}
+                    >
+                      <span
+                        class="inline-flex items-center justify-center w-7 h-7 rounded-full transition-colors hover:bg-[var(--row-hover)]"
+                        style={{ color: "var(--text-muted)" }}
+                      >
+                        <svg
+                          aria-hidden="true"
+                          width="13"
+                          height="13"
+                          viewBox="0 0 16 16"
+                          fill="none"
+                          stroke="currentColor"
+                          stroke-width="1.6"
+                          stroke-linecap="round"
+                        >
+                          <path d="M4.5 4.5l7 7M11.5 4.5l-7 7" />
+                        </svg>
+                      </span>
+                      <span class="rc-tooltip rc-tooltip-below rc-tooltip-end z-20" aria-hidden="true">
+                        Clear
+                      </span>
+                    </button>
+                  </Show>
+                </div>
               </Show>
 
               <label for="gliss-source-input" class="sr-only">
                 Source text
               </label>
-              <ScrollMaskArea class="flex-1 min-h-0 pr-6">
+              <ScrollMaskArea class="flex-1 min-h-0 pr-14">
                 <textarea
                   ref={(el) => {
                     textareaRef = el;
@@ -1648,39 +1695,95 @@ export const TranslateView: Component<TranslateViewProps> = (props) => {
 
             <div class="rc-pane-pad rc-pane-right px-5 pt-[18px] pb-[16px] pl-7 min-w-0 min-h-0 flex flex-col justify-between h-full relative">
               <Show when={!isLoading() && translatedText().trim().length > 0}>
-                <button
-                  type="button"
-                  data-testid="speak-target-btn"
-                  aria-label="Listen to translation"
-                  title="Listen"
-                  class="hit-44 hit-center absolute top-1.5 right-1.5 z-10"
-                  onClick={handleSpeakTarget}
-                >
-                  <span
-                    class="inline-flex items-center justify-center w-7 h-7 rounded-full transition-colors hover:bg-[var(--row-hover)]"
-                    style={{ color: "var(--text-muted)" }}
+                <div class="absolute top-1.5 right-1.5 z-10 flex items-center gap-0.5">
+                  <button
+                    type="button"
+                    data-testid="copy-target-btn"
+                    aria-label="Copy translation"
+                    class="circle-btn-wrap hit-44 hit-center relative"
+                    onClick={() => {
+                      void handleCopyTranslation();
+                    }}
                   >
-                    <svg
-                      aria-hidden="true"
-                      width="15"
-                      height="15"
-                      viewBox="0 0 16 16"
-                      fill="none"
-                      stroke="currentColor"
-                      stroke-width="1.5"
+                    <span
+                      class="inline-flex items-center justify-center w-7 h-7 rounded-full transition-colors hover:bg-[var(--row-hover)]"
+                      style={{ color: copiedFeedback() ? "var(--text-primary)" : "var(--text-muted)" }}
                     >
-                      <path d="M2.5 6v4h2.8L9 13V3L5.3 6H2.5z" stroke-linejoin="round" />
-                      <path d="M11.5 5.5a3.5 3.5 0 010 5M13.2 3.8a6 6 0 010 8.4" stroke-linecap="round" />
-                    </svg>
-                  </span>
-                </button>
+                      <Show
+                        when={copiedFeedback()}
+                        fallback={
+                          <svg
+                            aria-hidden="true"
+                            width="13"
+                            height="13"
+                            viewBox="0 0 16 16"
+                            fill="none"
+                            stroke="currentColor"
+                            stroke-width="1.55"
+                            stroke-linecap="round"
+                            stroke-linejoin="round"
+                          >
+                            <rect x="5" y="5" width="8.5" height="8.5" rx="1.5" />
+                            <path d="M11 3H4a1.5 1.5 0 0 0-1.5 1.5V11" />
+                          </svg>
+                        }
+                      >
+                        <svg
+                          aria-hidden="true"
+                          width="13"
+                          height="13"
+                          viewBox="0 0 16 16"
+                          fill="none"
+                          stroke="currentColor"
+                          stroke-width="1.7"
+                          stroke-linecap="round"
+                          stroke-linejoin="round"
+                        >
+                          <path d="M3.5 8.5l3 3 6-6.5" />
+                        </svg>
+                      </Show>
+                    </span>
+                    <span class="rc-tooltip rc-tooltip-below rc-tooltip-end z-20" aria-hidden="true">
+                      {copiedFeedback() ? "Copied" : "Copy · ↵"}
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    data-testid="speak-target-btn"
+                    aria-label="Listen to translation"
+                    class="circle-btn-wrap hit-44 hit-center relative"
+                    onClick={handleSpeakTarget}
+                  >
+                    <span
+                      class="inline-flex items-center justify-center w-7 h-7 rounded-full transition-colors hover:bg-[var(--row-hover)]"
+                      style={{ color: "var(--text-muted)" }}
+                    >
+                      <svg
+                        aria-hidden="true"
+                        width="15"
+                        height="15"
+                        viewBox="0 0 16 16"
+                        fill="none"
+                        stroke="currentColor"
+                        stroke-width="1.5"
+                      >
+                        <path d="M2.5 6v4h2.8L9 13V3L5.3 6H2.5z" stroke-linejoin="round" />
+                        <path d="M11.5 5.5a3.5 3.5 0 010 5M13.2 3.8a6 6 0 010 8.4" stroke-linecap="round" />
+                      </svg>
+                    </span>
+                    <span class="rc-tooltip rc-tooltip-below rc-tooltip-end z-20" aria-hidden="true">
+                      Listen
+                    </span>
+                  </button>
+                </div>
               </Show>
 
               <ScrollMaskArea
                 role="region"
                 tabIndex={0}
                 ariaLabel="Translation output"
-                class="flex-1 min-h-0 pr-6"
+                class="flex-1 min-h-0 pr-14"
               >
                 <Show
                   when={isLoading()}
@@ -1765,7 +1868,7 @@ export const TranslateView: Component<TranslateViewProps> = (props) => {
                                 </Show>
 
                                 <div data-testid="lexicon-body" class="space-y-1.5">
-                                  <Show when={lex().synonyms.length > 0}>
+                                  <Show when={(lex().synonyms ?? []).length > 0}>
                                     <div class="flex items-center gap-1.5 flex-wrap">
                                       <span
                                         class="text-[11px] font-medium mr-0.5"
@@ -1773,7 +1876,7 @@ export const TranslateView: Component<TranslateViewProps> = (props) => {
                                       >
                                         Synonyms
                                       </span>
-                                      <For each={lex().synonyms}>
+                                      <For each={lex().synonyms ?? []}>
                                         {(syn) => (
                                           <button
                                             type="button"
@@ -1916,7 +2019,7 @@ export const TranslateView: Component<TranslateViewProps> = (props) => {
           </div>
         </div>
 
-        <Show when={!isShortWindow() ? inspectState() : undefined}>
+        <Show when={inspectState()}>
           {(inspected) => (
             <div
               data-testid="word-inspect-popover"
@@ -1999,173 +2102,9 @@ export const TranslateView: Component<TranslateViewProps> = (props) => {
         </Show>
       </div>
 
-      <Show when={!isCompactMode() && !isShortWindow()}>
-        <div data-testid="quick-actions-section" class="rc-quick-actions-wrap px-4 pb-3.5 shrink-0">
-          <div class="px-2 pb-1.5 text-[11.5px] font-medium" style={{ color: "var(--text-muted)" }}>
-            Quick Actions
-          </div>
-          <div class="space-y-0.5">
-            <button
-              type="button"
-              data-testid="row-save-word"
-              data-selected="true"
-              class="rc-command-row rc-anim"
-              onClick={() => {
-                void handleSaveWord();
-              }}
-            >
-              <span class="flex items-center gap-3 min-w-0">
-                <span
-                  aria-hidden="true"
-                  class="inline-flex items-center justify-center w-6 h-6 rounded-[6px] shrink-0"
-                  style={{
-                    "background-color": "var(--lang-pill-bg)",
-                    color: "var(--text-primary)",
-                  }}
-                >
-                  <svg
-                    width="13"
-                    height="13"
-                    viewBox="0 0 16 16"
-                    fill="none"
-                    stroke="currentColor"
-                    stroke-width="1.6"
-                  >
-                    <path
-                      d="M4 2.5h8a1 1 0 011 1v10l-5-3-5 3v-10a1 1 0 011-1z"
-                      stroke-linejoin="round"
-                    />
-                  </svg>
-                </span>
-                <span
-                  class="text-[13.5px] font-medium truncate"
-                  style={{ color: "var(--text-primary)" }}
-                >
-                  Save to Wordbook
-                </span>
-                <span
-                  class="rc-row-subtitle text-[13px] truncate"
-                  style={{ color: "var(--text-muted)" }}
-                >
-                  Keep permanently in personal dictionary
-                </span>
-              </span>
-              <span class="inline-flex items-center gap-1 shrink-0">
-                <span class="raycast-keycap" aria-hidden="true">
-                  Ctrl
-                </span>
-                <span class="raycast-keycap" aria-hidden="true">
-                  S
-                </span>
-              </span>
-            </button>
-
-            <button
-              type="button"
-              data-testid="row-open-wordbook"
-              class="rc-command-row rc-anim"
-              onClick={() => props.onOpenWordbook?.()}
-            >
-              <span class="flex items-center gap-3 min-w-0">
-                <span
-                  aria-hidden="true"
-                  class="inline-flex items-center justify-center w-6 h-6 rounded-[6px] shrink-0"
-                  style={{
-                    "background-color": "var(--lang-pill-bg)",
-                    color: "var(--text-primary)",
-                  }}
-                >
-                  <svg
-                    width="13"
-                    height="13"
-                    viewBox="0 0 16 16"
-                    fill="none"
-                    stroke="currentColor"
-                    stroke-width="1.6"
-                  >
-                    <path d="M3 3.5h10M3 8h10M3 12.5h6" stroke-linecap="round" />
-                  </svg>
-                </span>
-                <span
-                  class="text-[13.5px] font-medium truncate"
-                  style={{ color: "var(--text-primary)" }}
-                >
-                  Open Wordbook
-                </span>
-                <span
-                  class="rc-row-subtitle text-[13px] truncate"
-                  style={{ color: "var(--text-muted)" }}
-                >
-                  {wordbookSubtitle()}
-                </span>
-              </span>
-              <span class="inline-flex items-center gap-1 shrink-0">
-                <span class="raycast-keycap" aria-hidden="true">
-                  Alt
-                </span>
-                <span class="raycast-keycap" aria-hidden="true">
-                  W
-                </span>
-              </span>
-            </button>
-
-            <button
-              type="button"
-              data-testid="row-swap-lang"
-              class="rc-command-row rc-anim"
-              onClick={handleSwapDirection}
-            >
-              <span class="flex items-center gap-3 min-w-0">
-                <span
-                  aria-hidden="true"
-                  class="inline-flex items-center justify-center w-6 h-6 rounded-[6px] shrink-0"
-                  style={{
-                    "background-color": "var(--lang-pill-bg)",
-                    color: "var(--text-primary)",
-                  }}
-                >
-                  <svg
-                    width="13"
-                    height="13"
-                    viewBox="0 0 16 16"
-                    fill="none"
-                    stroke="currentColor"
-                    stroke-width="1.6"
-                    stroke-linecap="round"
-                    stroke-linejoin="round"
-                  >
-                    <path d="M3.5 6h9M9.5 3.5L12.5 6l-3 2.5M12.5 10.5h-9M6.5 8L3.5 10.5 6.5 13" />
-                  </svg>
-                </span>
-                <span
-                  class="text-[13.5px] font-medium truncate"
-                  style={{ color: "var(--text-primary)" }}
-                >
-                  Swap Languages
-                </span>
-                <span
-                  class="rc-row-subtitle text-[13px] truncate"
-                  style={{ color: "var(--text-muted)" }}
-                >
-                  Click the left pane anytime to type
-                </span>
-              </span>
-              <span class="inline-flex items-center gap-1 shrink-0">
-                <span class="raycast-keycap" aria-hidden="true">
-                  Alt
-                </span>
-                <span class="raycast-keycap" aria-hidden="true">
-                  S
-                </span>
-              </span>
-            </button>
-          </div>
-        </div>
-      </Show>
-
       <BottomCapsuleBar
-        compactMode={isCompactMode() || isShortWindow()}
-        onToggleCompactMode={handleToggleCompactMode}
+        onOpenWordbook={props.onOpenWordbook}
+        wordbookCount={resolvedWordbookCount()}
         onOpenSettings={props.onOpenSettings}
         onMinimizeToDock={props.onMinimizeToDock ? handleMinimizeToDock : undefined}
         loading={isLoading()}

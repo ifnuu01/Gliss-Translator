@@ -25,7 +25,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::ipc::{ErrorCode, GlissError};
-use crate::platform::extractor::{is_noise_or_empty, try_extract_via_uia_with_rect_at};
+use crate::platform::extractor::{is_noise_or_empty, try_extract_via_uia_with_rect_points};
 use crate::platform::mini_capsule::{scale_dip, ScreenRect};
 use crate::platform::window_shell::{monitor_metrics_for_point, PointPx, BASE_DPI};
 
@@ -646,7 +646,11 @@ fn flush_debounced_selection() {
 
     // Attempt lightweight UIA read (text + bounding rect); accept valid UIA text even if the app
     // uses a custom cursor shape, and accept I-beam or native WinEvent selections when UIA is unavailable.
-    let uia_snap = try_extract_via_uia_with_rect_at(Some((pt.x, pt.y)))
+    let mut probe_pts = vec![(pt.x, pt.y)];
+    if let Some(start) = drag_start {
+        probe_pts.push((start.x, start.y));
+    }
+    let uia_snap = try_extract_via_uia_with_rect_points(&probe_pts)
         .ok()
         .flatten();
     let uia_text = uia_snap.as_ref().map(|snap| snap.text.as_str());

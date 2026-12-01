@@ -3,6 +3,8 @@ import { For, Show, type Component } from "solid-js";
 export interface BottomCapsuleBarProps {
   compactMode?: boolean;
   onToggleCompactMode?: () => void;
+  onOpenWordbook?: () => void;
+  wordbookCount?: number;
   onOpenSettings?: () => void;
   onMinimizeToDock?: () => void;
   onBack?: () => void;
@@ -27,11 +29,16 @@ export const BottomCapsuleBar: Component<BottomCapsuleBarProps> = (props) => {
   const compactTooltip = (): string =>
     props.compactMode ? "Show Quick Actions" : "Compact Mode";
 
+  const wordbookTooltip = (): string =>
+    props.wordbookCount !== undefined
+      ? `Wordbook (${props.wordbookCount}) · Alt+W`
+      : "Wordbook · Alt+W";
+
   const resolvedCopyLabel = (): string => {
     if (props.copied) {
       return "Copied";
     }
-    return props.copyLabel ?? "Copy Translation";
+    return props.copyLabel ?? "Copy";
   };
 
   const resolvedSaveLabel = (): string => (props.saved ? "Saved" : "Save");
@@ -67,6 +74,35 @@ export const BottomCapsuleBar: Component<BottomCapsuleBarProps> = (props) => {
             </span>
             <span class="rc-tooltip rc-tooltip-start z-20" aria-hidden="true">
               {props.backLabel ?? "Back to Translate"}
+            </span>
+          </button>
+        </Show>
+
+        <Show when={!props.onBack && props.onOpenWordbook}>
+          <button
+            type="button"
+            data-testid="bottom-wordbook-btn"
+            aria-label="Open Wordbook"
+            class="circle-btn-wrap hit-44 hit-center hit-compact-y -ml-0.5 relative"
+            onClick={() => props.onOpenWordbook?.()}
+          >
+            <span class="raycast-circle-btn">
+              <svg
+                aria-hidden="true"
+                width="13"
+                height="13"
+                viewBox="0 0 16 16"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.55"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              >
+                <path d="M4 2.5h8a1 1 0 0 1 1 1v10l-5-3-5 3v-10a1 1 0 0 1 1-1z" />
+              </svg>
+            </span>
+            <span class="rc-tooltip rc-tooltip-start z-20" aria-hidden="true">
+              {wordbookTooltip()}
             </span>
           </button>
         </Show>
@@ -154,7 +190,7 @@ export const BottomCapsuleBar: Component<BottomCapsuleBarProps> = (props) => {
               </svg>
             </span>
             <span class="rc-tooltip z-20" aria-hidden="true">
-              Hide Window
+              Hide Window · Esc
             </span>
           </button>
         </Show>
@@ -172,14 +208,47 @@ export const BottomCapsuleBar: Component<BottomCapsuleBarProps> = (props) => {
                     type="button"
                     data-testid="capsule-copy-btn"
                     disabled={props.copyDisabled}
-                    aria-label="Copy Translation"
-                    class="hit-44 hit-center hit-compact-y px-2.5"
+                    aria-label="Copy translation"
+                    class="hit-44 hit-center hit-compact-y px-2"
                     onClick={() => props.onCopy?.()}
                   >
                     <span
-                      class="inline-flex items-center gap-2 text-[12.5px] font-medium whitespace-nowrap"
+                      class="inline-flex items-center gap-1.5 text-[12.5px] font-medium whitespace-nowrap"
                       style={{ color: "var(--text-primary)" }}
                     >
+                      <Show
+                        when={props.copied}
+                        fallback={
+                          <svg
+                            aria-hidden="true"
+                            width="12"
+                            height="12"
+                            viewBox="0 0 16 16"
+                            fill="none"
+                            stroke="currentColor"
+                            stroke-width="1.55"
+                            stroke-linecap="round"
+                            stroke-linejoin="round"
+                          >
+                            <rect x="5" y="5" width="8.5" height="8.5" rx="1.5" />
+                            <path d="M11 3H4a1.5 1.5 0 0 0-1.5 1.5V11" />
+                          </svg>
+                        }
+                      >
+                        <svg
+                          aria-hidden="true"
+                          width="12"
+                          height="12"
+                          viewBox="0 0 16 16"
+                          fill="none"
+                          stroke="currentColor"
+                          stroke-width="1.7"
+                          stroke-linecap="round"
+                          stroke-linejoin="round"
+                        >
+                          <path d="M3.5 8.5l3 3 6-6.5" />
+                        </svg>
+                      </Show>
                       <span data-testid="capsule-copy-label">{resolvedCopyLabel()}</span>
                       <span class="raycast-keycap" aria-hidden="true">
                         ↵
@@ -198,7 +267,7 @@ export const BottomCapsuleBar: Component<BottomCapsuleBarProps> = (props) => {
                       data-testid="capsule-save-btn"
                       disabled={props.saveDisabled}
                       aria-label="Save to Wordbook"
-                      class="hit-44 hit-center hit-compact-y px-2.5"
+                      class="hit-44 hit-center hit-compact-y px-2"
                       onClick={() => props.onSave?.()}
                     >
                       <span
@@ -207,6 +276,37 @@ export const BottomCapsuleBar: Component<BottomCapsuleBarProps> = (props) => {
                           color: props.saved ? "var(--text-primary)" : "var(--text-muted)",
                         }}
                       >
+                        <Show
+                          when={props.saved}
+                          fallback={
+                            <svg
+                              aria-hidden="true"
+                              width="12"
+                              height="12"
+                              viewBox="0 0 16 16"
+                              fill="none"
+                              stroke="currentColor"
+                              stroke-width="1.55"
+                              stroke-linejoin="round"
+                            >
+                              <path d="M4 2.5h8a1 1 0 0 1 1 1v10l-5-3-5 3v-10a1 1 0 0 1 1-1z" />
+                            </svg>
+                          }
+                        >
+                          <svg
+                            aria-hidden="true"
+                            width="12"
+                            height="12"
+                            viewBox="0 0 16 16"
+                            fill="none"
+                            stroke="currentColor"
+                            stroke-width="1.7"
+                            stroke-linecap="round"
+                            stroke-linejoin="round"
+                          >
+                            <path d="M3.5 8.5l3 3 6-6.5" />
+                          </svg>
+                        </Show>
                         <span data-testid="capsule-save-label">{resolvedSaveLabel()}</span>
                         <span class="raycast-keycap" aria-hidden="true">
                           Ctrl
