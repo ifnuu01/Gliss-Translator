@@ -95,7 +95,10 @@ pub fn monochrome_switch_animated<'a, Message: 'a>(
 }
 
 /// Renders a 30x16 monochrome toggle switch track with a 12x12 circular thumb.
-#[allow(dead_code)]
+#[allow(
+    dead_code,
+    reason = "non-animated convenience wrapper retained for native UI components"
+)]
 pub fn monochrome_switch<'a, Message: 'a>(
     p: RaycastPalette,
     checked: bool,
@@ -186,7 +189,10 @@ pub fn circle_icon_button<'a, Message: Clone + 'a>(
 }
 
 /// Renders a circular icon button of explicit diameter wrapped in a monochrome tooltip.
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "UI builder helper accepting distinct Iced widget styling, tooltip, and callback parameters"
+)]
 pub fn circle_icon_button_sized<'a, Message: Clone + 'a>(
     p: RaycastPalette,
     diameter: f32,

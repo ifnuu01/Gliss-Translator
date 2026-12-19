@@ -1194,12 +1194,17 @@ mod tests {
         let restored_clone = Rc::clone(&restored);
         let original = encode_utf16_nul("prior user clipboard");
 
-        let outcome: Result<(), &'static str> = (|| {
-            let _guard = ClipboardSnapshotState::new(Some(original.clone()), move |saved| {
-                *restored_clone.borrow_mut() = Some(saved);
+        fn run_failing_guard(
+            original: Vec<u16>,
+            restored: Rc<RefCell<Option<Option<Vec<u16>>>>>,
+        ) -> Result<(), &'static str> {
+            let _guard = ClipboardSnapshotState::new(Some(original), move |saved| {
+                *restored.borrow_mut() = Some(saved);
             });
             Err("simulated timeout")
-        })();
+        }
+
+        let outcome = run_failing_guard(original.clone(), restored_clone);
 
         assert!(outcome.is_err());
         assert_eq!(*restored.borrow(), Some(Some(original)));

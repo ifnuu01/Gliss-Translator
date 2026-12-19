@@ -84,7 +84,6 @@ pub struct CaptureRegion {
 }
 
 impl CaptureRegion {
-    #[allow(dead_code)]
     pub const fn new(left: i32, top: i32, right: i32, bottom: i32) -> Self {
         Self {
             left,
@@ -148,7 +147,6 @@ impl CaptureRegion {
 }
 
 /// Scales a logical DIP capture region to physical pixels at `dpi` (minimum 96 DPI).
-#[allow(dead_code)]
 pub fn scale_region_for_dpi(region: CaptureRegion, dpi: u32) -> CaptureRegion {
     let factor = (dpi.max(BASE_DPI) as f64) / (BASE_DPI as f64);
     let scale = |v: i32| ((v as f64) * factor).round() as i32;
@@ -586,7 +584,7 @@ impl OverlayState {
 }
 
 fn ensure_overlay_class_registered() -> Result<(), GlissError> {
-    static REGISTERED: OnceLock<Result<(), String>> = OnceLock::new();
+    static REGISTERED: OnceLock<Result<(), GlissError>> = OnceLock::new();
     let res = REGISTERED.get_or_init(|| {
         // SAFETY: Registers a single process-wide overlay window class.
         unsafe {
@@ -601,15 +599,15 @@ fn ensure_overlay_class_registered() -> Result<(), GlissError> {
                 ..Default::default()
             };
             if RegisterClassExW(&wc) == 0 {
-                return Err("RegisterClassExW failed for GlissSnapOcrOverlayClass".to_owned());
+                return Err(GlissError::new(
+                    ErrorCode::Platform,
+                    "RegisterClassExW failed for GlissSnapOcrOverlayClass",
+                ));
             }
             Ok(())
         }
     });
-    match res {
-        Ok(()) => Ok(()),
-        Err(msg) => Err(GlissError::new(ErrorCode::Platform, msg.clone())),
-    }
+    res.clone()
 }
 
 fn screen_cursor_point() -> POINT {
@@ -1019,7 +1017,6 @@ pub fn trigger_snap_ocr_with_lang(preferred_lang: Option<&str>) -> Result<String
 }
 
 /// Converts a `CaptureRegion` into a Win32 `RECT` for interoperability tests.
-#[allow(dead_code)]
 pub fn region_to_win32_rect(region: CaptureRegion) -> RECT {
     RECT {
         left: region.left,

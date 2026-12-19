@@ -964,7 +964,7 @@ impl EdgeDockWindowState {
 }
 
 fn ensure_window_class_registered() -> Result<(), GlissError> {
-    static REGISTERED: OnceLock<Result<(), String>> = OnceLock::new();
+    static REGISTERED: OnceLock<Result<(), GlissError>> = OnceLock::new();
     let result = REGISTERED.get_or_init(|| {
         // SAFETY: Registers a single process-wide window class with our `dock_wnd_proc`.
         unsafe {
@@ -979,16 +979,16 @@ fn ensure_window_class_registered() -> Result<(), GlissError> {
                 ..Default::default()
             };
             if RegisterClassExW(&wc) == 0 {
-                return Err("RegisterClassExW failed for GlissMagneticEdgeDockClass".to_owned());
+                return Err(GlissError::new(
+                    ErrorCode::Platform,
+                    "RegisterClassExW failed for GlissMagneticEdgeDockClass",
+                ));
             }
             Ok(())
         }
     });
 
-    match result {
-        Ok(()) => Ok(()),
-        Err(msg) => Err(GlissError::new(ErrorCode::Platform, msg.clone())),
-    }
+    result.clone()
 }
 
 /// Native Win32 Magnetic Edge Dock handle (`44x44` DIP Layered Window).

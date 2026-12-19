@@ -45,7 +45,10 @@ impl WordbookDb {
     }
 
     /// Saves a word tagged with `source_lang`, `target_lang`, and an optional example sentence.
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "mirrors existing public wordbook API kept compatible across gliss and gliss-native"
+    )]
     pub fn save_word_full(
         &self,
         term: &str,
@@ -79,7 +82,10 @@ impl WordbookDb {
         )
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "internal SQLite insert helper accepting explicit column values and injected clock for deterministic tests"
+    )]
     pub(crate) fn save_word_on_conn(
         conn: &Connection,
         term: &str,
@@ -208,7 +214,10 @@ impl WordbookDb {
     }
 
     /// Queries a single page of saved words with optional source-language, mastery, and word/sentence kind filters.
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "mirrors existing public wordbook query API kept compatible for parallel TKT-742-51"
+    )]
     pub fn query_wordbook_with_kind(
         &self,
         query: &str,
@@ -236,7 +245,10 @@ impl WordbookDb {
     }
 
     #[cfg(test)]
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "test helper forwarding explicit query filter and clock parameters"
+    )]
     pub(crate) fn query_wordbook_on_conn(
         conn: &Connection,
         query: &str,
@@ -260,7 +272,10 @@ impl WordbookDb {
         )
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "internal SQLite query helper accepting explicit pagination, filter, and injected clock parameters"
+    )]
     pub(crate) fn query_wordbook_filtered_on_conn(
         conn: &Connection,
         query: &str,
