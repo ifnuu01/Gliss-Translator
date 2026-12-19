@@ -9,6 +9,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use secrecy::SecretString;
 use serde::{Deserialize, Serialize};
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS};
@@ -21,7 +22,9 @@ use crate::config::{
     normalize_language_code, AppConfig, ConfigError, ConfigStore, Direction, EdgeDockConfig,
     LoadOutcome, ReplyTone, ShortcutConfig, ThemeMode, CONFIG_DIR_NAME, CONFIG_FILE_NAME,
 };
+use crate::secrets::{KeyringSecretStore, MemorySecretStore, SecretStore, AI_API_KEY_ACCOUNT};
 use crate::translator::TranslatorService;
+pub use crate::translator::MAX_TRANSLATE_CHARS;
 use crate::wordbook::{
     WordbookDb, DEFAULT_WORDBOOK_PAGE_SIZE, WORDBOOK_FILE_NAME, WORDBOOK_QUERY_LIMIT,
 };
@@ -73,7 +76,7 @@ pub enum ReviewRating {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct TranslateRequest {
     pub req_id: u64,
     pub text: String,
@@ -394,6 +397,7 @@ pub fn sync_open_at_login_registry(
 pub struct AppState {
     store: ConfigStore,
     config: Mutex<AppConfig>,
+    secrets: Arc<dyn SecretStore>,
     pinned: AtomicBool,
     translator: TranslatorService,
     wordbook: WordbookDb,
@@ -401,38 +405,38 @@ pub struct AppState {
 }
 
 impl AppState {
-    #[allow(dead_code)]
-    #[allow(
-        clippy::panic,
-        reason = "temporary until TKT-742-48/52 converts AppState constructors to Result"
-    )]
-    pub fn new(store: ConfigStore, initial: AppConfig) -> Self {
-        let wordbook = WordbookDb::open_in_memory().unwrap_or_else(|err| {
-            panic!("Gliss failed to initialize in-memory wordbook fallback: {err}")
-        });
-        Self::with_wordbook(store, initial, wordbook)
+    /// Fallible constructor using the supplied `secrets` backend and an in-memory wordbook.
+    pub fn try_new_with_secrets(
+        store: ConfigStore,
+        initial: AppConfig,
+        secrets: Arc<dyn SecretStore>,
+    ) -> Result<Self, GlissError> {
+        let wordbook = WordbookDb::open_in_memory()?;
+        Self::try_with_wordbook(store, initial, wordbook, secrets)
     }
 
-    #[allow(
-        clippy::panic,
-        reason = "temporary until TKT-742-48/52 converts AppState constructors to Result"
-    )]
-    fn with_wordbook(store: ConfigStore, initial: AppConfig, wordbook: WordbookDb) -> Self {
-        let translator = TranslatorService::new()
-            .unwrap_or_else(|err| panic!("Gliss failed to initialize translator service: {err}"));
-        Self {
+    fn try_with_wordbook(
+        store: ConfigStore,
+        initial: AppConfig,
+        wordbook: WordbookDb,
+        secrets: Arc<dyn SecretStore>,
+    ) -> Result<Self, GlissError> {
+        let finalized = Self::finalize_loaded_config(&store, initial, secrets.as_ref());
+        let translator = TranslatorService::with_secret_store(Arc::clone(&secrets))?;
+        Ok(Self {
             store,
-            config: Mutex::new(initial),
+            config: Mutex::new(finalized),
+            secrets,
             pinned: AtomicBool::new(false),
             translator,
             wordbook,
             bridge: Mutex::new(None),
-        }
+        })
     }
 
-    /// Loads `%APPDATA%\Gliss\config.json` and `%APPDATA%\Gliss\wordbook.db`, falling back to
-    /// temporary locations on any failure so the app always starts cleanly.
-    pub fn from_env() -> Self {
+    /// Loads `%APPDATA%\Gliss\config.json` and `%APPDATA%\Gliss\wordbook.db` without panicking,
+    /// falling back to temporary locations and finally an in-memory wordbook on failure.
+    pub fn try_from_env() -> Result<Self, GlissError> {
         let store = ConfigStore::from_env().unwrap_or_else(|err| {
             tracing::warn!("Gliss: {err}; using a temporary config location");
             ConfigStore::new(
@@ -441,27 +445,126 @@ impl AppState {
                     .join(CONFIG_FILE_NAME),
             )
         });
-        let wordbook = WordbookDb::from_env().unwrap_or_else(|err| {
-            tracing::warn!("Gliss: {err}; using a temporary wordbook location");
-            let temp_db = std::env::temp_dir()
-                .join(CONFIG_DIR_NAME)
-                .join(WORDBOOK_FILE_NAME);
-            WordbookDb::open(temp_db).unwrap_or_else(|inner| {
-                tracing::error!("Gliss: {inner}; falling back to in-memory wordbook");
-                WordbookDb::open_in_memory().expect("in-memory wordbook")
-            })
-        });
+        let wordbook = match WordbookDb::from_env() {
+            Ok(db) => db,
+            Err(err) => {
+                tracing::warn!("Gliss: {err}; using a temporary wordbook location");
+                let temp_db = std::env::temp_dir()
+                    .join(CONFIG_DIR_NAME)
+                    .join(WORDBOOK_FILE_NAME);
+                match WordbookDb::open(temp_db) {
+                    Ok(db) => db,
+                    Err(inner) => {
+                        tracing::error!("Gliss: {inner}; falling back to in-memory wordbook");
+                        WordbookDb::open_in_memory()?
+                    }
+                }
+            }
+        };
+        let secrets: Arc<dyn SecretStore> = Arc::new(KeyringSecretStore::default());
         let initial = Self::load_config_or_default(&store);
-        Self::with_wordbook(store, initial, wordbook)
+        Self::try_with_wordbook(store, initial, wordbook, secrets)
+    }
+
+    /// Loads `store` and its sibling wordbook database using the OS credential store.
+    pub fn try_load(store: ConfigStore) -> Result<Self, GlissError> {
+        let secrets: Arc<dyn SecretStore> = Arc::new(KeyringSecretStore::default());
+        Self::try_load_with_secrets(store, secrets)
+    }
+
+    /// Loads `store` and its sibling wordbook database using a custom [`SecretStore`].
+    pub fn try_load_with_secrets(
+        store: ConfigStore,
+        secrets: Arc<dyn SecretStore>,
+    ) -> Result<Self, GlissError> {
+        let initial = Self::load_config_or_default(&store);
+        let sibling_db = store.path().with_file_name(WORDBOOK_FILE_NAME);
+        let wordbook = match WordbookDb::open(&sibling_db) {
+            Ok(db) => db,
+            Err(_) => WordbookDb::open_in_memory()?,
+        };
+        Self::try_with_wordbook(store, initial, wordbook, secrets)
+    }
+
+    /// Migrates any legacy plaintext `api_key` into `secrets` and rewrites `config.json` with an
+    /// empty `api_key` and accurate `has_api_key` flag. Never panics when the keyring is absent.
+    fn finalize_loaded_config(
+        store: &ConfigStore,
+        mut cfg: AppConfig,
+        secrets: &dyn SecretStore,
+    ) -> AppConfig {
+        let legacy_key = cfg.ai_provider.api_key.trim().to_owned();
+        if !legacy_key.is_empty() {
+            let secret = SecretString::from(legacy_key);
+            match secrets.set_secret(AI_API_KEY_ACCOUNT, &secret) {
+                Ok(()) => {
+                    cfg.ai_provider.api_key.clear();
+                    cfg.ai_provider.has_api_key = true;
+                    if let Err(err) = store.save(&cfg) {
+                        tracing::warn!(
+                            error = %err,
+                            "Failed to rewrite config.json after migrating legacy API key"
+                        );
+                    }
+                }
+                Err(err) => {
+                    tracing::warn!(
+                        error = %err,
+                        "Failed to migrate legacy plaintext API key to OS credential store"
+                    );
+                    cfg.ai_provider.api_key.clear();
+                    cfg.ai_provider.has_api_key = false;
+                }
+            }
+            return cfg;
+        }
+
+        cfg.ai_provider.api_key.clear();
+        match secrets.get_secret(AI_API_KEY_ACCOUNT) {
+            Ok(Some(_)) => {
+                cfg.ai_provider.has_api_key = true;
+            }
+            Ok(None) => {
+                cfg.ai_provider.has_api_key = false;
+            }
+            Err(err) => {
+                tracing::warn!(
+                    error = %err,
+                    "OS credential store unavailable during startup; continuing with has_api_key = false"
+                );
+                cfg.ai_provider.has_api_key = false;
+            }
+        }
+        cfg
     }
 
     #[allow(dead_code)]
+    #[allow(
+        clippy::expect_used,
+        reason = "legacy infallible shim kept for src-tauri/src-native until callers migrate to try_new_with_secrets"
+    )]
+    pub fn new(store: ConfigStore, initial: AppConfig) -> Self {
+        Self::try_new_with_secrets(store, initial, Arc::new(MemorySecretStore::new()))
+            .expect("AppState::new failed to initialize")
+    }
+
+    /// Loads `%APPDATA%\Gliss\config.json` and `%APPDATA%\Gliss\wordbook.db`, falling back to
+    /// temporary locations on any failure so the app always starts cleanly.
+    #[allow(
+        clippy::expect_used,
+        reason = "legacy infallible shim kept for src-tauri/src-native until callers migrate to try_from_env"
+    )]
+    pub fn from_env() -> Self {
+        Self::try_from_env().expect("AppState::from_env failed to initialize")
+    }
+
+    #[allow(dead_code)]
+    #[allow(
+        clippy::expect_used,
+        reason = "legacy infallible shim kept for callers until migrated to try_load"
+    )]
     pub fn load(store: ConfigStore) -> Self {
-        let initial = Self::load_config_or_default(&store);
-        let sibling_db = store.path().with_file_name(WORDBOOK_FILE_NAME);
-        let wordbook = WordbookDb::open(&sibling_db)
-            .unwrap_or_else(|_| WordbookDb::open_in_memory().expect("in-memory wordbook"));
-        Self::with_wordbook(store, initial, wordbook)
+        Self::try_load(store).expect("AppState::load failed to initialize")
     }
 
     fn load_config_or_default(store: &ConfigStore) -> AppConfig {
@@ -507,15 +610,37 @@ impl AppState {
     }
 
     pub fn config_snapshot(&self) -> AppConfig {
-        self.lock_config().clone()
+        self.lock_config().public_view()
+    }
+
+    /// Explicitly removes the stored LLM API key from the OS credential store and updates config.
+    pub fn clear_api_key(&self) -> Result<AppConfig, GlissError> {
+        let mut guard = self.lock_config();
+        self.secrets.delete_secret(AI_API_KEY_ACCOUNT)?;
+        let mut next = guard.clone();
+        next.ai_provider.api_key.clear();
+        next.ai_provider.has_api_key = false;
+        let saved = self.store.save(&next)?;
+        *guard = saved.clone();
+        Ok(saved)
     }
 
     /// Persists first, then updates memory, holding the lock so concurrent saves never interleave
-    /// on the shared `.tmp` file. Skips redundant disk writes when the sanitized config matches
-    /// the in-memory state.
+    /// on the shared `.tmp` file. Non-empty `ai_provider.api_key` values are moved into the secret
+    /// store; an empty `api_key` preserves any existing stored secret instead of deleting it.
     pub fn replace_config(&self, next: &AppConfig) -> Result<AppConfig, GlissError> {
         let mut guard = self.lock_config();
-        let sanitized = next.sanitized();
+        let incoming_key = next.ai_provider.api_key.trim().to_owned();
+        let mut sanitized = next.sanitized();
+        if !incoming_key.is_empty() {
+            let secret = SecretString::from(incoming_key);
+            self.secrets.set_secret(AI_API_KEY_ACCOUNT, &secret)?;
+            sanitized.ai_provider.api_key.clear();
+            sanitized.ai_provider.has_api_key = true;
+        } else {
+            sanitized.ai_provider.api_key.clear();
+            sanitized.ai_provider.has_api_key = guard.ai_provider.has_api_key;
+        }
         if *guard == sanitized {
             return Ok(sanitized);
         }
@@ -584,6 +709,7 @@ impl AppState {
         req: TranslateRequest,
     ) -> Result<TranslateResponse, GlissError> {
         require_text(&req.text, "Text to translate")?;
+        crate::translator::validate_text_length(&req.text)?;
         let snapshot = self.config_snapshot();
         let direction_locked = req.direction_locked;
         self.translator()
@@ -901,7 +1027,8 @@ mod tests {
     fn temp_state() -> (tempfile::TempDir, AppState) {
         let dir = tempfile::tempdir().expect("tempdir");
         let store = ConfigStore::new(dir.path().join(CONFIG_DIR_NAME).join(CONFIG_FILE_NAME));
-        let state = AppState::load(store);
+        let secrets = Arc::new(MemorySecretStore::new());
+        let state = AppState::try_load_with_secrets(store, secrets).expect("temp state");
         (dir, state)
     }
 
@@ -1132,7 +1259,9 @@ mod tests {
         assert_eq!(saved, next);
         assert_eq!(state.config_snapshot(), next);
 
-        let reloaded = AppState::load(state.store.clone());
+        let reloaded =
+            AppState::try_load_with_secrets(state.store.clone(), Arc::clone(&state.secrets))
+                .expect("reload");
         assert_eq!(reloaded.config_snapshot(), next);
     }
 
@@ -1163,10 +1292,12 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let blocker = dir.path().join("not-a-dir");
         std::fs::write(&blocker, b"file").expect("write blocker");
-        let state = AppState::new(
+        let state = AppState::try_new_with_secrets(
             ConfigStore::new(blocker.join(CONFIG_FILE_NAME)),
             AppConfig::default(),
-        );
+            Arc::new(MemorySecretStore::new()),
+        )
+        .expect("state");
 
         let mut next = AppConfig::default();
         next.theme = ThemeMode::Light;
@@ -1253,7 +1384,9 @@ mod tests {
             .expect_err("registry failure must return error");
         assert_eq!(reg_err.code, ErrorCode::Platform);
         assert!(!state.config_snapshot().open_at_login);
-        let reloaded = AppState::load(state.store.clone());
+        let reloaded =
+            AppState::try_load_with_secrets(state.store.clone(), Arc::clone(&state.secrets))
+                .expect("reload");
         assert!(!reloaded.config_snapshot().open_at_login);
     }
 
@@ -1285,5 +1418,156 @@ mod tests {
         };
         let json = serde_json::to_string(&info).expect("serialize LexiconInfo");
         assert!(json.contains(r#""synonyms":[]"#), "unexpected json: {json}");
+    }
+
+    struct FailingSecretStore;
+
+    impl SecretStore for FailingSecretStore {
+        fn get_secret(&self, _account: &str) -> Result<Option<SecretString>, GlissError> {
+            Err(GlissError::new(ErrorCode::Config, "keyring unavailable"))
+        }
+
+        fn set_secret(&self, _account: &str, _secret: &SecretString) -> Result<(), GlissError> {
+            Err(GlissError::new(ErrorCode::Config, "keyring denied"))
+        }
+
+        fn delete_secret(&self, _account: &str) -> Result<(), GlissError> {
+            Err(GlissError::new(ErrorCode::Config, "keyring denied"))
+        }
+    }
+
+    #[test]
+    fn legacy_plaintext_api_key_migrates_to_secret_store_and_rewrites_disk() {
+        use secrecy::ExposeSecret;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join(CONFIG_DIR_NAME).join(CONFIG_FILE_NAME);
+        std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
+        std::fs::write(
+            &path,
+            br#"{
+                "aiProvider": {
+                    "provider": "openai-compatible",
+                    "endpoint": "https://api.openai.com/v1",
+                    "model": "gpt-4o-mini",
+                    "apiKey": "sk-legacy-plaintext-123"
+                }
+            }"#,
+        )
+        .expect("write legacy config");
+
+        let secrets = Arc::new(MemorySecretStore::new());
+        let state = AppState::try_load_with_secrets(
+            ConfigStore::new(path.clone()),
+            Arc::clone(&secrets) as Arc<dyn SecretStore>,
+        )
+        .expect("load with migration");
+
+        let snapshot = state.config_snapshot();
+        assert_eq!(snapshot.ai_provider.api_key, "");
+        assert!(snapshot.ai_provider.has_api_key);
+        assert_eq!(
+            secrets
+                .get_secret(AI_API_KEY_ACCOUNT)
+                .expect("read migrated secret")
+                .as_ref()
+                .map(ExposeSecret::expose_secret),
+            Some("sk-legacy-plaintext-123")
+        );
+
+        let disk_raw = std::fs::read_to_string(&path).expect("read rewritten config");
+        assert!(!disk_raw.contains("sk-legacy-plaintext-123"));
+        let disk_json: serde_json::Value =
+            serde_json::from_str(&disk_raw).expect("parse rewritten json");
+        assert_eq!(disk_json["aiProvider"]["apiKey"], "");
+        assert_eq!(disk_json["aiProvider"]["hasApiKey"], true);
+    }
+
+    #[test]
+    fn saving_empty_api_key_preserves_existing_secret_until_cleared_explicitly() {
+        use secrecy::ExposeSecret;
+
+        let (_dir, state) = temp_state();
+        let mut with_key = AppConfig::default();
+        with_key.ai_provider.api_key = "sk-keep-me".to_owned();
+        let saved = state.replace_config(&with_key).expect("save key");
+        assert_eq!(saved.ai_provider.api_key, "");
+        assert!(saved.ai_provider.has_api_key);
+
+        // Frontend sends redacted config with api_key == "" when updating another field.
+        let mut updated = state.config_snapshot();
+        updated.theme = ThemeMode::Light;
+        updated.ai_provider.api_key = String::new();
+        let saved_again = state.replace_config(&updated).expect("save theme");
+        assert_eq!(saved_again.theme, ThemeMode::Light);
+        assert!(saved_again.ai_provider.has_api_key);
+        assert_eq!(
+            state
+                .secrets
+                .get_secret(AI_API_KEY_ACCOUNT)
+                .expect("get preserved secret")
+                .as_ref()
+                .map(ExposeSecret::expose_secret),
+            Some("sk-keep-me")
+        );
+
+        let cleared = state.clear_api_key().expect("clear api key");
+        assert_eq!(cleared.ai_provider.api_key, "");
+        assert!(!cleared.ai_provider.has_api_key);
+        assert!(state
+            .secrets
+            .get_secret(AI_API_KEY_ACCOUNT)
+            .expect("get after clear")
+            .is_none());
+    }
+
+    #[test]
+    fn failing_secret_store_falls_back_on_load_and_errors_cleanly_on_save() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = ConfigStore::new(dir.path().join(CONFIG_DIR_NAME).join(CONFIG_FILE_NAME));
+        let state = AppState::try_load_with_secrets(store, Arc::new(FailingSecretStore))
+            .expect("must not panic when secret store unavailable");
+        assert!(!state.config_snapshot().ai_provider.has_api_key);
+
+        let mut next = AppConfig::default();
+        next.ai_provider.api_key = "sk-fail-save".to_owned();
+        let err = state
+            .replace_config(&next)
+            .expect_err("saving key must return config error");
+        assert_eq!(err.code, ErrorCode::Config);
+        assert!(!state.config_snapshot().ai_provider.has_api_key);
+    }
+
+    #[test]
+    fn translate_request_rejects_unknown_fields() {
+        let res = serde_json::from_value::<TranslateRequest>(json!({
+            "reqId": 1,
+            "text": "hello",
+            "direction": "en-id",
+            "techSafe": true,
+            "tone": "casual",
+            "unexpectedField": "boom"
+        }));
+        assert!(res.is_err(), "deny_unknown_fields must reject unknown keys");
+    }
+
+    #[tokio::test]
+    async fn app_state_translate_request_rejects_input_over_limit() {
+        let (_dir, state) = temp_state();
+        let req = TranslateRequest {
+            req_id: 77,
+            text: "x".repeat(MAX_TRANSLATE_CHARS + 1),
+            direction: Direction::EnId,
+            tech_safe: true,
+            tone: ReplyTone::Casual,
+            direction_locked: false,
+            source_lang: None,
+            target_lang: None,
+        };
+        let err = state
+            .translate_request(req)
+            .await
+            .expect_err("over-limit text must fail");
+        assert_eq!(err.code, ErrorCode::InvalidInput);
     }
 }
