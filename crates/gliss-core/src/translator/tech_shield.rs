@@ -237,7 +237,9 @@ pub fn protect_tokens_with_glossary(text: &str, custom_glossary: &[GlossaryRule]
         }
 
         // Advance one UTF-8 character verbatim.
-        let ch = text[i..].chars().next().expect("valid utf-8 boundary");
+        let Some(ch) = text.get(i..).and_then(|s| s.chars().next()) else {
+            break;
+        };
         masked.push(ch);
         i += ch.len_utf8();
     }
@@ -271,10 +273,9 @@ pub fn restore_tokens(translated: &str, protected: &ProtectedText) -> String {
             }
         }
 
-        let ch = translated[i..]
-            .chars()
-            .next()
-            .expect("valid utf-8 boundary");
+        let Some(ch) = translated.get(i..).and_then(|s| s.chars().next()) else {
+            break;
+        };
         out.push(ch);
         i += ch.len_utf8();
     }
@@ -300,10 +301,13 @@ pub fn strip_tech_tokens(text: &str) -> String {
             i = end;
             continue;
         }
-        let ch = protected.masked_text[i..]
-            .chars()
-            .next()
-            .expect("valid utf-8 boundary");
+        let Some(ch) = protected
+            .masked_text
+            .get(i..)
+            .and_then(|s| s.chars().next())
+        else {
+            break;
+        };
         out.push(ch);
         i += ch.len_utf8();
     }
@@ -911,5 +915,25 @@ mod tests {
             restore_tokens(&protected.masked_text, &protected),
             "Inti Gliss handles penangan retry khusus and Kopi Susu with Gliss!"
         );
+    }
+
+    #[test]
+    fn preserves_multibyte_unicode_and_emoji_without_panicking() {
+        let input = "Café naïve résumé 🚀👩🏽‍💻 日本語テスト `cargo test` --flag=1 https://example.com/ok retry handler!";
+        let protected = protect_tokens(input);
+        assert!(protected.tokens.contains(&"`cargo test`".to_owned()));
+        assert!(protected.tokens.contains(&"--flag=1".to_owned()));
+        assert!(protected
+            .tokens
+            .contains(&"https://example.com/ok".to_owned()));
+        assert!(protected.tokens.contains(&"retry handler".to_owned()));
+        assert_eq!(restore_tokens(&protected.masked_text, &protected), input);
+
+        let stripped = strip_tech_tokens(input);
+        assert!(stripped.contains("Café naïve résumé"));
+        assert!(stripped.contains("🚀👩🏽‍💻"));
+        assert!(stripped.contains("日本語テスト"));
+        assert!(!stripped.contains("cargo test"));
+        assert!(!stripped.contains("https://example.com/ok"));
     }
 }

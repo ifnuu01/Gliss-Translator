@@ -18,6 +18,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
+use secrecy::SecretString;
 use tokio_util::sync::CancellationToken;
 
 use crate::config::{
@@ -27,11 +28,27 @@ use crate::config::{
 use crate::ipc::{
     ErrorCode, GlissError, InspectWordResponse, LexiconInfo, TranslateRequest, TranslateResponse,
 };
+use crate::secrets::{SecretStore, AI_API_KEY_ACCOUNT};
 use crate::translator::gtx_client::{GtxClient, GtxOutput};
 use crate::translator::llm_client::LlmClient;
 
 /// Maximum number of raw provider translations retained in RAM before FIFO eviction.
 pub const MAX_TRANSLATION_CACHE_ENTRIES: usize = 256;
+/// Maximum input length accepted by the translation pipeline (in Unicode scalar values).
+pub const MAX_TRANSLATE_CHARS: usize = 50_000;
+
+/// Rejects input text exceeding [`MAX_TRANSLATE_CHARS`] Unicode scalar values.
+pub fn validate_text_length(text: &str) -> Result<(), GlissError> {
+    if text.chars().nth(MAX_TRANSLATE_CHARS).is_some() {
+        return Err(GlissError::new(
+            ErrorCode::InvalidInput,
+            format!(
+                "Text to translate exceeds the maximum length of {MAX_TRANSLATE_CHARS} characters."
+            ),
+        ));
+    }
+    Ok(())
+}
 
 #[derive(Debug, Clone)]
 struct ActiveRequest {
@@ -295,22 +312,64 @@ impl TranslationCache {
 
 /// High-level async translation service coordinating sanitization, Tech-Safe masking,
 /// language detection, cancellation, bounded RAM caching, and GTX/LLM execution.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct TranslatorService {
     gtx: GtxClient,
     llm: LlmClient,
     registry: CancellationRegistry,
     cache: Arc<Mutex<TranslationCache>>,
+    secret_store: Option<Arc<dyn SecretStore>>,
+}
+
+impl std::fmt::Debug for TranslatorService {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TranslatorService")
+            .field("gtx", &self.gtx)
+            .field("llm", &self.llm)
+            .field("registry", &self.registry)
+            .field("cache", &self.cache)
+            .field("has_secret_store", &self.secret_store.is_some())
+            .finish()
+    }
 }
 
 impl TranslatorService {
     pub fn new() -> Result<Self, GlissError> {
+        Self::build(None)
+    }
+
+    /// Creates a `TranslatorService` sharing one HTTP client across GTX and LLM while resolving
+    /// provider API keys from `secret_store` when `AiProviderConfig.api_key` is redacted.
+    pub fn with_secret_store(secret_store: Arc<dyn SecretStore>) -> Result<Self, GlissError> {
+        Self::build(Some(secret_store))
+    }
+
+    fn build(secret_store: Option<Arc<dyn SecretStore>>) -> Result<Self, GlissError> {
+        let http_client = gtx_client::build_http_client()?;
         Ok(Self {
-            gtx: GtxClient::new()?,
-            llm: LlmClient::new()?,
+            gtx: GtxClient::with_client(http_client.clone()),
+            llm: LlmClient::with_client(http_client),
             registry: CancellationRegistry::new(),
             cache: Arc::new(Mutex::new(TranslationCache::default())),
+            secret_store,
         })
+    }
+
+    fn resolve_runtime_api_key(
+        &self,
+        ai_config: &AiProviderConfig,
+    ) -> Result<Option<SecretString>, GlissError> {
+        let inline = ai_config.api_key.trim();
+        if !inline.is_empty() {
+            return Ok(Some(SecretString::from(inline.to_owned())));
+        }
+        if ai_config.provider == TranslationProvider::Gtx {
+            return Ok(None);
+        }
+        let Some(ref store) = self.secret_store else {
+            return Ok(None);
+        };
+        store.get_secret(AI_API_KEY_ACCOUNT)
     }
 
     #[allow(dead_code)]
@@ -383,6 +442,7 @@ impl TranslatorService {
         let llm = self.llm.clone();
         let cfg = ai_config.clone();
         let preserve_placeholders = req.tech_safe;
+        let runtime_secret = self.resolve_runtime_api_key(ai_config)?;
 
         self.translate_with_langs_and_glossary_runner(
             req,
@@ -394,6 +454,7 @@ impl TranslatorService {
                 let gtx = gtx.clone();
                 let llm = llm.clone();
                 let cfg = cfg.clone();
+                let secret = runtime_secret.clone();
                 async move {
                     match cfg.provider {
                         TranslationProvider::Gtx => {
@@ -403,12 +464,13 @@ impl TranslatorService {
                         | TranslationProvider::Gemini
                         | TranslationProvider::Ollama => {
                             let translated_text = llm
-                                .translate_with_tone_langs(
+                                .translate_with_tone_langs_with_secret(
                                     &payload,
                                     &src,
                                     &tgt,
                                     tone,
                                     &cfg,
+                                    secret.as_ref(),
                                     preserve_placeholders,
                                 )
                                 .await?;
@@ -438,6 +500,7 @@ impl TranslatorService {
         let gtx = self.gtx.clone();
         let llm = self.llm.clone();
         let cfg = ai_config.clone();
+        let runtime_secret = self.resolve_runtime_api_key(ai_config)?;
 
         self.inspect_single_word_with_runner(
             word,
@@ -448,6 +511,7 @@ impl TranslatorService {
                 let gtx = gtx.clone();
                 let llm = llm.clone();
                 let cfg = cfg.clone();
+                let secret = runtime_secret.clone();
                 async move {
                     match cfg.provider {
                         TranslationProvider::Gtx => {
@@ -457,12 +521,13 @@ impl TranslatorService {
                         | TranslationProvider::Gemini
                         | TranslationProvider::Ollama => {
                             let translated_text = llm
-                                .translate_with_tone_langs(
+                                .translate_with_tone_langs_with_secret(
                                     &payload,
                                     &src,
                                     &tgt,
                                     ReplyTone::Casual,
                                     &cfg,
+                                    secret.as_ref(),
                                     false,
                                 )
                                 .await?;
@@ -639,6 +704,7 @@ impl TranslatorService {
                 "Text to translate cannot be empty.",
             ));
         }
+        validate_text_length(&req.text)?;
 
         let cleaned = sanitizer::clean_source_text(&req.text);
         if cleaned.trim().is_empty() {
@@ -913,6 +979,7 @@ impl TranslatorService {
         secondary_target_lang: &str,
         custom_glossary: &[GlossaryRule],
     ) -> Result<TranslateResponse, GlissError> {
+        validate_text_length(text)?;
         let cleaned = sanitizer::clean_source_text(text);
         if cleaned.trim().is_empty() {
             return Err(GlissError::new(
@@ -1067,14 +1134,16 @@ impl TranslatorService {
             TranslationProvider::OpenaiCompatible
             | TranslationProvider::Gemini
             | TranslationProvider::Ollama => {
+                let runtime_secret = self.resolve_runtime_api_key(ai_config)?;
                 let translated_text = self
                     .llm
-                    .translate_with_tone_langs(
+                    .translate_with_tone_langs_with_secret(
                         &payload,
                         &src,
                         &tgt,
                         tone,
                         ai_config,
+                        runtime_secret.as_ref(),
                         preserve_placeholders,
                     )
                     .await?;
@@ -1754,5 +1823,102 @@ mod tests {
         release.notify_one();
         let main_resp = main_task.await.expect("join").expect("main succeeds");
         assert!(main_resp.translated_text.contains("Handler Ulang"));
+    }
+
+    #[tokio::test]
+    async fn rejects_input_over_max_translate_chars_without_calling_provider() {
+        let service = TranslatorService::new().expect("service");
+        let calls = Arc::new(AtomicUsize::new(0));
+        let calls_inner = Arc::clone(&calls);
+
+        let too_long = "a".repeat(MAX_TRANSLATE_CHARS + 1);
+        let err = service
+            .translate_with_runner(sample_req(900, &too_long), true, move |_, _, _| {
+                let c = Arc::clone(&calls_inner);
+                async move {
+                    c.fetch_add(1, AtomicOrdering::SeqCst);
+                    Ok(ProviderTranslation::default())
+                }
+            })
+            .await
+            .expect_err("over-limit input must fail");
+        assert_eq!(err.code, ErrorCode::InvalidInput);
+        assert_eq!(calls.load(AtomicOrdering::SeqCst), 0);
+
+        let exact = "b".repeat(MAX_TRANSLATE_CHARS);
+        assert!(validate_text_length(&exact).is_ok());
+    }
+
+    #[tokio::test]
+    async fn translator_service_resolves_api_key_from_secret_store() {
+        use crate::secrets::MemorySecretStore;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let store = Arc::new(MemorySecretStore::new());
+        store
+            .set_secret(
+                AI_API_KEY_ACCOUNT,
+                &SecretString::from("sk-from-memory-store"),
+            )
+            .expect("store secret");
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut s, _) = listener.accept().await.unwrap();
+            let mut buf = vec![0u8; 4096];
+            let mut raw = Vec::new();
+            loop {
+                match s.read(&mut buf).await {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        raw.extend_from_slice(&buf[..n]);
+                        if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                            let header = String::from_utf8_lossy(&raw[..pos]).to_ascii_lowercase();
+                            let len = header
+                                .lines()
+                                .find_map(|line| line.strip_prefix("content-length:"))
+                                .and_then(|v| v.trim().parse::<usize>().ok())
+                                .unwrap_or(0);
+                            if raw.len() >= pos + 4 + len {
+                                break;
+                            }
+                        }
+                    }
+                    Err(_) => break,
+                }
+            }
+            let req_text = String::from_utf8_lossy(&raw).into_owned();
+            let body = r#"{"choices":[{"message":{"content":"Halo dari secret store"}}]}"#;
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = s.write_all(resp.as_bytes()).await;
+            let _ = s.shutdown().await;
+            req_text
+        });
+
+        let service = TranslatorService::with_secret_store(store).expect("service");
+        let redacted_cfg = AiProviderConfig {
+            provider: TranslationProvider::OpenaiCompatible,
+            endpoint: format!("http://{addr}/v1"),
+            model: "gpt-4o-mini".to_owned(),
+            api_key: String::new(),
+            has_api_key: true,
+        };
+        let resp = service
+            .translate_background("Hello world", "en", "id", false, &redacted_cfg, "en", &[])
+            .await
+            .expect("translate_background should succeed using secret store");
+        assert_eq!(resp.translated_text, "Halo dari secret store");
+
+        let received = server.await.unwrap();
+        assert!(
+            received
+                .to_ascii_lowercase()
+                .contains("authorization: bearer sk-from-memory-store"),
+            "missing bearer token from secret store: {received}"
+        );
     }
 }

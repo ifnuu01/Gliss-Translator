@@ -3,7 +3,10 @@
 //! Formats strict `casual` (Slack/Discord developer chat) vs `formal` (email/PR/client) system
 //! prompts with zero conversational filler and reuses the shared 8-second `native-tls` HTTP client.
 
+use std::time::Duration;
+
 use reqwest::{Client, Url};
+use secrecy::{ExposeSecret, SecretString};
 use serde_json::{json, Value};
 
 use crate::config::{
@@ -11,19 +14,33 @@ use crate::config::{
 };
 use crate::ipc::{ErrorCode, GlissError};
 use crate::translator::gtx_client::{
-    build_http_client, map_http_status, map_reqwest_error, split_into_chunks, MAX_CHUNK_CHARS,
+    build_http_client, map_http_status, map_reqwest_error, read_json_bounded, shared_http_client,
+    split_into_chunks, BoundedReadError, MAX_CHUNK_CHARS, MAX_HTTP_RESPONSE_BYTES,
 };
 
 pub const DEFAULT_OPENAI_ENDPOINT: &str = "https://api.openai.com/v1/chat/completions";
 pub const DEFAULT_GEMINI_ENDPOINT: &str = "https://generativelanguage.googleapis.com";
 pub const DEFAULT_OLLAMA_ENDPOINT: &str = "http://localhost:11434";
+/// Maximum number of attempts for transient LLM request failures (200ms -> 400ms backoff).
+pub const LLM_MAX_ATTEMPTS: usize = 3;
+/// Base retry backoff delay in milliseconds before the second attempt.
+pub const LLM_RETRY_BASE_DELAY_MS: u64 = 200;
+
+/// Returns the exponential backoff delay after transient failure `attempt_index` (0-based).
+pub fn retry_backoff_delay(attempt_index: usize) -> Duration {
+    let shift = u32::try_from(attempt_index.min(8)).unwrap_or(8);
+    let factor = 1_u64.checked_shl(shift).unwrap_or(u64::MAX);
+    Duration::from_millis(LLM_RETRY_BASE_DELAY_MS.saturating_mul(factor))
+}
 
 /// Prepared HTTP request metadata for offline testing and execution.
-#[derive(Debug, Clone, PartialEq)]
+///
+/// Secrets are wrapped in [`SecretString`] so `Debug` output always prints `[REDACTED]`.
+#[derive(Debug, Clone)]
 pub struct PreparedLlmRequest {
     pub url: String,
-    pub bearer_token: Option<String>,
-    pub gemini_api_key: Option<String>,
+    pub bearer_token: Option<SecretString>,
+    pub gemini_api_key: Option<SecretString>,
     pub body: Value,
     pub provider_label: &'static str,
 }
@@ -38,6 +55,11 @@ impl LlmClient {
         Ok(Self {
             client: build_http_client()?,
         })
+    }
+
+    /// Creates an `LlmClient` reusing an externally managed shared `reqwest::Client`.
+    pub fn with_client(client: Client) -> Self {
+        Self { client }
     }
 
     pub async fn translate_with_tone(
@@ -72,50 +94,51 @@ impl LlmClient {
         config: &AiProviderConfig,
         preserve_placeholders: bool,
     ) -> Result<String, GlissError> {
+        self.translate_with_tone_langs_with_secret(
+            text,
+            source_lang,
+            target_lang,
+            tone,
+            config,
+            None,
+            preserve_placeholders,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn translate_with_tone_langs_with_secret(
+        &self,
+        text: &str,
+        source_lang: &str,
+        target_lang: &str,
+        tone: ReplyTone,
+        config: &AiProviderConfig,
+        api_key_override: Option<&SecretString>,
+        preserve_placeholders: bool,
+    ) -> Result<String, GlissError> {
         if text.trim().is_empty() {
             return Err(GlissError::new(
                 ErrorCode::EmptyInput,
                 "Text to translate cannot be empty.",
             ));
         }
+        crate::translator::validate_text_length(text)?;
 
         let chunks = split_into_chunks(text, MAX_CHUNK_CHARS);
         let mut combined = String::with_capacity(text.len());
 
         for (idx, chunk) in chunks.iter().enumerate() {
-            let prepared = prepare_request_langs(
+            let prepared = prepare_request_langs_with_secret(
                 &chunk.text,
                 source_lang,
                 target_lang,
                 tone,
                 config,
+                api_key_override,
                 preserve_placeholders,
             )?;
-            let mut req = self.client.post(&prepared.url).json(&prepared.body);
-            if let Some(ref bearer) = prepared.bearer_token {
-                req = req.bearer_auth(bearer);
-            }
-            if let Some(ref api_key) = prepared.gemini_api_key {
-                req = req.header("x-goog-api-key", api_key);
-            }
-
-            let response = req
-                .send()
-                .await
-                .map_err(|err| map_reqwest_error(&err, prepared.provider_label))?;
-
-            let status = response.status();
-            if !status.is_success() {
-                return Err(map_http_status(status, prepared.provider_label));
-            }
-
-            let payload: Value = response.json().await.map_err(|err| {
-                GlissError::new(
-                    ErrorCode::Network,
-                    format!("{} returned invalid JSON: {err}", prepared.provider_label),
-                )
-            })?;
-
+            let payload = self.send_prepared_with_retry(&prepared).await?;
             let piece = parse_llm_response(config.provider, &payload)?;
             if idx > 0 {
                 combined.push_str(chunk.separator_before);
@@ -125,16 +148,112 @@ impl LlmClient {
 
         Ok(combined)
     }
+
+    async fn send_prepared_with_retry(
+        &self,
+        prepared: &PreparedLlmRequest,
+    ) -> Result<Value, GlissError> {
+        for attempt in 0..LLM_MAX_ATTEMPTS {
+            let mut req = self.client.post(&prepared.url).json(&prepared.body);
+            if let Some(ref bearer) = prepared.bearer_token {
+                req = req.bearer_auth(bearer.expose_secret());
+            }
+            if let Some(ref api_key) = prepared.gemini_api_key {
+                req = req.header("x-goog-api-key", api_key.expose_secret());
+            }
+
+            let response = match req.send().await {
+                Ok(resp) => resp,
+                Err(err) => {
+                    let is_transient = err.is_timeout() || err.is_connect();
+                    if is_transient && attempt + 1 < LLM_MAX_ATTEMPTS {
+                        let delay = retry_backoff_delay(attempt);
+                        tracing::warn!(
+                            provider = prepared.provider_label,
+                            attempt = attempt + 1,
+                            max_attempts = LLM_MAX_ATTEMPTS,
+                            delay_ms = delay.as_millis() as u64,
+                            "Transient LLM transport error; retrying"
+                        );
+                        tokio::time::sleep(delay).await;
+                        continue;
+                    }
+                    return Err(map_reqwest_error(&err, prepared.provider_label));
+                }
+            };
+
+            let status = response.status();
+            if status.is_server_error() {
+                if attempt + 1 < LLM_MAX_ATTEMPTS {
+                    let delay = retry_backoff_delay(attempt);
+                    tracing::warn!(
+                        provider = prepared.provider_label,
+                        status = status.as_u16(),
+                        attempt = attempt + 1,
+                        max_attempts = LLM_MAX_ATTEMPTS,
+                        delay_ms = delay.as_millis() as u64,
+                        "Transient LLM 5xx status; retrying"
+                    );
+                    tokio::time::sleep(delay).await;
+                    continue;
+                }
+                return Err(map_http_status(status, prepared.provider_label));
+            }
+            if !status.is_success() {
+                return Err(map_http_status(status, prepared.provider_label));
+            }
+
+            match read_json_bounded::<Value>(response, MAX_HTTP_RESPONSE_BYTES).await {
+                Ok(payload) => return Ok(payload),
+                Err(BoundedReadError::TooLarge { limit }) => {
+                    return Err(GlissError::new(
+                        ErrorCode::Network,
+                        format!(
+                            "{} response exceeded maximum allowed size ({limit} bytes).",
+                            prepared.provider_label
+                        ),
+                    ));
+                }
+                Err(BoundedReadError::Transport(err)) => {
+                    let is_transient = err.is_timeout() || err.is_connect();
+                    if is_transient && attempt + 1 < LLM_MAX_ATTEMPTS {
+                        let delay = retry_backoff_delay(attempt);
+                        tracing::warn!(
+                            provider = prepared.provider_label,
+                            attempt = attempt + 1,
+                            max_attempts = LLM_MAX_ATTEMPTS,
+                            delay_ms = delay.as_millis() as u64,
+                            "Transient LLM body read error; retrying"
+                        );
+                        tokio::time::sleep(delay).await;
+                        continue;
+                    }
+                    return Err(map_reqwest_error(&err, prepared.provider_label));
+                }
+                Err(BoundedReadError::InvalidJson(err)) => {
+                    return Err(GlissError::new(
+                        ErrorCode::Network,
+                        format!("{} returned invalid JSON: {err}", prepared.provider_label),
+                    ));
+                }
+            }
+        }
+
+        Err(GlissError::new(
+            ErrorCode::Network,
+            format!("{} request failed after retries.", prepared.provider_label),
+        ))
+    }
 }
 
-/// Convenience wrapper for tone-aware LLM translation.
+/// Convenience wrapper for tone-aware LLM translation reusing the shared HTTP client.
 pub async fn translate_with_tone(
     text: &str,
     direction: Direction,
     tone: ReplyTone,
     config: &AiProviderConfig,
 ) -> Result<String, GlissError> {
-    let client = LlmClient::new()?;
+    let client = LlmClient::with_client(shared_http_client()?);
     client
         .translate_with_tone(text, direction, tone, config, true)
         .await
@@ -221,6 +340,28 @@ pub fn prepare_request_langs(
     config: &AiProviderConfig,
     preserve_placeholders: bool,
 ) -> Result<PreparedLlmRequest, GlissError> {
+    prepare_request_langs_with_secret(
+        text,
+        source_lang,
+        target_lang,
+        tone,
+        config,
+        None,
+        preserve_placeholders,
+    )
+}
+
+/// Builds a multi-language LLM request payload using an optional runtime [`SecretString`] key
+/// (typically resolved from [`crate::secrets::SecretStore`]) without mutating `config`.
+pub fn prepare_request_langs_with_secret(
+    text: &str,
+    source_lang: &str,
+    target_lang: &str,
+    tone: ReplyTone,
+    config: &AiProviderConfig,
+    api_key_override: Option<&SecretString>,
+    preserve_placeholders: bool,
+) -> Result<PreparedLlmRequest, GlissError> {
     let model = config.model.trim();
     if model.is_empty() {
         return Err(GlissError::new(
@@ -231,7 +372,15 @@ pub fn prepare_request_langs(
 
     let system_prompt =
         build_system_prompt_langs(source_lang, target_lang, tone, preserve_placeholders);
-    let api_key = config.api_key.trim();
+    let resolved_secret: Option<SecretString> = api_key_override
+        .and_then(|s| {
+            let trimmed = s.expose_secret().trim();
+            (!trimmed.is_empty()).then(|| SecretString::from(trimmed.to_owned()))
+        })
+        .or_else(|| {
+            let trimmed = config.api_key.trim();
+            (!trimmed.is_empty()).then(|| SecretString::from(trimmed.to_owned()))
+        });
 
     match config.provider {
         TranslationProvider::Gtx => Err(GlissError::new(
@@ -241,7 +390,7 @@ pub fn prepare_request_langs(
         TranslationProvider::OpenaiCompatible => {
             let url = resolve_openai_url(&config.endpoint)?;
             let is_local = is_localhost_url(&url);
-            if api_key.is_empty() && !is_local {
+            if resolved_secret.is_none() && !is_local {
                 return Err(GlissError::new(
                     ErrorCode::Config,
                     "API key is required for remote OpenAI-compatible endpoints.",
@@ -257,19 +406,19 @@ pub fn prepare_request_langs(
             });
             Ok(PreparedLlmRequest {
                 url,
-                bearer_token: (!api_key.is_empty()).then(|| api_key.to_owned()),
+                bearer_token: resolved_secret,
                 gemini_api_key: None,
                 body,
                 provider_label: "OpenAI-compatible provider",
             })
         }
         TranslationProvider::Gemini => {
-            if api_key.is_empty() {
+            let Some(gemini_api_key) = resolved_secret else {
                 return Err(GlissError::new(
                     ErrorCode::Config,
                     "API key is required for Gemini.",
                 ));
-            }
+            };
             let url = resolve_gemini_url(&config.endpoint, model)?;
             let body = json!({
                 "system_instruction": {
@@ -288,7 +437,7 @@ pub fn prepare_request_langs(
             Ok(PreparedLlmRequest {
                 url,
                 bearer_token: None,
-                gemini_api_key: Some(api_key.to_owned()),
+                gemini_api_key: Some(gemini_api_key),
                 body,
                 provider_label: "Gemini",
             })
@@ -308,7 +457,7 @@ pub fn prepare_request_langs(
             });
             Ok(PreparedLlmRequest {
                 url,
-                bearer_token: (!api_key.is_empty()).then(|| api_key.to_owned()),
+                bearer_token: resolved_secret,
                 gemini_api_key: None,
                 body,
                 provider_label: "Ollama",
@@ -383,6 +532,7 @@ fn resolve_openai_url(endpoint: &str) -> Result<String, GlissError> {
 }
 
 fn resolve_gemini_url(endpoint: &str, model: &str) -> Result<String, GlissError> {
+    validate_gemini_model(model)?;
     let raw = endpoint.trim();
     let candidate = if raw.is_empty() {
         format!("{DEFAULT_GEMINI_ENDPOINT}/v1beta/models/{model}:generateContent")
@@ -400,6 +550,21 @@ fn resolve_gemini_url(endpoint: &str, model: &str) -> Result<String, GlissError>
     Ok(candidate)
 }
 
+fn validate_gemini_model(model: &str) -> Result<(), GlissError> {
+    if model.is_empty()
+        || model.contains("..")
+        || model
+            .chars()
+            .any(|ch| matches!(ch, '/' | '\\' | '?' | '#') || ch.is_whitespace() || ch.is_control())
+    {
+        return Err(GlissError::new(
+            ErrorCode::Config,
+            format!("Invalid Gemini model segment '{model}'."),
+        ));
+    }
+    Ok(())
+}
+
 fn resolve_ollama_url(endpoint: &str) -> Result<String, GlissError> {
     let raw = endpoint.trim();
     let candidate = if raw.is_empty() {
@@ -414,12 +579,47 @@ fn resolve_ollama_url(endpoint: &str) -> Result<String, GlissError> {
 }
 
 fn validate_url(url: &str) -> Result<Url, GlissError> {
-    Url::parse(url).map_err(|err| {
+    if url.chars().any(|ch| ch.is_whitespace() || ch.is_control()) {
+        return Err(GlissError::new(
+            ErrorCode::Config,
+            format!("Invalid AI provider endpoint URL '{url}': contains whitespace or control characters."),
+        ));
+    }
+    let parsed = Url::parse(url).map_err(|err| {
         GlissError::new(
             ErrorCode::Config,
             format!("Invalid AI provider endpoint URL '{url}': {err}"),
         )
-    })
+    })?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err(GlissError::new(
+            ErrorCode::Config,
+            format!(
+                "Invalid AI provider endpoint URL '{url}': only http and https schemes are allowed."
+            ),
+        ));
+    }
+    if parsed.host_str().is_none() {
+        return Err(GlissError::new(
+            ErrorCode::Config,
+            format!("Invalid AI provider endpoint URL '{url}': host is missing."),
+        ));
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(GlissError::new(
+            ErrorCode::Config,
+            format!(
+                "Invalid AI provider endpoint URL '{url}': embedded credentials are not allowed."
+            ),
+        ));
+    }
+    if parsed.query().is_some() || parsed.fragment().is_some() {
+        return Err(GlissError::new(
+            ErrorCode::Config,
+            format!("Invalid AI provider endpoint URL '{url}': query strings and fragments are not allowed."),
+        ));
+    }
+    Ok(parsed)
 }
 
 fn is_localhost_url(url: &str) -> bool {
@@ -455,12 +655,20 @@ mod tests {
             endpoint: "https://api.openai.com/v1".to_owned(),
             model: "gpt-4o-mini".to_owned(),
             api_key: "sk-test".to_owned(),
+            has_api_key: false,
         };
         let req = prepare_request("Halo tim", Direction::IdEn, ReplyTone::Casual, &cfg, true)
             .expect("prepare openai");
         assert_eq!(req.url, "https://api.openai.com/v1/chat/completions");
-        assert_eq!(req.bearer_token.as_deref(), Some("sk-test"));
+        assert_eq!(
+            req.bearer_token.as_ref().map(ExposeSecret::expose_secret),
+            Some("sk-test")
+        );
         assert_eq!(req.body["model"], "gpt-4o-mini");
+
+        let debug = format!("{req:?}");
+        assert!(!debug.contains("sk-test"));
+        assert!(debug.contains("Secret"));
 
         let parsed = parse_llm_response(
             TranslationProvider::OpenaiCompatible,
@@ -479,6 +687,7 @@ mod tests {
             endpoint: String::new(),
             model: "gemini-2.5-flash".to_owned(),
             api_key: "AIza-test".to_owned(),
+            has_api_key: false,
         };
         let req = prepare_request(
             "Mohon ditinjau PR ini.",
@@ -492,7 +701,13 @@ mod tests {
             req.url,
             "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent"
         );
-        assert_eq!(req.gemini_api_key.as_deref(), Some("AIza-test"));
+        assert_eq!(
+            req.gemini_api_key.as_ref().map(ExposeSecret::expose_secret),
+            Some("AIza-test")
+        );
+        let debug = format!("{req:?}");
+        assert!(!debug.contains("AIza-test"));
+        assert!(debug.contains("Secret"));
         assert!(req.body["system_instruction"]["parts"][0]["text"]
             .as_str()
             .expect("system text")
@@ -522,6 +737,7 @@ mod tests {
             endpoint: "http://localhost:11434".to_owned(),
             model: "llama3.2".to_owned(),
             api_key: String::new(),
+            has_api_key: false,
         };
         let req = prepare_request(
             "Cek log dulu",
@@ -532,7 +748,7 @@ mod tests {
         )
         .expect("prepare ollama");
         assert_eq!(req.url, "http://localhost:11434/api/chat");
-        assert_eq!(req.bearer_token, None);
+        assert!(req.bearer_token.is_none());
         assert_eq!(req.body["stream"], false);
 
         let parsed = parse_llm_response(
@@ -550,6 +766,7 @@ mod tests {
             endpoint: "https://api.openai.com/v1".to_owned(),
             model: "gpt-4o-mini".to_owned(),
             api_key: String::new(),
+            has_api_key: false,
         };
         assert_eq!(
             prepare_request(
@@ -584,5 +801,243 @@ mod tests {
         assert!(ja_id.contains("Japanese to Indonesian"));
         let auto_en = build_system_prompt_langs("auto", "en", ReplyTone::Formal, false);
         assert!(auto_en.contains("the detected source language to English"));
+    }
+
+    #[test]
+    fn rejects_non_http_schemes_and_url_injection() {
+        let bad_urls = [
+            "file:///etc/passwd",
+            "ftp://example.com/v1",
+            "javascript:alert(1)",
+            "https://user:pass@api.openai.com/v1",
+            "https://api.openai.com/v1?redirect=evil",
+            "https://api.openai.com/v1#fragment",
+        ];
+        for url in bad_urls {
+            assert_eq!(
+                validate_url(url).expect_err(url).code,
+                ErrorCode::Config,
+                "validate_url should reject {url}"
+            );
+            assert_eq!(
+                resolve_openai_url(url).expect_err(url).code,
+                ErrorCode::Config
+            );
+            assert_eq!(
+                resolve_ollama_url(url).expect_err(url).code,
+                ErrorCode::Config
+            );
+            assert_eq!(
+                resolve_gemini_url(url, "gemini-2.5-flash")
+                    .expect_err(url)
+                    .code,
+                ErrorCode::Config
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_dangerous_gemini_model_segments() {
+        let bad_models = [
+            "",
+            "../evil",
+            "models/gemini-2.5-flash",
+            "gemini\\evil",
+            "gemini?key=leak",
+            "gemini#frag",
+            "gemini flash",
+            "gemini\tflash",
+        ];
+        for model in bad_models {
+            let err = resolve_gemini_url("", model).expect_err("bad model must fail");
+            assert_eq!(err.code, ErrorCode::Config, "model: {model:?}");
+        }
+        assert!(resolve_gemini_url("", "gemini-2.5-flash").is_ok());
+    }
+
+    #[test]
+    fn retry_backoff_delays_follow_200ms_then_400ms() {
+        assert_eq!(retry_backoff_delay(0), Duration::from_millis(200));
+        assert_eq!(retry_backoff_delay(1), Duration::from_millis(400));
+    }
+
+    async fn read_http_req(stream: &mut tokio::net::TcpStream) -> String {
+        use tokio::io::AsyncReadExt;
+        let mut buf = vec![0u8; 4096];
+        let mut raw = Vec::new();
+        loop {
+            match stream.read(&mut buf).await {
+                Ok(0) => break,
+                Ok(n) => {
+                    raw.extend_from_slice(&buf[..n]);
+                    if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                        let header = String::from_utf8_lossy(&raw[..pos]).to_ascii_lowercase();
+                        let content_len = header
+                            .lines()
+                            .find_map(|line| line.strip_prefix("content-length:"))
+                            .and_then(|v| v.trim().parse::<usize>().ok())
+                            .unwrap_or(0);
+                        if raw.len() >= pos + 4 + content_len {
+                            break;
+                        }
+                    }
+                }
+                Err(_) => break,
+            }
+        }
+        String::from_utf8_lossy(&raw).into_owned()
+    }
+
+    async fn write_http_resp(stream: &mut tokio::net::TcpStream, status: &str, body: &str) {
+        use tokio::io::AsyncWriteExt;
+        let resp = format!(
+            "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        let _ = stream.write_all(resp.as_bytes()).await;
+        let _ = stream.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn retries_transient_5xx_and_does_not_retry_4xx() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+
+        // 1. Two 503s followed by 200 OK -> succeeds on attempt 3.
+        let listener_5xx = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr_5xx = listener_5xx.local_addr().unwrap();
+        let hits_5xx = Arc::new(AtomicUsize::new(0));
+        let hits_5xx_srv = Arc::clone(&hits_5xx);
+        let server_5xx = tokio::spawn(async move {
+            for idx in 0..3 {
+                let (mut s, _) = listener_5xx.accept().await.unwrap();
+                let _ = read_http_req(&mut s).await;
+                hits_5xx_srv.fetch_add(1, Ordering::SeqCst);
+                if idx < 2 {
+                    write_http_resp(&mut s, "503 Service Unavailable", "").await;
+                } else {
+                    write_http_resp(
+                        &mut s,
+                        "200 OK",
+                        r#"{"choices":[{"message":{"content":"Recovered"}}]}"#,
+                    )
+                    .await;
+                }
+            }
+        });
+
+        let client = LlmClient::new().expect("llm client");
+        let cfg = AiProviderConfig {
+            provider: TranslationProvider::OpenaiCompatible,
+            endpoint: format!("http://{addr_5xx}/v1"),
+            model: "gpt-4o-mini".to_owned(),
+            api_key: "sk-local".to_owned(),
+            has_api_key: false,
+        };
+        let out = client
+            .translate_with_tone("halo", Direction::IdEn, ReplyTone::Casual, &cfg, false)
+            .await
+            .expect("should recover on attempt 3");
+        assert_eq!(out, "Recovered");
+        assert_eq!(hits_5xx.load(Ordering::SeqCst), 3);
+        server_5xx.await.unwrap();
+
+        // 2. Three consecutive 503s -> fails after exactly 3 attempts.
+        let listener_fail = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr_fail = listener_fail.local_addr().unwrap();
+        let hits_fail = Arc::new(AtomicUsize::new(0));
+        let hits_fail_srv = Arc::clone(&hits_fail);
+        let server_fail = tokio::spawn(async move {
+            for _ in 0..3 {
+                let (mut s, _) = listener_fail.accept().await.unwrap();
+                let _ = read_http_req(&mut s).await;
+                hits_fail_srv.fetch_add(1, Ordering::SeqCst);
+                write_http_resp(&mut s, "502 Bad Gateway", "").await;
+            }
+        });
+        let cfg_fail = AiProviderConfig {
+            endpoint: format!("http://{addr_fail}/v1"),
+            ..cfg.clone()
+        };
+        let err_fail = client
+            .translate_with_tone("halo", Direction::IdEn, ReplyTone::Casual, &cfg_fail, false)
+            .await
+            .expect_err("must fail after 3 attempts");
+        assert_eq!(err_fail.code, ErrorCode::Network);
+        assert_eq!(hits_fail.load(Ordering::SeqCst), 3);
+        server_fail.await.unwrap();
+
+        // 3. HTTP 400 / 401 / 429 must NOT be retried.
+        for status in [
+            "400 Bad Request",
+            "401 Unauthorized",
+            "429 Too Many Requests",
+        ] {
+            let listener_4xx = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr_4xx = listener_4xx.local_addr().unwrap();
+            let hits_4xx = Arc::new(AtomicUsize::new(0));
+            let hits_4xx_srv = Arc::clone(&hits_4xx);
+            let server_4xx = tokio::spawn(async move {
+                let (mut s, _) = listener_4xx.accept().await.unwrap();
+                let _ = read_http_req(&mut s).await;
+                hits_4xx_srv.fetch_add(1, Ordering::SeqCst);
+                write_http_resp(&mut s, status, "").await;
+            });
+            let cfg_4xx = AiProviderConfig {
+                endpoint: format!("http://{addr_4xx}/v1"),
+                ..cfg.clone()
+            };
+            let err_4xx = client
+                .translate_with_tone("halo", Direction::IdEn, ReplyTone::Casual, &cfg_4xx, false)
+                .await
+                .expect_err("4xx must fail");
+            assert_eq!(err_4xx.code, ErrorCode::Network);
+            assert_eq!(
+                hits_4xx.load(Ordering::SeqCst),
+                1,
+                "status {status} must not be retried"
+            );
+            server_4xx.await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn rejects_oversized_llm_response_without_retrying() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+        use tokio::io::AsyncWriteExt;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_srv = Arc::clone(&hits);
+        let server = tokio::spawn(async move {
+            let (mut s, _) = listener.accept().await.unwrap();
+            let _ = read_http_req(&mut s).await;
+            hits_srv.fetch_add(1, Ordering::SeqCst);
+            let declared = MAX_HTTP_RESPONSE_BYTES + 1;
+            let header = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {declared}\r\nConnection: close\r\n\r\n"
+            );
+            let _ = s.write_all(header.as_bytes()).await;
+            let _ = s.shutdown().await;
+        });
+
+        let client = LlmClient::new().expect("llm client");
+        let cfg = AiProviderConfig {
+            provider: TranslationProvider::OpenaiCompatible,
+            endpoint: format!("http://{addr}/v1"),
+            model: "gpt-4o-mini".to_owned(),
+            api_key: "sk-local".to_owned(),
+            has_api_key: false,
+        };
+        let err = client
+            .translate_with_tone("halo", Direction::IdEn, ReplyTone::Casual, &cfg, false)
+            .await
+            .expect_err("oversized body must fail");
+        assert_eq!(err.code, ErrorCode::Network);
+        assert!(err.message.contains("maximum allowed size"));
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+        server.await.unwrap();
     }
 }

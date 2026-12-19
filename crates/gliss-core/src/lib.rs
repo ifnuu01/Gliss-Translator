@@ -3,5 +3,6 @@
 pub mod config;
 pub mod ipc;
 pub mod platform;
+pub mod secrets;
 pub mod translator;
 pub mod wordbook;
