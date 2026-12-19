@@ -6,8 +6,9 @@
 pub use crate::error::{require_text, DomainError, ErrorCode, GlissError};
 pub use crate::models::{
     DateBucket, DueReviewPayload, EntryKindFilter, ImportWordbookResult, InspectWordResponse,
-    LexiconInfo, MasteryFilter, OcrLanguageInfo, ReviewRating, StudyPulse, TranslateRequest,
-    TranslateResponse, WordEntry, WordbookFilter, WordbookPayload, MAX_TRANSLATE_CHARS,
+    LexiconInfo, MasteryFilter, OcrLanguageInfo, ProviderTestResult, ReviewRating, StudyPulse,
+    TranslateRequest, TranslateResponse, WordEntry, WordbookFilter, WordbookPayload,
+    MAX_TRANSLATE_CHARS,
 };
 pub use crate::platform::autostart::{
     format_autostart_command, sync_open_at_login_registry, RUN_REGISTRY_SUBKEY,

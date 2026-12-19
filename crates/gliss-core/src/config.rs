@@ -243,14 +243,68 @@ pub enum ThemeMode {
     Light,
 }
 
+fn default_fallback_to_gtx() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "kebab-case")]
 pub enum TranslationProvider {
     #[default]
     Gtx,
+    Deepl,
     OpenaiCompatible,
     Gemini,
     Ollama,
+}
+
+/// Returns the user-facing provider label used in `TranslateResponse.provider_used` and
+/// `ProviderTestResult.provider_label`.
+pub fn provider_display_label(cfg: &AiProviderConfig) -> String {
+    match cfg.provider {
+        TranslationProvider::Gtx => "Google GTX".to_owned(),
+        TranslationProvider::Deepl => "DeepL".to_owned(),
+        TranslationProvider::Gemini => "Gemini".to_owned(),
+        TranslationProvider::Ollama => "Ollama".to_owned(),
+        TranslationProvider::OpenaiCompatible => infer_openai_compatible_label(&cfg.endpoint),
+    }
+}
+
+fn infer_openai_compatible_label(endpoint: &str) -> String {
+    let trimmed = endpoint.trim();
+    if trimmed.is_empty() {
+        return "OpenAI-Compatible".to_owned();
+    }
+    let url = match reqwest::Url::parse(trimmed) {
+        Ok(u) => u,
+        Err(_) if !trimmed.contains("://") => {
+            match reqwest::Url::parse(&format!("https://{trimmed}")) {
+                Ok(u) => u,
+                Err(_) => return "OpenAI-Compatible".to_owned(),
+            }
+        }
+        Err(_) => return "OpenAI-Compatible".to_owned(),
+    };
+    let Some(host) = url.host_str().map(str::to_ascii_lowercase) else {
+        return "OpenAI-Compatible".to_owned();
+    };
+    let matches_domain = |domain: &str| {
+        host == domain
+            || host
+                .strip_suffix(domain)
+                .is_some_and(|prefix| prefix.ends_with('.'))
+    };
+    if matches_domain("groq.com") {
+        "Groq".to_owned()
+    } else if matches_domain("deepseek.com") {
+        "DeepSeek".to_owned()
+    } else if matches_domain("openrouter.ai") {
+        "OpenRouter".to_owned()
+    } else if matches_domain("openai.com") {
+        "OpenAI".to_owned()
+    } else {
+        "OpenAI-Compatible".to_owned()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -485,6 +539,8 @@ pub struct AiProviderConfig {
     pub api_key: String,
     #[serde(default)]
     pub has_api_key: bool,
+    #[serde(default = "default_fallback_to_gtx")]
+    pub fallback_to_gtx: bool,
 }
 
 impl std::fmt::Debug for AiProviderConfig {
@@ -500,6 +556,7 @@ impl std::fmt::Debug for AiProviderConfig {
             .field("model", &self.model)
             .field("api_key", &masked_key)
             .field("has_api_key", &self.has_api_key)
+            .field("fallback_to_gtx", &self.fallback_to_gtx)
             .finish()
     }
 }
@@ -514,6 +571,7 @@ impl AiProviderConfig {
             model: self.model.clone(),
             api_key: String::new(),
             has_api_key: self.has_api_key || !self.api_key.trim().is_empty(),
+            fallback_to_gtx: self.fallback_to_gtx,
         }
     }
 
@@ -531,6 +589,7 @@ impl Default for AiProviderConfig {
             model: "llama3.2".to_owned(),
             api_key: String::new(),
             has_api_key: false,
+            fallback_to_gtx: default_fallback_to_gtx(),
         }
     }
 }
@@ -1154,6 +1213,7 @@ mod tests {
             model: "gpt-4o-mini".to_owned(),
             api_key: secret.to_owned(),
             has_api_key: true,
+            fallback_to_gtx: true,
         };
         let rendered = format!("{populated:?}");
         assert!(!rendered.contains(secret));
@@ -1181,14 +1241,17 @@ mod tests {
             model: "gemini-2.5-flash".to_owned(),
             api_key: "AIza-secret".to_owned(),
             has_api_key: false,
+            fallback_to_gtx: false,
         };
         let public = with_key.public_view();
         assert_eq!(public.api_key, "");
         assert!(public.has_api_key);
+        assert!(!public.fallback_to_gtx);
 
         let json = serde_json::to_value(&public).expect("serialize public view");
         assert_eq!(json["apiKey"], "");
         assert_eq!(json["hasApiKey"], true);
+        assert_eq!(json["fallbackToGtx"], false);
 
         let already_redacted = AiProviderConfig {
             api_key: String::new(),
@@ -1215,6 +1278,7 @@ mod tests {
                 model: "gpt-4o-mini".to_owned(),
                 api_key: secret.to_owned(),
                 has_api_key: false,
+                fallback_to_gtx: true,
             },
             ..AppConfig::default()
         };
@@ -1249,5 +1313,70 @@ mod tests {
         let cfg = store.load().expect("load").into_config();
         assert_eq!(cfg.ai_provider.api_key, "AIza-legacy");
         assert!(!cfg.ai_provider.has_api_key);
+        assert!(cfg.ai_provider.fallback_to_gtx);
+    }
+
+    #[test]
+    fn deepl_provider_serializes_kebab_case_and_defaults_fallback_to_gtx() {
+        let json = serde_json::to_value(TranslationProvider::Deepl).expect("serialize deepl");
+        assert_eq!(json, serde_json::json!("deepl"));
+        let parsed: TranslationProvider =
+            serde_json::from_value(serde_json::json!("deepl")).expect("parse deepl");
+        assert_eq!(parsed, TranslationProvider::Deepl);
+
+        let cfg_json = serde_json::to_value(AiProviderConfig::default()).expect("serialize cfg");
+        assert_eq!(cfg_json["fallbackToGtx"], true);
+    }
+
+    #[test]
+    fn provider_display_label_infers_openai_compatible_hosts() {
+        assert_eq!(
+            provider_display_label(&AiProviderConfig::default()),
+            "Google GTX"
+        );
+        assert_eq!(
+            provider_display_label(&AiProviderConfig {
+                provider: TranslationProvider::Deepl,
+                ..AiProviderConfig::default()
+            }),
+            "DeepL"
+        );
+        assert_eq!(
+            provider_display_label(&AiProviderConfig {
+                provider: TranslationProvider::Gemini,
+                ..AiProviderConfig::default()
+            }),
+            "Gemini"
+        );
+        assert_eq!(
+            provider_display_label(&AiProviderConfig {
+                provider: TranslationProvider::Ollama,
+                ..AiProviderConfig::default()
+            }),
+            "Ollama"
+        );
+
+        let cases = [
+            ("https://api.groq.com/openai/v1", "Groq"),
+            ("groq.com/openai/v1", "Groq"),
+            ("https://api.deepseek.com/v1", "DeepSeek"),
+            ("https://openrouter.ai/api/v1", "OpenRouter"),
+            ("https://api.openai.com/v1", "OpenAI"),
+            ("https://evilgroq.com/v1", "OpenAI-Compatible"),
+            ("http://localhost:1234/v1", "OpenAI-Compatible"),
+            ("", "OpenAI-Compatible"),
+        ];
+        for (endpoint, expected) in cases {
+            let cfg = AiProviderConfig {
+                provider: TranslationProvider::OpenaiCompatible,
+                endpoint: endpoint.to_owned(),
+                ..AiProviderConfig::default()
+            };
+            assert_eq!(
+                provider_display_label(&cfg),
+                expected,
+                "endpoint: {endpoint:?}"
+            );
+        }
     }
 }

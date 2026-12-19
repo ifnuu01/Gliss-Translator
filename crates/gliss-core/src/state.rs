@@ -13,8 +13,8 @@ use crate::config::{
 use crate::error::{require_text, ErrorCode, GlissError};
 use crate::models::{
     DueReviewPayload, EntryKindFilter, ImportWordbookResult, InspectWordResponse, MasteryFilter,
-    ReviewRating, StudyPulse, TranslateRequest, TranslateResponse, WordEntry, WordbookFilter,
-    WordbookPayload,
+    ProviderTestResult, ReviewRating, StudyPulse, TranslateRequest, TranslateResponse, WordEntry,
+    WordbookFilter, WordbookPayload,
 };
 use crate::platform::autostart::sync_open_at_login_registry;
 use crate::secrets::{KeyringSecretStore, MemorySecretStore, SecretStore, AI_API_KEY_ACCOUNT};
@@ -359,6 +359,12 @@ impl AppState {
                 &snapshot.custom_glossary,
             )
             .await
+    }
+
+    /// Tests the currently configured AI provider directly (without GTX fallback).
+    pub async fn test_ai_provider(&self) -> Result<ProviderTestResult, GlissError> {
+        let snapshot = self.config_snapshot();
+        self.translator().test_provider(&snapshot.ai_provider).await
     }
 
     pub async fn inspect_word(
@@ -1078,5 +1084,30 @@ mod tests {
             .await
             .expect_err("over-limit text must fail");
         assert_eq!(err.code, ErrorCode::InvalidInput);
+    }
+
+    #[tokio::test]
+    async fn app_state_test_ai_provider_uses_active_config_without_fallback() {
+        use crate::config::TranslationProvider;
+
+        let (_dir, state) = temp_state();
+        let cfg = AppConfig {
+            ai_provider: AiProviderConfig {
+                provider: TranslationProvider::Deepl,
+                endpoint: String::new(),
+                model: String::new(),
+                api_key: String::new(),
+                has_api_key: false,
+                fallback_to_gtx: true,
+            },
+            ..AppConfig::default()
+        };
+        state.replace_config(&cfg).expect("save deepl config");
+
+        let err = state
+            .test_ai_provider()
+            .await
+            .expect_err("missing DeepL key must fail test_ai_provider without fallback");
+        assert_eq!(err.code, ErrorCode::Config);
     }
 }

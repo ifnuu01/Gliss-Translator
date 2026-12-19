@@ -3,7 +3,7 @@
 use tauri::{AppHandle, Manager, State};
 
 use gliss_core::config::{AppConfig, Direction, ReplyTone};
-use gliss_core::ipc::{require_text, AppState, GlissError};
+use gliss_core::ipc::{require_text, AppState, GlissError, ProviderTestResult};
 
 use super::run_blocking;
 
@@ -78,6 +78,13 @@ pub async fn clear_api_key(app: AppHandle) -> Result<AppConfig, GlissError> {
             .map(|saved| saved.public_view())
     })
     .await
+}
+
+#[tauri::command]
+pub async fn test_ai_provider(
+    state: State<'_, AppState>,
+) -> Result<ProviderTestResult, GlissError> {
+    state.test_ai_provider().await
 }
 
 #[cfg(test)]
