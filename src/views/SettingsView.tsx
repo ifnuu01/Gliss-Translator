@@ -2,6 +2,7 @@ import {
   For,
   Show,
   createEffect,
+  createMemo,
   createSignal,
   onCleanup,
   onMount,
@@ -17,6 +18,7 @@ import {
   clearApiKey,
   getConfig,
   listOcrLanguages,
+  listProviderModels,
   normalizeGlissError,
   saveConfig,
   setApiKey,
@@ -26,6 +28,7 @@ import {
 import { TARGET_LANGUAGES } from "../lib/languages";
 import {
   PROVIDER_PRESETS,
+  canListModelsWithoutApiKey,
   detectActivePresetId,
   type ProviderPreset,
 } from "../lib/providerPresets";
@@ -42,6 +45,7 @@ import {
   type EdgeDockConfig,
   type GlossaryRule,
   type OcrLanguageInfo,
+  type ProviderModelInfo,
   type ProviderTestResult,
   type ShortcutConfig,
   type ThemeMode,
@@ -75,7 +79,7 @@ const THEME_OPTIONS: readonly [
 const PROVIDER_OPTIONS: readonly { value: TranslationProvider; label: string }[] = [
   { value: "gtx", label: "Google GTX Default" },
   { value: "deepl", label: "DeepL" },
-  { value: "openai-compatible", label: "OpenAI-Compatible" },
+  { value: "openai-compatible", label: "OpenAI-Compatible (Groq, DeepSeek, OpenRouter, OpenAI)" },
   { value: "gemini", label: "Google Gemini" },
   { value: "ollama", label: "Local Ollama" },
 ];
@@ -120,9 +124,49 @@ export const SettingsView: Component<SettingsViewProps> = (props) => {
   const [testBusy, setTestBusy] = createSignal(false);
   const [testResult, setTestResult] = createSignal<ProviderTestResult | null>(null);
   const [testError, setTestError] = createSignal<string | null>(null);
+  const [availableModels, setAvailableModels] = createSignal<ProviderModelInfo[]>([]);
+  const [modelsLoading, setModelsLoading] = createSignal(false);
+  const [modelsError, setModelsError] = createSignal<string | null>(null);
+  const [modelDropdownOpen, setModelDropdownOpen] = createSignal(false);
+  const [modelsBrowseAll, setModelsBrowseAll] = createSignal(false);
 
   const activePresetId = (): string | null => detectActivePresetId(config().aiProvider);
   const fallbackToGtxEnabled = (): boolean => config().aiProvider.fallbackToGtx ?? true;
+
+  const supportsLiveModelList = (ai: AiProviderConfig): boolean =>
+    ai.provider !== "gtx" && ai.provider !== "deepl";
+
+  const canAutoFetchModels = (ai: AiProviderConfig): boolean =>
+    supportsLiveModelList(ai) && (Boolean(ai.hasApiKey) || canListModelsWithoutApiKey(ai));
+
+  const filteredModels = createMemo(() => {
+    const models = availableModels();
+    if (modelsBrowseAll()) {
+      return models;
+    }
+    const query = config().aiProvider.model.trim().toLowerCase();
+    if (query.length === 0) {
+      return models;
+    }
+    return models.filter(
+      (model) =>
+        model.id.toLowerCase().includes(query) ||
+        model.label.toLowerCase().includes(query) ||
+        (model.ownedBy ?? "").toLowerCase().includes(query),
+    );
+  });
+
+  const isSavedModelStale = createMemo(() => {
+    if (modelsLoading()) {
+      return false;
+    }
+    const models = availableModels();
+    const currentModel = config().aiProvider.model.trim();
+    if (models.length === 0 || currentModel.length === 0) {
+      return false;
+    }
+    return !models.some((model) => model.id === currentModel);
+  });
 
   const clearTestFeedback = (): void => {
     setTestResult(null);
@@ -132,9 +176,12 @@ export const SettingsView: Component<SettingsViewProps> = (props) => {
   let isDisposed = false;
   let userMutatedBeforeLoad = false;
   let saveSeq = 0;
+  let modelsReqSeq = 0;
   let aiDebounceTimer: ReturnType<typeof setTimeout> | undefined;
+  let pendingAiSavePromise: Promise<void> | null = null;
   let pendingAiNotice = "Translation engine updated";
   let aboutUpdatesRef: HTMLDivElement | undefined;
+  let modelPickerRef: HTMLDivElement | undefined;
 
   const clearAiDebounce = (): void => {
     if (aiDebounceTimer !== undefined) {
@@ -143,10 +190,36 @@ export const SettingsView: Component<SettingsViewProps> = (props) => {
     }
   };
 
+  const resetModelsState = (): void => {
+    modelsReqSeq += 1;
+    setAvailableModels([]);
+    setModelsLoading(false);
+    setModelsError(null);
+    setModelDropdownOpen(false);
+    setModelsBrowseAll(false);
+  };
+
   createEffect(() => {
     if (props.config) {
       setConfig(cloneConfig(props.config));
     }
+  });
+
+  createEffect(() => {
+    if (!modelDropdownOpen() || typeof document === "undefined") {
+      return;
+    }
+    const handleOutsideClick = (event: MouseEvent): void => {
+      const target = event.target;
+      if (target instanceof Node && modelPickerRef && !modelPickerRef.contains(target)) {
+        setModelDropdownOpen(false);
+        setModelsBrowseAll(false);
+      }
+    };
+    document.addEventListener("mousedown", handleOutsideClick);
+    onCleanup(() => {
+      document.removeEventListener("mousedown", handleOutsideClick);
+    });
   });
 
   createEffect(() => {
@@ -159,7 +232,7 @@ export const SettingsView: Component<SettingsViewProps> = (props) => {
   const persistConfig = async (
     nextConfig: AppConfig,
     notice?: string,
-  ): Promise<void> => {
+  ): Promise<AppConfig | null> => {
     userMutatedBeforeLoad = true;
     const reqSeq = ++saveSeq;
     const snapshot = cloneConfig(nextConfig);
@@ -173,17 +246,21 @@ export const SettingsView: Component<SettingsViewProps> = (props) => {
     try {
       const saved = await saveConfig(snapshot);
       if (isDisposed || reqSeq !== saveSeq) {
-        return;
+        return null;
       }
-      setConfig(cloneConfig(saved));
-      applyDocumentTheme(saved.theme);
+      const clonedSaved = cloneConfig(saved);
+      setConfig(clonedSaved);
+      applyDocumentTheme(clonedSaved.theme);
+      props.onConfigChange?.(cloneConfig(clonedSaved));
       setStatusMessage(notice ?? "Settings saved");
+      return clonedSaved;
     } catch (err: unknown) {
       if (isDisposed || reqSeq !== saveSeq) {
-        return;
+        return null;
       }
       const normalized = normalizeGlissError(err);
       setErrorMessage(normalized.message);
+      return null;
     }
   };
 
@@ -311,11 +388,101 @@ export const SettingsView: Component<SettingsViewProps> = (props) => {
     }
   };
 
+  const normalizeEndpointUrl = (raw: string): string =>
+    raw.trim().replace(/\/+$/, "").toLowerCase();
+
+  const runPendingAiSave = (
+    nextConfig: AppConfig,
+    notice: string,
+  ): Promise<AppConfig | null> => {
+    const promise = persistConfig(nextConfig, notice);
+    const tracked = promise.then(
+      () => undefined,
+      () => undefined,
+    );
+    pendingAiSavePromise = tracked;
+    void tracked.finally(() => {
+      if (pendingAiSavePromise === tracked) {
+        pendingAiSavePromise = null;
+      }
+    });
+    return promise;
+  };
+
+  const flushPendingAiSave = async (): Promise<void> => {
+    if (aiDebounceTimer !== undefined) {
+      clearAiDebounce();
+      await runPendingAiSave(config(), pendingAiNotice);
+      return;
+    }
+    if (pendingAiSavePromise !== null) {
+      await pendingAiSavePromise;
+    }
+  };
+
+  const fetchLiveModels = async (options?: {
+    autoSelectIfEmpty?: boolean;
+  }): Promise<void> => {
+    setModelsError(null);
+    if (!supportsLiveModelList(config().aiProvider)) {
+      modelsReqSeq += 1;
+      setAvailableModels([]);
+      setModelsLoading(false);
+      setModelDropdownOpen(false);
+      return;
+    }
+
+    await flushPendingAiSave();
+    if (isDisposed || !supportsLiveModelList(config().aiProvider)) {
+      modelsReqSeq += 1;
+      setAvailableModels([]);
+      setModelsLoading(false);
+      setModelDropdownOpen(false);
+      return;
+    }
+
+    const reqSeq = ++modelsReqSeq;
+    setModelsLoading(true);
+    try {
+      const result = await listProviderModels();
+      if (isDisposed || reqSeq !== modelsReqSeq) {
+        return;
+      }
+      setAvailableModels(result.models);
+      if (
+        options?.autoSelectIfEmpty &&
+        config().aiProvider.model.trim() === "" &&
+        result.models.length > 0
+      ) {
+        const picked = result.models[0].id;
+        clearAiDebounce();
+        const current = config();
+        const nextConfig: AppConfig = {
+          ...current,
+          aiProvider: {
+            ...current.aiProvider,
+            model: picked,
+          },
+        };
+        await runPendingAiSave(nextConfig, `Model set to ${picked}`);
+      }
+    } catch (err: unknown) {
+      if (isDisposed || reqSeq !== modelsReqSeq) {
+        return;
+      }
+      setModelsError(normalizeGlissError(err).message);
+    } finally {
+      if (!isDisposed && reqSeq === modelsReqSeq) {
+        setModelsLoading(false);
+      }
+    }
+  };
+
   const updateAiProvider = (
     patch: Partial<AiProviderConfig>,
     notice = "Translation engine updated",
     debounce = false,
-  ): void => {
+  ): Promise<AppConfig | null> => {
     clearTestFeedback();
     const current = config();
     const nextConfig: AppConfig = {
@@ -327,8 +494,7 @@ export const SettingsView: Component<SettingsViewProps> = (props) => {
     };
     if (!debounce) {
       clearAiDebounce();
-      void persistConfig(nextConfig, notice);
-      return;
+      return runPendingAiSave(nextConfig, notice);
     }
 
     userMutatedBeforeLoad = true;
@@ -338,20 +504,48 @@ export const SettingsView: Component<SettingsViewProps> = (props) => {
     clearAiDebounce();
     aiDebounceTimer = setTimeout(() => {
       aiDebounceTimer = undefined;
-      void persistConfig(config(), pendingAiNotice);
+      void runPendingAiSave(config(), pendingAiNotice);
     }, 250);
+    return Promise.resolve(null);
   };
 
-  const handleApplyPreset = (preset: ProviderPreset): void => {
-    updateAiProvider(
+  const handleSelectModel = (modelId: string): void => {
+    setModelDropdownOpen(false);
+    setModelsBrowseAll(false);
+    void updateAiProvider({ model: modelId }, `Model set to ${modelId}`, false);
+  };
+
+  const handleApplyPreset = async (preset: ProviderPreset): Promise<void> => {
+    const current = config().aiProvider;
+    const isSwitching =
+      current.provider !== preset.provider ||
+      normalizeEndpointUrl(current.endpoint) !== normalizeEndpointUrl(preset.endpoint);
+    const shouldClearModel =
+      isSwitching || preset.provider === "gtx" || preset.provider === "deepl";
+
+    resetModelsState();
+    const saved = await updateAiProvider(
       {
         provider: preset.provider,
         endpoint: preset.endpoint,
-        model: preset.model,
+        ...(shouldClearModel ? { model: "" } : {}),
       },
       `${preset.name} preset applied`,
       false,
     );
+    if (saved && !isDisposed && canAutoFetchModels(saved.aiProvider)) {
+      void fetchLiveModels({ autoSelectIfEmpty: true });
+    }
+  };
+
+  const handleProviderSelectChange = async (
+    nextProvider: TranslationProvider,
+  ): Promise<void> => {
+    resetModelsState();
+    const saved = await updateAiProvider({ provider: nextProvider });
+    if (saved && !isDisposed && canAutoFetchModels(saved.aiProvider)) {
+      void fetchLiveModels({ autoSelectIfEmpty: true });
+    }
   };
 
   const handleTestConnection = async (): Promise<void> => {
@@ -360,10 +554,7 @@ export const SettingsView: Component<SettingsViewProps> = (props) => {
     }
     setTestBusy(true);
     clearTestFeedback();
-    if (aiDebounceTimer !== undefined) {
-      clearAiDebounce();
-      await persistConfig(config(), pendingAiNotice);
-    }
+    await flushPendingAiSave();
     try {
       const result = await testAiProvider();
       if (!isDisposed) {
@@ -380,13 +571,6 @@ export const SettingsView: Component<SettingsViewProps> = (props) => {
     }
   };
 
-  const flushPendingAiSave = (): void => {
-    if (aiDebounceTimer !== undefined) {
-      clearAiDebounce();
-      void persistConfig(config(), pendingAiNotice);
-    }
-  };
-
   const handleSaveApiKey = async (): Promise<void> => {
     const trimmed = apiKeyDraft().trim();
     if (trimmed.length === 0) {
@@ -396,6 +580,7 @@ export const SettingsView: Component<SettingsViewProps> = (props) => {
     setApiKeyBusy(true);
     setErrorMessage(null);
     clearTestFeedback();
+    await flushPendingAiSave();
     try {
       const saved = await setApiKey(trimmed);
       if (isDisposed) {
@@ -406,6 +591,9 @@ export const SettingsView: Component<SettingsViewProps> = (props) => {
       props.onConfigChange?.(cloneConfig(next));
       setApiKeyDraft("");
       setStatusMessage("API key saved in Windows Credential Manager");
+      if (supportsLiveModelList(next.aiProvider)) {
+        void fetchLiveModels({ autoSelectIfEmpty: true });
+      }
     } catch (err: unknown) {
       if (!isDisposed) {
         setErrorMessage(normalizeGlissError(err).message);
@@ -421,6 +609,7 @@ export const SettingsView: Component<SettingsViewProps> = (props) => {
     setApiKeyBusy(true);
     setErrorMessage(null);
     clearTestFeedback();
+    await flushPendingAiSave();
     try {
       const saved = await clearApiKey();
       if (isDisposed) {
@@ -430,6 +619,14 @@ export const SettingsView: Component<SettingsViewProps> = (props) => {
       setConfig(next);
       props.onConfigChange?.(cloneConfig(next));
       setApiKeyDraft("");
+      setModelsError(null);
+      if (!canListModelsWithoutApiKey(next.aiProvider)) {
+        modelsReqSeq += 1;
+        setAvailableModels([]);
+        setModelsLoading(false);
+        setModelDropdownOpen(false);
+        setModelsBrowseAll(false);
+      }
       setStatusMessage("API key cleared");
     } catch (err: unknown) {
       if (!isDisposed) {
@@ -461,18 +658,30 @@ export const SettingsView: Component<SettingsViewProps> = (props) => {
           if (isDisposed || userMutatedBeforeLoad) {
             return;
           }
-          setConfig(cloneConfig(loaded));
-          applyDocumentTheme(loaded.theme);
+          const cloned = cloneConfig(loaded);
+          setConfig(cloned);
+          applyDocumentTheme(cloned.theme);
+          if (canAutoFetchModels(cloned.aiProvider)) {
+            void fetchLiveModels({ autoSelectIfEmpty: true });
+          }
         })
         .catch((err: unknown) => {
           if (!isDisposed) {
             setErrorMessage(normalizeGlissError(err).message);
           }
         });
+    } else if (canAutoFetchModels(config().aiProvider)) {
+      void fetchLiveModels({ autoSelectIfEmpty: true });
     }
 
     const handleGlobalKeyDown = (event: KeyboardEvent): void => {
       if (event.key === "Escape") {
+        if (modelDropdownOpen()) {
+          event.preventDefault();
+          setModelDropdownOpen(false);
+          setModelsBrowseAll(false);
+          return;
+        }
         event.preventDefault();
         props.onBack();
       }
@@ -489,7 +698,7 @@ export const SettingsView: Component<SettingsViewProps> = (props) => {
   const endpointPlaceholder = (): string => {
     switch (config().aiProvider.provider) {
       case "deepl":
-        return "https://api-free.deepl.com/v2/translate";
+        return "Auto (api-free.deepl.com for :fx, api.deepl.com for Pro)";
       case "ollama":
         return "http://localhost:11434";
       case "gemini":
@@ -501,18 +710,7 @@ export const SettingsView: Component<SettingsViewProps> = (props) => {
     }
   };
 
-  const modelPlaceholder = (): string => {
-    switch (config().aiProvider.provider) {
-      case "ollama":
-        return "llama3.2";
-      case "gemini":
-        return "gemini-2.5-flash";
-      case "openai-compatible":
-        return "gpt-4o-mini";
-      default:
-        return "";
-    }
-  };
+  const modelPlaceholder = (): string => "Select or type a model ID";
 
   return (
     <section
@@ -1170,7 +1368,7 @@ export const SettingsView: Component<SettingsViewProps> = (props) => {
                         data-testid={`settings-preset-${preset.id}`}
                         aria-pressed={isActive()}
                         data-active={String(isActive())}
-                        onClick={() => handleApplyPreset(preset)}
+                        onClick={() => void handleApplyPreset(preset)}
                         class="flex flex-col items-start gap-0.5 px-2.5 py-2 rounded-[8px] border text-left transition-colors"
                         classList={{
                           "hover:bg-[var(--row-hover)]": !isActive(),
@@ -1218,7 +1416,7 @@ export const SettingsView: Component<SettingsViewProps> = (props) => {
                   class="block text-[13.5px] font-medium"
                   style={{ color: "var(--text-primary)" }}
                 >
-                  Optional AI Provider
+                  API Protocol
                 </label>
                 <p class="text-xs" style={{ color: "var(--text-muted)" }}>
                   Use free Google GTX by default or connect a BYOK / local model for Casual and Formal tone
@@ -1231,7 +1429,7 @@ export const SettingsView: Component<SettingsViewProps> = (props) => {
                 onChange={(event) => {
                   const nextProvider = event.currentTarget
                     .value as TranslationProvider;
-                  updateAiProvider({ provider: nextProvider });
+                  void handleProviderSelectChange(nextProvider);
                 }}
                 class="h-8 px-2.5 rounded-[8px] text-xs font-medium border shrink-0"
                 style={{
@@ -1287,7 +1485,7 @@ export const SettingsView: Component<SettingsViewProps> = (props) => {
                           true,
                         )
                       }
-                      onBlur={flushPendingAiSave}
+                      onBlur={() => void flushPendingAiSave()}
                       class="w-full h-8 px-2.5 rounded-[8px] text-xs font-mono border bg-transparent"
                       style={{
                         color: "var(--text-primary)",
@@ -1298,36 +1496,224 @@ export const SettingsView: Component<SettingsViewProps> = (props) => {
                   </div>
 
                   <Show when={config().aiProvider.provider !== "deepl"}>
-                    <div class="space-y-1 min-w-0">
-                      <label
-                        for="settings-ai-model"
-                        class="block text-xs font-medium"
-                        style={{ color: "var(--text-muted)" }}
-                      >
-                        Model
-                      </label>
-                      <input
-                        id="settings-ai-model"
-                        type="text"
-                        value={config().aiProvider.model}
-                        placeholder={modelPlaceholder()}
-                        autocomplete="off"
-                        spellcheck={false}
-                        onInput={(event) =>
-                          updateAiProvider(
-                            { model: event.currentTarget.value },
-                            "Model updated",
-                            true,
-                          )
-                        }
-                        onBlur={flushPendingAiSave}
-                        class="w-full h-8 px-2.5 rounded-[8px] text-xs font-mono border bg-transparent"
-                        style={{
-                          color: "var(--text-primary)",
-                          "border-color": "var(--interactive-rim)",
-                          "background-color": "var(--capsule-bg)",
-                        }}
-                      />
+                    <div
+                      ref={(el) => {
+                        modelPickerRef = el;
+                      }}
+                      class="space-y-1 min-w-0 relative"
+                    >
+                      <div class="flex items-center justify-between gap-2">
+                        <label
+                          for="settings-ai-model"
+                          class="block text-xs font-medium"
+                          style={{ color: "var(--text-muted)" }}
+                        >
+                          Model
+                        </label>
+                        <button
+                          type="button"
+                          data-testid="settings-refresh-models-btn"
+                          disabled={modelsLoading()}
+                          onClick={() => void fetchLiveModels({ autoSelectIfEmpty: true })}
+                          class="text-[11px] font-medium px-1.5 py-0.5 rounded-[5px] border transition-colors disabled:opacity-50"
+                          style={{
+                            color: "var(--text-muted)",
+                            "border-color": "var(--chip-idle-border)",
+                            "background-color": "var(--capsule-bg)",
+                          }}
+                        >
+                          {modelsLoading() ? "Refreshing..." : "Refresh"}
+                        </button>
+                      </div>
+                      <div class="relative flex items-center">
+                        <input
+                          id="settings-ai-model"
+                          type="text"
+                          value={config().aiProvider.model}
+                          placeholder={modelPlaceholder()}
+                          autocomplete="off"
+                          spellcheck={false}
+                          role="combobox"
+                          aria-autocomplete="list"
+                          aria-expanded={modelDropdownOpen() && availableModels().length > 0}
+                          aria-controls="settings-model-listbox"
+                          onFocus={() => {
+                            if (availableModels().length > 0) {
+                              setModelsBrowseAll(true);
+                              setModelDropdownOpen(true);
+                            }
+                          }}
+                          onInput={(event) => {
+                            setModelsBrowseAll(false);
+                            if (availableModels().length > 0) {
+                              setModelDropdownOpen(true);
+                            }
+                            updateAiProvider(
+                              { model: event.currentTarget.value },
+                              "Model updated",
+                              true,
+                            );
+                          }}
+                          onBlur={() => void flushPendingAiSave()}
+                          class="w-full h-8 pl-2.5 pr-7 rounded-[8px] text-xs font-mono border bg-transparent"
+                          style={{
+                            color: "var(--text-primary)",
+                            "border-color": "var(--interactive-rim)",
+                            "background-color": "var(--capsule-bg)",
+                          }}
+                        />
+                        <button
+                          type="button"
+                          data-testid="settings-model-dropdown-toggle"
+                          aria-label="Browse models"
+                          onMouseDown={(event) => event.preventDefault()}
+                          onClick={() => {
+                            const nextOpen = !modelDropdownOpen();
+                            setModelDropdownOpen(nextOpen);
+                            if (nextOpen) {
+                              setModelsBrowseAll(true);
+                              if (availableModels().length === 0 && !modelsLoading()) {
+                                void fetchLiveModels({ autoSelectIfEmpty: true });
+                              }
+                            } else {
+                              setModelsBrowseAll(false);
+                            }
+                          }}
+                          class="absolute right-1.5 inline-flex items-center justify-center w-5 h-5 rounded-[5px]"
+                          style={{ color: "var(--text-muted)" }}
+                        >
+                          <svg
+                            aria-hidden="true"
+                            width="12"
+                            height="12"
+                            viewBox="0 0 16 16"
+                            fill="none"
+                            stroke="currentColor"
+                            stroke-width="1.6"
+                            stroke-linecap="round"
+                            stroke-linejoin="round"
+                          >
+                            <path d="M4 6l4 4 4-4" />
+                          </svg>
+                        </button>
+                      </div>
+
+                      <Show when={modelDropdownOpen() && availableModels().length > 0}>
+                        <div
+                          id="settings-model-listbox"
+                          role="listbox"
+                          data-testid="settings-model-dropdown"
+                          class="absolute left-0 right-0 top-full mt-1 max-h-52 overflow-y-auto rounded-[10px] border p-1 z-50 space-y-0.5"
+                          style={{
+                            background: "var(--popover-bg)",
+                            "border-color": "var(--win-border)",
+                            "box-shadow": "0 14px 32px rgba(0, 0, 0, 0.45)",
+                          }}
+                        >
+                          <Show
+                            when={filteredModels().length > 0}
+                            fallback={
+                              <div
+                                class="px-2.5 py-2 text-[11px]"
+                                style={{ color: "var(--text-muted)" }}
+                              >
+                                No matching models
+                              </div>
+                            }
+                          >
+                            <For each={filteredModels()}>
+                              {(model) => {
+                                const isSelected = (): boolean =>
+                                  config().aiProvider.model.trim() === model.id;
+                                const showLabel = (): boolean =>
+                                  model.label.trim().length > 0 &&
+                                  model.label.trim() !== model.id.trim();
+                                return (
+                                  <button
+                                    type="button"
+                                    role="option"
+                                    aria-selected={isSelected()}
+                                    data-testid={`settings-model-option-${model.id}`}
+                                    onMouseDown={(event) => event.preventDefault()}
+                                    onClick={() => handleSelectModel(model.id)}
+                                    class="w-full flex flex-col items-start gap-0.5 px-2.5 py-1.5 rounded-[7px] text-left transition-colors"
+                                    classList={{
+                                      "hover:bg-[var(--row-hover)]": !isSelected(),
+                                    }}
+                                    style={{
+                                      "background-color": isSelected()
+                                        ? "var(--row-active)"
+                                        : "transparent",
+                                      color: "var(--text-primary)",
+                                    }}
+                                  >
+                                    <span class="text-xs font-mono truncate w-full">
+                                      {model.id}
+                                    </span>
+                                    <Show when={showLabel() || Boolean(model.ownedBy)}>
+                                      <span
+                                        class="text-[10.5px] truncate w-full"
+                                        style={{ color: "var(--text-muted)" }}
+                                      >
+                                        {[
+                                          showLabel() ? model.label : "",
+                                          model.ownedBy ?? "",
+                                        ]
+                                          .filter(Boolean)
+                                          .join(" / ")}
+                                      </span>
+                                    </Show>
+                                  </button>
+                                );
+                              }}
+                            </For>
+                          </Show>
+                        </div>
+                      </Show>
+
+                      <Show when={modelsLoading()}>
+                        <p class="text-[11px]" style={{ color: "var(--text-muted)" }}>
+                          Loading models from provider...
+                        </p>
+                      </Show>
+
+                      <Show when={modelsError()}>
+                        {(errMsg) => (
+                          <p
+                            role="alert"
+                            data-testid="settings-models-error"
+                            class="text-[11px] break-words"
+                            style={{ color: "var(--error-text)" }}
+                          >
+                            {errMsg()}
+                          </p>
+                        )}
+                      </Show>
+
+                      <Show when={isSavedModelStale()}>
+                        <div
+                          data-testid="settings-model-stale-notice"
+                          class="rounded-[8px] px-2.5 py-1.5 border text-[11px] flex items-center justify-between gap-2 flex-wrap"
+                          style={{
+                            "background-color": "var(--capsule-bg)",
+                            "border-color": "var(--interactive-rim)",
+                            color: "var(--text-muted)",
+                          }}
+                        >
+                          <span class="min-w-0">
+                            Model not in live list.
+                          </span>
+                          <button
+                            type="button"
+                            data-testid="settings-model-stale-switch-btn"
+                            onClick={() => handleSelectModel(availableModels()[0].id)}
+                            class="font-mono font-medium underline shrink-0"
+                            style={{ color: "var(--text-primary)" }}
+                          >
+                            Use {availableModels()[0].id}
+                          </button>
+                        </div>
+                      </Show>
                     </div>
                   </Show>
                 </div>

@@ -1,20 +1,20 @@
 import { describe, expect, it } from "vitest";
 import {
   PROVIDER_PRESETS,
+  canListModelsWithoutApiKey,
   detectActivePresetId,
   resolveProviderLabel,
 } from "../providerPresets";
 import { createDefaultConfig } from "../types";
 
 describe("providerPresets", () => {
-  it("defines all 8 presets with exact provider, endpoint, model, and badge metadata", () => {
+  it("defines all 8 presets with exact provider, endpoint, and badge metadata (no hardcoded model)", () => {
     expect(PROVIDER_PRESETS).toEqual([
       {
         id: "deepl",
         name: "DeepL",
         provider: "deepl",
-        endpoint: "https://api-free.deepl.com/v2/translate",
-        model: "",
+        endpoint: "",
         badge: "Free 500k/mo",
       },
       {
@@ -22,7 +22,6 @@ describe("providerPresets", () => {
         name: "Groq",
         provider: "openai-compatible",
         endpoint: "https://api.groq.com/openai/v1",
-        model: "llama-3.3-70b-versatile",
         badge: "Ultra-Fast",
       },
       {
@@ -30,7 +29,6 @@ describe("providerPresets", () => {
         name: "Gemini",
         provider: "gemini",
         endpoint: "https://generativelanguage.googleapis.com",
-        model: "gemini-2.5-flash",
         badge: "Free Tier",
       },
       {
@@ -38,7 +36,6 @@ describe("providerPresets", () => {
         name: "DeepSeek",
         provider: "openai-compatible",
         endpoint: "https://api.deepseek.com/v1",
-        model: "deepseek-chat",
         badge: "Sharp",
       },
       {
@@ -46,7 +43,6 @@ describe("providerPresets", () => {
         name: "OpenRouter",
         provider: "openai-compatible",
         endpoint: "https://openrouter.ai/api/v1",
-        model: "google/gemini-2.5-flash",
         badge: "Multi-Model",
       },
       {
@@ -54,7 +50,6 @@ describe("providerPresets", () => {
         name: "OpenAI",
         provider: "openai-compatible",
         endpoint: "https://api.openai.com/v1",
-        model: "gpt-4o-mini",
         badge: "Standard",
       },
       {
@@ -62,7 +57,6 @@ describe("providerPresets", () => {
         name: "Ollama",
         provider: "ollama",
         endpoint: "http://localhost:11434",
-        model: "qwen2.5:7b",
         badge: "Offline",
       },
       {
@@ -70,10 +64,13 @@ describe("providerPresets", () => {
         name: "Google GTX",
         provider: "gtx",
         endpoint: "",
-        model: "",
         badge: "No Key",
       },
     ]);
+
+    for (const preset of PROVIDER_PRESETS) {
+      expect("model" in preset).toBe(false);
+    }
   });
 
   it("detects every preset accurately including trailing slashes and official alternate endpoints", () => {
@@ -86,7 +83,7 @@ describe("providerPresets", () => {
           ...base,
           provider: preset.provider,
           endpoint: preset.endpoint,
-          model: preset.model,
+          model: "",
         }),
       ).toBe(preset.id);
 
@@ -96,7 +93,7 @@ describe("providerPresets", () => {
             ...base,
             provider: preset.provider,
             endpoint: `${preset.endpoint}///`,
-            model: preset.model,
+            model: "",
           }),
         ).toBe(preset.id);
       }
@@ -166,5 +163,91 @@ describe("providerPresets", () => {
     };
     expect(detectActivePresetId(customOllama)).toBeNull();
     expect(resolveProviderLabel(customOllama)).toBe("Ollama");
+  });
+
+  it("determines accurately whether a provider can list models without an API key", () => {
+    const base = createDefaultConfig().aiProvider;
+
+    expect(
+      canListModelsWithoutApiKey({ ...base, provider: "ollama", endpoint: "http://localhost:11434" }),
+    ).toBe(true);
+    expect(
+      canListModelsWithoutApiKey({ ...base, provider: "ollama", endpoint: "http://192.168.1.10:11434" }),
+    ).toBe(true);
+
+    expect(
+      canListModelsWithoutApiKey({
+        ...base,
+        provider: "openai-compatible",
+        endpoint: "https://openrouter.ai/api/v1",
+      }),
+    ).toBe(true);
+    expect(
+      canListModelsWithoutApiKey({
+        ...base,
+        provider: "openai-compatible",
+        endpoint: "https://api.openrouter.ai/api/v1",
+      }),
+    ).toBe(true);
+    expect(
+      canListModelsWithoutApiKey({
+        ...base,
+        provider: "openai-compatible",
+        endpoint: "http://localhost:1234/v1",
+      }),
+    ).toBe(true);
+    expect(
+      canListModelsWithoutApiKey({
+        ...base,
+        provider: "openai-compatible",
+        endpoint: "http://127.0.0.1:8080/v1",
+      }),
+    ).toBe(true);
+
+    expect(
+      canListModelsWithoutApiKey({
+        ...base,
+        provider: "openai-compatible",
+        endpoint: "https://api.groq.com/openai/v1",
+      }),
+    ).toBe(false);
+    expect(
+      canListModelsWithoutApiKey({
+        ...base,
+        provider: "openai-compatible",
+        endpoint: "https://api.openai.com/v1",
+      }),
+    ).toBe(false);
+    expect(
+      canListModelsWithoutApiKey({
+        ...base,
+        provider: "openai-compatible",
+        endpoint: "https://notopenrouter.ai/api/v1",
+      }),
+    ).toBe(false);
+    expect(
+      canListModelsWithoutApiKey({
+        ...base,
+        provider: "openai-compatible",
+        endpoint: "not-a-valid-url",
+      }),
+    ).toBe(false);
+    expect(
+      canListModelsWithoutApiKey({
+        ...base,
+        provider: "openai-compatible",
+        endpoint: "",
+      }),
+    ).toBe(false);
+
+    expect(
+      canListModelsWithoutApiKey({
+        ...base,
+        provider: "gemini",
+        endpoint: "https://generativelanguage.googleapis.com",
+      }),
+    ).toBe(false);
+    expect(canListModelsWithoutApiKey({ ...base, provider: "deepl", endpoint: "" })).toBe(false);
+    expect(canListModelsWithoutApiKey({ ...base, provider: "gtx", endpoint: "" })).toBe(false);
   });
 });
