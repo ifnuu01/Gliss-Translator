@@ -1025,4 +1025,51 @@ describe("TranslateView & StatusNoticeView", () => {
     expect(queryByTestId("word-inspect-popover")).toBeNull();
     expect(targetEl.textContent).toBe("Halo dunia besar.");
   });
+
+  it("shows subtle translate-provider-badge for normal provider and GTX fallback, and clears it on Clear", async () => {
+    vi.spyOn(ipc, "translateText")
+      .mockResolvedValueOnce({
+        reqId: 1,
+        translatedText: "Halo dunia.",
+        providerUsed: "DeepL",
+        usedFallback: false,
+      })
+      .mockResolvedValueOnce({
+        reqId: 2,
+        translatedText: "Selamat pagi.",
+        providerUsed: "Groq",
+        usedFallback: true,
+      })
+      .mockResolvedValueOnce({
+        reqId: 3,
+        translatedText: "Tanpa badge.",
+      });
+
+    const { getByTestId, queryByTestId } = render(() => (
+      <TranslateView initialText="Hello world." />
+    ));
+    await flushMicrotasks();
+
+    const badge = getByTestId("translate-provider-badge");
+    expect(badge.textContent).toBe("DeepL");
+    expect(badge.getAttribute("data-fallback")).toBe("false");
+
+    const textarea = getByTestId("source-textarea") as HTMLTextAreaElement;
+    fireEvent.input(textarea, { target: { value: "Good morning." } });
+    vi.advanceTimersByTime(300);
+    await flushMicrotasks();
+
+    const fallbackBadge = getByTestId("translate-provider-badge");
+    expect(fallbackBadge.textContent).toBe("GTX (fallback)");
+    expect(fallbackBadge.getAttribute("data-fallback")).toBe("true");
+
+    fireEvent.click(getByTestId("clear-source-btn"));
+    await flushMicrotasks();
+    expect(queryByTestId("translate-provider-badge")).toBeNull();
+
+    fireEvent.input(textarea, { target: { value: "No badge here." } });
+    vi.advanceTimersByTime(300);
+    await flushMicrotasks();
+    expect(queryByTestId("translate-provider-badge")).toBeNull();
+  });
 });

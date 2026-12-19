@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as ipc from "../../lib/ipc";
-import { createDefaultConfig } from "../../lib/types";
+import { createDefaultConfig, type ProviderTestResult } from "../../lib/types";
 import { SettingsView } from "../SettingsView";
 
 vi.mock("@tauri-apps/api/app", () => ({
@@ -120,6 +120,178 @@ describe("SettingsView API key credential management", () => {
         }),
       );
       expect(screen.getByTestId("settings-api-key-status")).toBeTruthy();
+    });
+  });
+
+  it("renders all 8 quick presets and DeepL dropdown option, applies Groq/DeepL without clearing hasApiKey, and hides Model for DeepL", async () => {
+    const cfg = createDefaultConfig();
+    cfg.aiProvider.provider = "gtx";
+    cfg.aiProvider.apiKey = "";
+    cfg.aiProvider.hasApiKey = true;
+
+    const saveSpy = vi.spyOn(ipc, "saveConfig").mockImplementation(async (next) => ({
+      ...next,
+      aiProvider: { ...next.aiProvider, apiKey: "", hasApiKey: true },
+    }));
+    const clearSpy = vi.spyOn(ipc, "clearApiKey");
+
+    render(() => <SettingsView config={cfg} onBack={() => {}} />);
+
+    const expectedPresetIds = [
+      "deepl",
+      "groq",
+      "gemini",
+      "deepseek",
+      "openrouter",
+      "openai",
+      "ollama",
+      "gtx",
+    ];
+    for (const id of expectedPresetIds) {
+      expect(screen.getByTestId(`settings-preset-${id}`)).toBeTruthy();
+    }
+    expect(screen.getByTestId("settings-preset-gtx").getAttribute("aria-pressed")).toBe("true");
+
+    const providerSelect = screen.getByLabelText("Translation Engine") as HTMLSelectElement;
+    expect(Array.from(providerSelect.options).some((opt) => opt.value === "deepl")).toBe(true);
+
+    // Clicking Groq updates provider, endpoint, and model while preserving hasApiKey
+    await fireEvent.click(screen.getByTestId("settings-preset-groq"));
+    await waitFor(() => {
+      expect(saveSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          aiProvider: expect.objectContaining({
+            provider: "openai-compatible",
+            endpoint: "https://api.groq.com/openai/v1",
+            model: "llama-3.3-70b-versatile",
+          }),
+        }),
+      );
+      expect(screen.getByTestId("settings-preset-groq").getAttribute("aria-pressed")).toBe("true");
+      expect(screen.getByTestId("settings-api-key-status")).toBeTruthy();
+      expect(screen.getByLabelText("Model")).toBeTruthy();
+      expect(screen.queryByTestId("settings-deepl-key-note")).toBeNull();
+    });
+
+    // Clicking DeepL hides Model input, displays :fx note, and preserves hasApiKey
+    await fireEvent.click(screen.getByTestId("settings-preset-deepl"));
+    await waitFor(() => {
+      expect(saveSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          aiProvider: expect.objectContaining({
+            provider: "deepl",
+            endpoint: "https://api-free.deepl.com/v2/translate",
+            model: "",
+          }),
+        }),
+      );
+      expect(screen.getByTestId("settings-preset-deepl").getAttribute("aria-pressed")).toBe("true");
+      expect(screen.queryByLabelText("Model")).toBeNull();
+      expect(screen.getByTestId("settings-deepl-key-note").textContent).toContain(":fx");
+      expect(screen.getByTestId("settings-api-key-status")).toBeTruthy();
+    });
+    expect(clearSpy).not.toHaveBeenCalled();
+
+    // Typing a custom endpoint clears active preset highlight without crashing
+    const endpointInput = screen.getByLabelText("Endpoint URL") as HTMLInputElement;
+    await fireEvent.input(endpointInput, {
+      target: { value: "https://custom-deepl-proxy.example/v2/translate" },
+    });
+    for (const id of expectedPresetIds) {
+      expect(screen.getByTestId(`settings-preset-${id}`).getAttribute("aria-pressed")).toBe(
+        "false",
+      );
+    }
+  });
+
+  it("toggles Auto-fallback to Google GTX for non-GTX providers", async () => {
+    const cfg = createDefaultConfig();
+    cfg.aiProvider.provider = "openai-compatible";
+    cfg.aiProvider.endpoint = "https://api.groq.com/openai/v1";
+    cfg.aiProvider.model = "llama-3.3-70b-versatile";
+    cfg.aiProvider.fallbackToGtx = true;
+
+    const saveSpy = vi.spyOn(ipc, "saveConfig").mockImplementation(async (next) => ({
+      ...next,
+      aiProvider: { ...next.aiProvider, apiKey: "" },
+    }));
+
+    render(() => <SettingsView config={cfg} onBack={() => {}} />);
+
+    const fallbackSwitch = screen.getByTestId("settings-ai-fallback-gtx");
+    expect(fallbackSwitch.getAttribute("aria-checked")).toBe("true");
+
+    await fireEvent.click(fallbackSwitch);
+    await waitFor(() => {
+      expect(saveSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          aiProvider: expect.objectContaining({ fallbackToGtx: false }),
+        }),
+      );
+      expect(fallbackSwitch.getAttribute("aria-checked")).toBe("false");
+    });
+
+    await fireEvent.click(fallbackSwitch);
+    await waitFor(() => {
+      expect(saveSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          aiProvider: expect.objectContaining({ fallbackToGtx: true }),
+        }),
+      );
+      expect(fallbackSwitch.getAttribute("aria-checked")).toBe("true");
+    });
+  });
+
+  it("guards Test Connection against double-click, displays success output, and handles errors safely", async () => {
+    let resolveProbe!: (value: ProviderTestResult) => void;
+    const pendingProbe = new Promise<ProviderTestResult>((resolve) => {
+      resolveProbe = resolve;
+    });
+
+    const testSpy = vi
+      .spyOn(ipc, "testAiProvider")
+      .mockReturnValueOnce(pendingProbe)
+      .mockRejectedValueOnce({ code: "NETWORK", message: "Invalid API key or endpoint unreachable." });
+
+    const cfg = createDefaultConfig();
+    cfg.aiProvider.provider = "openai-compatible";
+    cfg.aiProvider.endpoint = "https://api.groq.com/openai/v1";
+    cfg.aiProvider.model = "llama-3.3-70b-versatile";
+
+    render(() => <SettingsView config={cfg} onBack={() => {}} />);
+
+    const btn = screen.getByTestId("settings-test-connection-btn") as HTMLButtonElement;
+    expect(btn.disabled).toBe(false);
+
+    await fireEvent.click(btn);
+    expect(btn.disabled).toBe(true);
+    expect(btn.textContent).toBe("Testing...");
+
+    // Second click while busy must be ignored
+    await fireEvent.click(btn);
+    expect(testSpy).toHaveBeenCalledTimes(1);
+
+    resolveProbe({
+      providerLabel: "Groq",
+      model: "llama-3.3-70b-versatile",
+      latencyMs: 128,
+      sampleOutput: "Halo dunia",
+    });
+
+    await waitFor(() => {
+      expect(btn.disabled).toBe(false);
+      expect(screen.getByTestId("settings-test-connection-result").textContent).toBe(
+        'Connected to Groq in 128ms \u2014 "Halo dunia"',
+      );
+    });
+
+    await fireEvent.click(btn);
+    await waitFor(() => {
+      expect(btn.disabled).toBe(false);
+      expect(screen.queryByTestId("settings-test-connection-result")).toBeNull();
+      expect(screen.getByTestId("settings-test-connection-error").textContent).toBe(
+        "Invalid API key or endpoint unreachable.",
+      );
     });
   });
 });

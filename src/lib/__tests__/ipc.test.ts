@@ -20,6 +20,7 @@ import {
   setEdgeDockState,
   setWindowCompactMode,
   setWindowPinned,
+  testAiProvider,
   translateText,
   triggerSnapOcr,
 } from "../ipc";
@@ -217,6 +218,42 @@ describe("ipc dual-mode bridge", () => {
     expect(cleared.aiProvider.hasApiKey).toBe(false);
   });
 
+  it("defaults fallbackToGtx to true, persists false, and mocks testAiProvider cleanly", async () => {
+    const initial = await getConfig();
+    expect(initial.aiProvider.fallbackToGtx).toBe(true);
+
+    const gtxTest = await testAiProvider();
+    expect(gtxTest).toMatchObject({
+      providerLabel: "Google GTX",
+      model: "",
+      sampleOutput: "Halo dunia",
+    });
+    expect(gtxTest.latencyMs).toBeGreaterThan(0);
+
+    const edited = createDefaultConfig();
+    edited.aiProvider.provider = "openai-compatible";
+    edited.aiProvider.endpoint = "https://api.groq.com/openai/v1";
+    edited.aiProvider.model = "llama-3.3-70b-versatile";
+    edited.aiProvider.fallbackToGtx = false;
+
+    const saved = await saveConfig(edited);
+    expect(saved.aiProvider.fallbackToGtx).toBe(false);
+
+    const groqTest = await testAiProvider();
+    expect(groqTest.providerLabel).toBe("Groq");
+    expect(groqTest.model).toBe("llama-3.3-70b-versatile");
+
+    const translated = await translateText({
+      reqId: 50,
+      text: "Hello world",
+      direction: "en-id",
+      techSafe: true,
+      tone: "casual",
+    });
+    expect(translated.providerUsed).toBe("Groq");
+    expect(translated.usedFallback).toBe(false);
+  });
+
   it("routes all commands through Tauri invoke when __TAURI_INTERNALS__ is present", async () => {
     setTauriInternals();
     expect(isTauriRuntime()).toBe(true);
@@ -282,6 +319,16 @@ describe("ipc dual-mode bridge", () => {
       aiProvider: { apiKey: "", hasApiKey: false },
     });
     expect(mockedInvoke).toHaveBeenCalledWith("clear_api_key", undefined);
+
+    const probeResult = {
+      providerLabel: "DeepL",
+      model: "",
+      latencyMs: 185,
+      sampleOutput: "Halo dunia",
+    };
+    mockedInvoke.mockResolvedValueOnce(probeResult);
+    await expect(testAiProvider()).resolves.toEqual(probeResult);
+    expect(mockedInvoke).toHaveBeenCalledWith("test_ai_provider", undefined);
   });
 
   it("normalizes unknown errors cleanly without suppressing context", () => {

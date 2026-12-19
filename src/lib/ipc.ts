@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { normalizeLanguageCode } from "./languages";
+import { resolveProviderLabel } from "./providerPresets";
 import {
   createDefaultConfig,
   isWordTerm,
@@ -13,6 +14,7 @@ import {
   type InspectWordResponse,
   type MasteryFilter,
   type OcrLanguageInfo,
+  type ProviderTestResult,
   type ReviewRating,
   type StudyPulse,
   type TranslatePreferencePatch,
@@ -242,6 +244,8 @@ function buildMockTranslation(req: TranslateRequest): TranslateResponse {
     effectiveTarget = secondary;
   }
 
+  const providerUsed = resolveProviderLabel(mockState.config.aiProvider);
+
   if (reqSource !== null && (reqSource !== "en" && reqSource !== "id" && reqSource !== "auto" || effectiveTarget !== "en" && effectiveTarget !== "id")) {
     const resolvedSrc = reqSource === "auto" ? (scriptLang ?? "ja") : reqSource;
     return {
@@ -252,6 +256,8 @@ function buildMockTranslation(req: TranslateRequest): TranslateResponse {
           : `[${effectiveTarget.toUpperCase()} Translation]: ${trimmed}`,
       detectedSourceLang: resolvedSrc,
       effectiveTargetLang: effectiveTarget,
+      providerUsed,
+      usedFallback: false,
     };
   }
 
@@ -268,6 +274,8 @@ function buildMockTranslation(req: TranslateRequest): TranslateResponse {
         detectedDirection: "en-id",
         detectedSourceLang: scriptLang ?? "en",
         effectiveTargetLang: "id",
+        providerUsed,
+        usedFallback: false,
       };
     }
 
@@ -292,6 +300,8 @@ function buildMockTranslation(req: TranslateRequest): TranslateResponse {
               example: `Always read every ${matchedEntry.term} before shipping.`,
             }
           : undefined,
+        providerUsed,
+        usedFallback: false,
       };
     }
 
@@ -311,6 +321,8 @@ function buildMockTranslation(req: TranslateRequest): TranslateResponse {
             example: `Example usage of ${trimmed} in a clean sentence.`,
           }
         : undefined,
+      providerUsed,
+      usedFallback: false,
     };
   }
 
@@ -334,6 +346,8 @@ function buildMockTranslation(req: TranslateRequest): TranslateResponse {
       detectedDirection: "id-en",
       detectedSourceLang: scriptLang ?? "id",
       effectiveTargetLang: "en",
+      providerUsed,
+      usedFallback: false,
     };
   }
 
@@ -343,6 +357,8 @@ function buildMockTranslation(req: TranslateRequest): TranslateResponse {
     detectedDirection: "id-en",
     detectedSourceLang: scriptLang ?? "id",
     effectiveTargetLang: "en",
+    providerUsed,
+    usedFallback: false,
   };
 }
 
@@ -1039,6 +1055,7 @@ export async function saveConfig(config: AppConfig): Promise<AppConfig> {
   if (!isTauriRuntime()) {
     const cloned = structuredClone(config);
     cloned.edgeDock.yRatio = clampDockYRatio(cloned.edgeDock.yRatio);
+    cloned.aiProvider.fallbackToGtx = cloned.aiProvider.fallbackToGtx ?? true;
     const trimmedKey = cloned.aiProvider.apiKey.trim();
     if (trimmedKey.length > 0) {
       cloned.aiProvider.apiKey = "";
@@ -1051,6 +1068,19 @@ export async function saveConfig(config: AppConfig): Promise<AppConfig> {
     return structuredClone(mockState.config);
   }
   return runIpc<AppConfig>("save_config", { config });
+}
+
+export async function testAiProvider(): Promise<ProviderTestResult> {
+  if (!isTauriRuntime()) {
+    const ai = mockState.config.aiProvider;
+    return {
+      providerLabel: resolveProviderLabel(ai),
+      model: ai.provider === "gtx" || ai.provider === "deepl" ? "" : ai.model,
+      latencyMs: 142,
+      sampleOutput: "Halo dunia",
+    };
+  }
+  return runIpc<ProviderTestResult>("test_ai_provider");
 }
 
 export async function setApiKey(apiKey: string): Promise<AppConfig> {

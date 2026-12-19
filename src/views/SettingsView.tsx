@@ -21,8 +21,14 @@ import {
   saveConfig,
   setApiKey,
   setEdgeDockState,
+  testAiProvider,
 } from "../lib/ipc";
 import { TARGET_LANGUAGES } from "../lib/languages";
+import {
+  PROVIDER_PRESETS,
+  detectActivePresetId,
+  type ProviderPreset,
+} from "../lib/providerPresets";
 import {
   formatKeyboardEventToShortcut,
   parseShortcutSpec,
@@ -36,6 +42,7 @@ import {
   type EdgeDockConfig,
   type GlossaryRule,
   type OcrLanguageInfo,
+  type ProviderTestResult,
   type ShortcutConfig,
   type ThemeMode,
   type TranslationProvider,
@@ -67,6 +74,7 @@ const THEME_OPTIONS: readonly [
 
 const PROVIDER_OPTIONS: readonly { value: TranslationProvider; label: string }[] = [
   { value: "gtx", label: "Google GTX Default" },
+  { value: "deepl", label: "DeepL" },
   { value: "openai-compatible", label: "OpenAI-Compatible" },
   { value: "gemini", label: "Google Gemini" },
   { value: "ollama", label: "Local Ollama" },
@@ -109,6 +117,17 @@ export const SettingsView: Component<SettingsViewProps> = (props) => {
   const [glossaryError, setGlossaryError] = createSignal<string | null>(null);
   const [apiKeyDraft, setApiKeyDraft] = createSignal("");
   const [apiKeyBusy, setApiKeyBusy] = createSignal(false);
+  const [testBusy, setTestBusy] = createSignal(false);
+  const [testResult, setTestResult] = createSignal<ProviderTestResult | null>(null);
+  const [testError, setTestError] = createSignal<string | null>(null);
+
+  const activePresetId = (): string | null => detectActivePresetId(config().aiProvider);
+  const fallbackToGtxEnabled = (): boolean => config().aiProvider.fallbackToGtx ?? true;
+
+  const clearTestFeedback = (): void => {
+    setTestResult(null);
+    setTestError(null);
+  };
 
   let isDisposed = false;
   let userMutatedBeforeLoad = false;
@@ -297,6 +316,7 @@ export const SettingsView: Component<SettingsViewProps> = (props) => {
     notice = "Translation engine updated",
     debounce = false,
   ): void => {
+    clearTestFeedback();
     const current = config();
     const nextConfig: AppConfig = {
       ...current,
@@ -322,6 +342,44 @@ export const SettingsView: Component<SettingsViewProps> = (props) => {
     }, 250);
   };
 
+  const handleApplyPreset = (preset: ProviderPreset): void => {
+    updateAiProvider(
+      {
+        provider: preset.provider,
+        endpoint: preset.endpoint,
+        model: preset.model,
+      },
+      `${preset.name} preset applied`,
+      false,
+    );
+  };
+
+  const handleTestConnection = async (): Promise<void> => {
+    if (testBusy()) {
+      return;
+    }
+    setTestBusy(true);
+    clearTestFeedback();
+    if (aiDebounceTimer !== undefined) {
+      clearAiDebounce();
+      await persistConfig(config(), pendingAiNotice);
+    }
+    try {
+      const result = await testAiProvider();
+      if (!isDisposed) {
+        setTestResult(result);
+      }
+    } catch (err: unknown) {
+      if (!isDisposed) {
+        setTestError(normalizeGlissError(err).message);
+      }
+    } finally {
+      if (!isDisposed) {
+        setTestBusy(false);
+      }
+    }
+  };
+
   const flushPendingAiSave = (): void => {
     if (aiDebounceTimer !== undefined) {
       clearAiDebounce();
@@ -337,6 +395,7 @@ export const SettingsView: Component<SettingsViewProps> = (props) => {
     }
     setApiKeyBusy(true);
     setErrorMessage(null);
+    clearTestFeedback();
     try {
       const saved = await setApiKey(trimmed);
       if (isDisposed) {
@@ -361,6 +420,7 @@ export const SettingsView: Component<SettingsViewProps> = (props) => {
   const handleClearApiKey = async (): Promise<void> => {
     setApiKeyBusy(true);
     setErrorMessage(null);
+    clearTestFeedback();
     try {
       const saved = await clearApiKey();
       if (isDisposed) {
@@ -428,6 +488,8 @@ export const SettingsView: Component<SettingsViewProps> = (props) => {
 
   const endpointPlaceholder = (): string => {
     switch (config().aiProvider.provider) {
+      case "deepl":
+        return "https://api-free.deepl.com/v2/translate";
       case "ollama":
         return "http://localhost:11434";
       case "gemini":
@@ -1091,7 +1153,65 @@ export const SettingsView: Component<SettingsViewProps> = (props) => {
             Translation Engine
           </div>
           <div class="raycast-split-pane p-3 space-y-3">
-            <div class="flex items-center justify-between gap-4">
+            <div class="space-y-1.5" data-testid="settings-provider-presets">
+              <div
+                class="text-xs font-medium"
+                style={{ color: "var(--text-muted)" }}
+              >
+                Quick Presets
+              </div>
+              <div class="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+                <For each={PROVIDER_PRESETS}>
+                  {(preset) => {
+                    const isActive = (): boolean => activePresetId() === preset.id;
+                    return (
+                      <button
+                        type="button"
+                        data-testid={`settings-preset-${preset.id}`}
+                        aria-pressed={isActive()}
+                        data-active={String(isActive())}
+                        onClick={() => handleApplyPreset(preset)}
+                        class="flex flex-col items-start gap-0.5 px-2.5 py-2 rounded-[8px] border text-left transition-colors"
+                        classList={{
+                          "hover:bg-[var(--row-hover)]": !isActive(),
+                        }}
+                        style={{
+                          "background-color": isActive()
+                            ? "var(--chip-active-bg)"
+                            : "var(--capsule-bg)",
+                          "border-color": isActive()
+                            ? "var(--chip-active-bg)"
+                            : "var(--chip-idle-border)",
+                          color: isActive()
+                            ? "var(--chip-active-text)"
+                            : "var(--text-primary)",
+                        }}
+                      >
+                        <span class="text-xs font-semibold leading-tight truncate w-full">
+                          {preset.name}
+                        </span>
+                        <span
+                          class="text-[10.5px] leading-tight truncate w-full"
+                          style={{
+                            color: isActive()
+                              ? "var(--chip-active-text)"
+                              : "var(--text-muted)",
+                            opacity: isActive() ? "0.8" : "1",
+                          }}
+                        >
+                          {preset.badge}
+                        </span>
+                      </button>
+                    );
+                  }}
+                </For>
+              </div>
+            </div>
+
+            <div
+              class="pt-3 border-t flex items-center justify-between gap-4"
+              style={{ "border-color": "var(--divider)" }}
+            >
               <div class="min-w-0">
                 <label
                   for="settings-provider-select"
@@ -1138,7 +1258,13 @@ export const SettingsView: Component<SettingsViewProps> = (props) => {
                 class="pt-3 border-t space-y-2.5"
                 style={{ "border-color": "var(--divider)" }}
               >
-                <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <div
+                  class={
+                    config().aiProvider.provider === "deepl"
+                      ? "grid grid-cols-1 gap-2.5"
+                      : "grid grid-cols-1 sm:grid-cols-2 gap-2.5"
+                  }
+                >
                   <div class="space-y-1 min-w-0">
                     <label
                       for="settings-ai-endpoint"
@@ -1171,38 +1297,50 @@ export const SettingsView: Component<SettingsViewProps> = (props) => {
                     />
                   </div>
 
-                  <div class="space-y-1 min-w-0">
-                    <label
-                      for="settings-ai-model"
-                      class="block text-xs font-medium"
-                      style={{ color: "var(--text-muted)" }}
-                    >
-                      Model
-                    </label>
-                    <input
-                      id="settings-ai-model"
-                      type="text"
-                      value={config().aiProvider.model}
-                      placeholder={modelPlaceholder()}
-                      autocomplete="off"
-                      spellcheck={false}
-                      onInput={(event) =>
-                        updateAiProvider(
-                          { model: event.currentTarget.value },
-                          "Model updated",
-                          true,
-                        )
-                      }
-                      onBlur={flushPendingAiSave}
-                      class="w-full h-8 px-2.5 rounded-[8px] text-xs font-mono border bg-transparent"
-                      style={{
-                        color: "var(--text-primary)",
-                        "border-color": "var(--interactive-rim)",
-                        "background-color": "var(--capsule-bg)",
-                      }}
-                    />
-                  </div>
+                  <Show when={config().aiProvider.provider !== "deepl"}>
+                    <div class="space-y-1 min-w-0">
+                      <label
+                        for="settings-ai-model"
+                        class="block text-xs font-medium"
+                        style={{ color: "var(--text-muted)" }}
+                      >
+                        Model
+                      </label>
+                      <input
+                        id="settings-ai-model"
+                        type="text"
+                        value={config().aiProvider.model}
+                        placeholder={modelPlaceholder()}
+                        autocomplete="off"
+                        spellcheck={false}
+                        onInput={(event) =>
+                          updateAiProvider(
+                            { model: event.currentTarget.value },
+                            "Model updated",
+                            true,
+                          )
+                        }
+                        onBlur={flushPendingAiSave}
+                        class="w-full h-8 px-2.5 rounded-[8px] text-xs font-mono border bg-transparent"
+                        style={{
+                          color: "var(--text-primary)",
+                          "border-color": "var(--interactive-rim)",
+                          "background-color": "var(--capsule-bg)",
+                        }}
+                      />
+                    </div>
+                  </Show>
                 </div>
+
+                <Show when={config().aiProvider.provider === "deepl"}>
+                  <p
+                    data-testid="settings-deepl-key-note"
+                    class="text-xs"
+                    style={{ color: "var(--text-muted)" }}
+                  >
+                    Keys ending in :fx automatically use the DeepL Free API.
+                  </p>
+                </Show>
 
                 <div class="space-y-1.5">
                   <div class="flex items-center justify-between gap-2 flex-wrap">
@@ -1272,8 +1410,105 @@ export const SettingsView: Component<SettingsViewProps> = (props) => {
                     </Show>
                   </div>
                 </div>
+
+                <div
+                  class="pt-2 border-t"
+                  style={{ "border-color": "var(--divider)" }}
+                >
+                  <button
+                    type="button"
+                    role="switch"
+                    id="settings-ai-fallback-gtx"
+                    data-testid="settings-ai-fallback-gtx"
+                    aria-checked={fallbackToGtxEnabled()}
+                    aria-label="Auto-fallback to Google GTX"
+                    onClick={() => {
+                      const nextFallback = !fallbackToGtxEnabled();
+                      updateAiProvider(
+                        { fallbackToGtx: nextFallback },
+                        nextFallback
+                          ? "Auto-fallback to Google GTX enabled"
+                          : "Auto-fallback to Google GTX disabled",
+                        false,
+                      );
+                    }}
+                    class="rc-command-row"
+                  >
+                    <span class="min-w-0 flex flex-col py-1.5">
+                      <span
+                        class="text-[13px] font-medium"
+                        style={{ color: "var(--text-primary)" }}
+                      >
+                        Auto-fallback to Google GTX
+                      </span>
+                      <span class="text-xs" style={{ color: "var(--text-muted)" }}>
+                        Fall back to free Google GTX if the selected provider fails
+                      </span>
+                    </span>
+                    <span
+                      class="rc-switch-track shrink-0"
+                      data-checked={String(fallbackToGtxEnabled())}
+                      aria-hidden="true"
+                    >
+                      <span class="rc-switch-thumb" />
+                    </span>
+                  </button>
+                </div>
               </div>
             </Show>
+
+            <div
+              class="pt-3 border-t flex items-center justify-between gap-3 flex-wrap sm:flex-nowrap"
+              style={{ "border-color": "var(--divider)" }}
+            >
+              <div class="min-w-0 flex-1">
+                <Show
+                  when={testResult()}
+                  fallback={
+                    <Show
+                      when={testError()}
+                      fallback={
+                        <p class="text-xs" style={{ color: "var(--text-muted)" }}>
+                          Verify your active engine with a quick test translation.
+                        </p>
+                      }
+                    >
+                      {(errMsg) => (
+                        <p
+                          role="alert"
+                          data-testid="settings-test-connection-error"
+                          class="text-xs break-words"
+                          style={{ color: "var(--error-text)" }}
+                        >
+                          {errMsg()}
+                        </p>
+                      )}
+                    </Show>
+                  }
+                >
+                  {(res) => (
+                    <p
+                      role="status"
+                      aria-live="polite"
+                      data-testid="settings-test-connection-result"
+                      class="text-xs break-words"
+                      style={{ color: "var(--text-primary)" }}
+                    >
+                      {`Connected to ${res().providerLabel} in ${res().latencyMs}ms \u2014 "${res().sampleOutput}"`}
+                    </p>
+                  )}
+                </Show>
+              </div>
+              <button
+                type="button"
+                data-testid="settings-test-connection-btn"
+                disabled={testBusy()}
+                onClick={() => void handleTestConnection()}
+                class="rc-pill-btn shrink-0"
+              >
+                {testBusy() ? "Testing..." : "Test Connection"}
+              </button>
+            </div>
           </div>
         </div>
 

@@ -70,6 +70,8 @@ jobs:
 
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
 
       - name: Cache Rust build artifacts
         uses: swatinem/rust-cache@v2
@@ -77,13 +79,15 @@ jobs:
       - name: Install frontend dependencies
         run: npm ci
 
-      - name: Run typecheck, frontend tests, and Rust tests
+      - name: Run typecheck, frontend tests, Rust tests, and clippy
         run: |
           npm run typecheck
           npm test
+          cargo test -p gliss-core
           cargo test -p gliss
+          cargo clippy --workspace --all-targets -- -D warnings
 
-      - name: Build, sign, and publish draft GitHub Release
+      - name: Build, sign, and publish GitHub Release
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -92,7 +96,20 @@ jobs:
         with:
           tagName: v__VERSION__
           releaseName: "Gliss v__VERSION__"
-          releaseBody: "See the assets below to download and install Gliss for Windows."
-          releaseDraft: true
+          releaseBody: |
+            ## Gliss v__VERSION__
+
+            ### Highlights
+            - **1-Click Provider Presets:** Quickly configure DeepL, Groq, Gemini, DeepSeek, OpenRouter, OpenAI, Ollama, or Google GTX directly from Settings.
+            - **Test Connection & Auto-Fallback:** Verify your active translation engine inline with latency and sample output, and keep Auto-fallback to Google GTX enabled for reliability.
+            - **Secure Key Storage:** API keys are stored exclusively in Windows Credential Manager (DeepL keys ending in `:fx` automatically target the Free API).
+            - **Engine Badge:** Subtle output badge shows which provider answered or when Google GTX fallback was used.
+            - **Wordbook & Snap OCR Polish:** Improved SRS review flow, inline lexicon details, and async Tauri shell reliability.
+
+            ### Downloads & Auto-Updater
+            - Windows NSIS installer and updater signature assets are attached below.
+            - Latest release: https://github.com/ifnuu01/Gliss-Translator/releases/latest
+            - Updater manifest: https://github.com/ifnuu01/Gliss-Translator/releases/latest/download/latest.json
+          releaseDraft: false
           prerelease: false
           includeUpdaterJson: true

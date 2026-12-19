@@ -30,7 +30,12 @@ export type ReviewRating = "again" | "good" | "easy";
 
 export type ThemeMode = "dark" | "light";
 
-export type TranslationProvider = "gtx" | "openai-compatible" | "gemini" | "ollama";
+export type TranslationProvider =
+  | "gtx"
+  | "openai-compatible"
+  | "gemini"
+  | "ollama"
+  | "deepl";
 
 export interface TranslateRequest {
   reqId: number;
@@ -59,6 +64,8 @@ export interface TranslateResponse {
   phonetic?: string;
   partOfSpeech?: string;
   lexicon?: LexiconInfo;
+  providerUsed?: string;
+  usedFallback?: boolean;
 }
 
 export interface WordEntry {
@@ -135,6 +142,14 @@ export interface AiProviderConfig {
   model: string;
   apiKey: string;
   hasApiKey?: boolean;
+  fallbackToGtx?: boolean;
+}
+
+export interface ProviderTestResult {
+  providerLabel: string;
+  model: string;
+  latencyMs: number;
+  sampleOutput: string;
 }
 
 export interface GlossaryRule {
@@ -217,6 +232,7 @@ export function createDefaultConfig(): AppConfig {
       model: "llama3.2",
       apiKey: "",
       hasApiKey: false,
+      fallbackToGtx: true,
     },
     customGlossary: [],
   };

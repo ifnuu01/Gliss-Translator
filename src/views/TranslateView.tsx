@@ -514,6 +514,16 @@ export const TranslateView: Component<TranslateViewProps> = (props) => {
   const [lastPhonetic, setLastPhonetic] = createSignal<string | undefined>(undefined);
   const [lastPos, setLastPos] = createSignal<string | undefined>(undefined);
   const [lastLexicon, setLastLexicon] = createSignal<LexiconInfo | undefined>(undefined);
+  const [providerUsed, setProviderUsed] = createSignal<string | undefined>(undefined);
+  const [usedFallback, setUsedFallback] = createSignal<boolean>(false);
+
+  const providerBadgeLabel = (): string | null => {
+    if (usedFallback()) {
+      return "GTX (fallback)";
+    }
+    const used = providerUsed()?.trim();
+    return used && used.length > 0 ? used : null;
+  };
   const [inspectState, setInspectState] = createSignal<{
     word: string;
     loading: boolean;
@@ -641,6 +651,8 @@ export const TranslateView: Component<TranslateViewProps> = (props) => {
       setLastPhonetic(undefined);
       setLastPos(undefined);
       setLastLexicon(undefined);
+      setProviderUsed(undefined);
+      setUsedFallback(false);
       setDetectedSourceLang(undefined);
       setEffectiveTargetLang(undefined);
       setErrorMessage(null);
@@ -681,6 +693,8 @@ export const TranslateView: Component<TranslateViewProps> = (props) => {
       setLastPhonetic(response.phonetic);
       setLastPos(response.partOfSpeech);
       setLastLexicon(response.lexicon);
+      setProviderUsed(response.providerUsed?.trim() || undefined);
+      setUsedFallback(Boolean(response.usedFallback));
 
       const detSrc = normalizeLanguageCode(response.detectedSourceLang, false);
       if (detSrc) {
@@ -725,6 +739,8 @@ export const TranslateView: Component<TranslateViewProps> = (props) => {
         props.onElevatedRestricted?.();
       }
       setLastLexicon(undefined);
+      setProviderUsed(undefined);
+      setUsedFallback(false);
       setErrorMessage(normalized.message);
     }
   };
@@ -754,6 +770,8 @@ export const TranslateView: Component<TranslateViewProps> = (props) => {
     setLastPhonetic(undefined);
     setLastPos(undefined);
     setLastLexicon(undefined);
+    setProviderUsed(undefined);
+    setUsedFallback(false);
     inspectReqSeq += 1;
     setInspectState(null);
     setDetectedSourceLang(undefined);
@@ -823,6 +841,8 @@ export const TranslateView: Component<TranslateViewProps> = (props) => {
       setLastPhonetic(undefined);
       setLastPos(undefined);
       setLastLexicon(undefined);
+      setProviderUsed(undefined);
+      setUsedFallback(false);
       inspectReqSeq += 1;
       setInspectState(null);
       setDetectedSourceLang(undefined);
@@ -1344,6 +1364,8 @@ export const TranslateView: Component<TranslateViewProps> = (props) => {
         }
       } else {
         setTranslatedText("");
+        setProviderUsed(undefined);
+        setUsedFallback(false);
         setErrorMessage(null);
       }
     }
@@ -1970,7 +1992,7 @@ export const TranslateView: Component<TranslateViewProps> = (props) => {
                 </Show>
               </ScrollMaskArea>
 
-              <div class="mt-3 flex justify-center shrink-0 relative">
+              <div class="mt-3 flex items-center justify-center gap-2 flex-wrap shrink-0 relative">
                 <button
                   ref={(el) => {
                     tgtPillBtnRef = el;
@@ -2005,6 +2027,23 @@ export const TranslateView: Component<TranslateViewProps> = (props) => {
                     </svg>
                   </span>
                 </button>
+                <Show when={!isLoading() && translatedText().trim().length > 0 && providerBadgeLabel()}>
+                  {(label) => (
+                    <span
+                      data-testid="translate-provider-badge"
+                      data-fallback={String(usedFallback())}
+                      title={usedFallback() ? "Fell back to Google GTX" : `Translated by ${label()}`}
+                      class="inline-flex items-center h-[21px] px-2 rounded-[6px] text-[10.5px] font-medium border max-w-[130px] truncate"
+                      style={{
+                        "background-color": "var(--capsule-bg)",
+                        "border-color": "var(--pane-border)",
+                        color: "var(--text-muted)",
+                      }}
+                    >
+                      {label()}
+                    </span>
+                  )}
+                </Show>
                 <LanguagePickerPopover
                   open={openPicker() === "target"}
                   mode="target"
