@@ -1039,10 +1039,43 @@ export async function saveConfig(config: AppConfig): Promise<AppConfig> {
   if (!isTauriRuntime()) {
     const cloned = structuredClone(config);
     cloned.edgeDock.yRatio = clampDockYRatio(cloned.edgeDock.yRatio);
+    const trimmedKey = cloned.aiProvider.apiKey.trim();
+    if (trimmedKey.length > 0) {
+      cloned.aiProvider.apiKey = "";
+      cloned.aiProvider.hasApiKey = true;
+    } else {
+      cloned.aiProvider.apiKey = "";
+      cloned.aiProvider.hasApiKey = Boolean(mockState.config.aiProvider.hasApiKey);
+    }
     mockState.config = cloned;
     return structuredClone(mockState.config);
   }
   return runIpc<AppConfig>("save_config", { config });
+}
+
+export async function setApiKey(apiKey: string): Promise<AppConfig> {
+  if (!isTauriRuntime()) {
+    if (apiKey.trim().length === 0) {
+      const err: GlissError = {
+        code: "EMPTY_INPUT",
+        message: "API key cannot be empty.",
+      };
+      throw err;
+    }
+    mockState.config.aiProvider.apiKey = "";
+    mockState.config.aiProvider.hasApiKey = true;
+    return structuredClone(mockState.config);
+  }
+  return runIpc<AppConfig>("set_api_key", { apiKey });
+}
+
+export async function clearApiKey(): Promise<AppConfig> {
+  if (!isTauriRuntime()) {
+    mockState.config.aiProvider.apiKey = "";
+    mockState.config.aiProvider.hasApiKey = false;
+    return structuredClone(mockState.config);
+  }
+  return runIpc<AppConfig>("clear_api_key");
 }
 
 export async function patchTranslatePreferences(

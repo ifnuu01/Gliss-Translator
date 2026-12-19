@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import {
   bulkDeleteWords,
   cancelTranslation,
+  clearApiKey,
   copyCleanText,
   deleteWord,
   getConfig,
@@ -15,6 +16,7 @@ import {
   resetMockBridgeState,
   saveConfig,
   saveWord,
+  setApiKey,
   setEdgeDockState,
   setWindowCompactMode,
   setWindowPinned,
@@ -194,6 +196,27 @@ describe("ipc dual-mode bridge", () => {
     expect(ocrText.length).toBeGreaterThan(0);
   });
 
+  it("handles setApiKey, clearApiKey, and redacted hasApiKey preservation in MockBridge", async () => {
+    await expect(setApiKey("   ")).rejects.toMatchObject({ code: "EMPTY_INPUT" });
+
+    const saved = await setApiKey("sk-mock-secret");
+    expect(saved.aiProvider.apiKey).toBe("");
+    expect(saved.aiProvider.hasApiKey).toBe(true);
+
+    // Saving another config field with empty apiKey preserves hasApiKey.
+    const edited = createDefaultConfig();
+    edited.aiProvider.provider = "gemini";
+    edited.aiProvider.model = "gemini-2.5-flash";
+    edited.aiProvider.apiKey = "";
+    const afterOtherSave = await saveConfig(edited);
+    expect(afterOtherSave.aiProvider.apiKey).toBe("");
+    expect(afterOtherSave.aiProvider.hasApiKey).toBe(true);
+
+    const cleared = await clearApiKey();
+    expect(cleared.aiProvider.apiKey).toBe("");
+    expect(cleared.aiProvider.hasApiKey).toBe(false);
+  });
+
   it("routes all commands through Tauri invoke when __TAURI_INTERNALS__ is present", async () => {
     setTauriInternals();
     expect(isTauriRuntime()).toBe(true);
@@ -244,6 +267,21 @@ describe("ipc dual-mode bridge", () => {
       limit: 25,
       offset: 25,
     });
+
+    const redactedWithKey = createDefaultConfig();
+    redactedWithKey.aiProvider.hasApiKey = true;
+    mockedInvoke.mockResolvedValueOnce(redactedWithKey);
+    await expect(setApiKey("sk-live-key")).resolves.toMatchObject({
+      aiProvider: { apiKey: "", hasApiKey: true },
+    });
+    expect(mockedInvoke).toHaveBeenCalledWith("set_api_key", { apiKey: "sk-live-key" });
+
+    const redactedCleared = createDefaultConfig();
+    mockedInvoke.mockResolvedValueOnce(redactedCleared);
+    await expect(clearApiKey()).resolves.toMatchObject({
+      aiProvider: { apiKey: "", hasApiKey: false },
+    });
+    expect(mockedInvoke).toHaveBeenCalledWith("clear_api_key", undefined);
   });
 
   it("normalizes unknown errors cleanly without suppressing context", () => {

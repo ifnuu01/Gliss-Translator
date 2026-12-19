@@ -134,6 +134,7 @@ export interface AiProviderConfig {
   endpoint: string;
   model: string;
   apiKey: string;
+  hasApiKey?: boolean;
 }
 
 export interface GlossaryRule {
@@ -215,6 +216,7 @@ export function createDefaultConfig(): AppConfig {
       endpoint: "http://localhost:11434",
       model: "llama3.2",
       apiKey: "",
+      hasApiKey: false,
     },
     customGlossary: [],
   };

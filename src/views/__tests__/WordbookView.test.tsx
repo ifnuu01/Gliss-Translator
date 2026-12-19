@@ -559,6 +559,7 @@ describe("SettingsView", () => {
 
   it("masks BYOK API key strictly with type='password' and never logs raw secrets", async () => {
     const saveConfigSpy = vi.spyOn(ipc, "saveConfig");
+    const setApiKeySpy = vi.spyOn(ipc, "setApiKey");
     const logSpy = vi.spyOn(console, "log").mockImplementation(() => undefined);
     const infoSpy = vi.spyOn(console, "info").mockImplementation(() => undefined);
     const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => undefined);
@@ -583,17 +584,25 @@ describe("SettingsView", () => {
 
     const secretKey = "sk-test-secret-never-log-991";
     fireEvent.input(apiKeyInput, { target: { value: secretKey } });
+    fireEvent.click(screen.getByTestId("settings-api-key-save-btn"));
 
     await waitFor(() => {
-      expect(saveConfigSpy).toHaveBeenLastCalledWith(
-        expect.objectContaining({
-          aiProvider: expect.objectContaining({
-            provider: "openai-compatible",
-            apiKey: secretKey,
-          }),
-        }),
+      expect(setApiKeySpy).toHaveBeenCalledWith(secretKey);
+      expect(screen.getByTestId("settings-api-key-status").textContent).toBe(
+        "Saved in Windows Credential Manager",
       );
+      expect(apiKeyInput.value).toBe("");
     });
+
+    // Provider switch persisted via saveConfig must never carry plaintext apiKey.
+    expect(saveConfigSpy).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        aiProvider: expect.objectContaining({
+          provider: "openai-compatible",
+          apiKey: "",
+        }),
+      }),
+    );
 
     const allLogs = [
       ...logSpy.mock.calls,

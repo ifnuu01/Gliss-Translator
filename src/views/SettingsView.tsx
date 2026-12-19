@@ -14,10 +14,12 @@ import {
 } from "../components/GlidingSegmented";
 import { ScrollMaskArea } from "../components/ScrollMaskArea";
 import {
+  clearApiKey,
   getConfig,
   listOcrLanguages,
   normalizeGlissError,
   saveConfig,
+  setApiKey,
   setEdgeDockState,
 } from "../lib/ipc";
 import { TARGET_LANGUAGES } from "../lib/languages";
@@ -105,6 +107,8 @@ export const SettingsView: Component<SettingsViewProps> = (props) => {
   const [glossaryTerm, setGlossaryTerm] = createSignal("");
   const [glossaryReplacement, setGlossaryReplacement] = createSignal("");
   const [glossaryError, setGlossaryError] = createSignal<string | null>(null);
+  const [apiKeyDraft, setApiKeyDraft] = createSignal("");
+  const [apiKeyBusy, setApiKeyBusy] = createSignal(false);
 
   let isDisposed = false;
   let userMutatedBeforeLoad = false;
@@ -140,6 +144,7 @@ export const SettingsView: Component<SettingsViewProps> = (props) => {
     userMutatedBeforeLoad = true;
     const reqSeq = ++saveSeq;
     const snapshot = cloneConfig(nextConfig);
+    snapshot.aiProvider.apiKey = "";
 
     setConfig(snapshot);
     applyDocumentTheme(snapshot.theme);
@@ -321,6 +326,59 @@ export const SettingsView: Component<SettingsViewProps> = (props) => {
     if (aiDebounceTimer !== undefined) {
       clearAiDebounce();
       void persistConfig(config(), pendingAiNotice);
+    }
+  };
+
+  const handleSaveApiKey = async (): Promise<void> => {
+    const trimmed = apiKeyDraft().trim();
+    if (trimmed.length === 0) {
+      setErrorMessage("API key cannot be empty.");
+      return;
+    }
+    setApiKeyBusy(true);
+    setErrorMessage(null);
+    try {
+      const saved = await setApiKey(trimmed);
+      if (isDisposed) {
+        return;
+      }
+      const next = cloneConfig(saved);
+      setConfig(next);
+      props.onConfigChange?.(cloneConfig(next));
+      setApiKeyDraft("");
+      setStatusMessage("API key saved in Windows Credential Manager");
+    } catch (err: unknown) {
+      if (!isDisposed) {
+        setErrorMessage(normalizeGlissError(err).message);
+      }
+    } finally {
+      if (!isDisposed) {
+        setApiKeyBusy(false);
+      }
+    }
+  };
+
+  const handleClearApiKey = async (): Promise<void> => {
+    setApiKeyBusy(true);
+    setErrorMessage(null);
+    try {
+      const saved = await clearApiKey();
+      if (isDisposed) {
+        return;
+      }
+      const next = cloneConfig(saved);
+      setConfig(next);
+      props.onConfigChange?.(cloneConfig(next));
+      setApiKeyDraft("");
+      setStatusMessage("API key cleared");
+    } catch (err: unknown) {
+      if (!isDisposed) {
+        setErrorMessage(normalizeGlissError(err).message);
+      }
+    } finally {
+      if (!isDisposed) {
+        setApiKeyBusy(false);
+      }
     }
   };
 
@@ -1146,40 +1204,73 @@ export const SettingsView: Component<SettingsViewProps> = (props) => {
                   </div>
                 </div>
 
-                <div class="space-y-1">
-                  <label
-                    for="settings-ai-api-key"
-                    class="block text-xs font-medium"
-                    style={{ color: "var(--text-muted)" }}
-                  >
-                    API Key
-                  </label>
-                  <input
-                    id="settings-ai-api-key"
-                    type="password"
-                    value={config().aiProvider.apiKey}
-                    placeholder={
-                      config().aiProvider.provider === "ollama"
-                        ? "Optional for local Ollama"
-                        : "Enter API key"
-                    }
-                    autocomplete="off"
-                    spellcheck={false}
-                    onInput={(event) =>
-                      updateAiProvider(
-                        { apiKey: event.currentTarget.value },
-                        "API key updated",
-                        true,
-                      )
-                    }
-                    onBlur={flushPendingAiSave}
-                    class="w-full h-8 px-2.5 rounded-[8px] text-xs font-mono border bg-transparent"
-                    style={{
-                      color: "var(--text-primary)",
-                      "border-color": "var(--interactive-rim)",
-                      "background-color": "var(--capsule-bg)",
-                    }}
-                  />
+                <div class="space-y-1.5">
+                  <div class="flex items-center justify-between gap-2 flex-wrap">
+                    <label
+                      for="settings-ai-api-key"
+                      class="block text-xs font-medium"
+                      style={{ color: "var(--text-muted)" }}
+                    >
+                      API Key
+                    </label>
+                    <Show when={Boolean(config().aiProvider.hasApiKey)}>
+                      <span
+                        data-testid="settings-api-key-status"
+                        class="raycast-lang-pill"
+                      >
+                        Saved in Windows Credential Manager
+                      </span>
+                    </Show>
+                  </div>
+                  <div class="flex items-center gap-2 flex-wrap sm:flex-nowrap">
+                    <input
+                      id="settings-ai-api-key"
+                      type="password"
+                      value={apiKeyDraft()}
+                      placeholder={
+                        config().aiProvider.hasApiKey
+                          ? "Enter new API key to replace"
+                          : config().aiProvider.provider === "ollama"
+                            ? "Optional for local Ollama"
+                            : "Enter API key"
+                      }
+                      autocomplete="off"
+                      spellcheck={false}
+                      onInput={(event) => setApiKeyDraft(event.currentTarget.value)}
+                      onKeyDown={(event) => {
+                        if (event.key === "Enter") {
+                          event.preventDefault();
+                          void handleSaveApiKey();
+                        }
+                      }}
+                      class="flex-1 min-w-[160px] h-8 px-2.5 rounded-[8px] text-xs font-mono border bg-transparent"
+                      style={{
+                        color: "var(--text-primary)",
+                        "border-color": "var(--interactive-rim)",
+                        "background-color": "var(--capsule-bg)",
+                      }}
+                    />
+                    <button
+                      type="button"
+                      data-testid="settings-api-key-save-btn"
+                      disabled={apiKeyBusy() || apiKeyDraft().trim().length === 0}
+                      onClick={() => void handleSaveApiKey()}
+                      class="rc-pill-btn shrink-0"
+                    >
+                      {config().aiProvider.hasApiKey ? "Replace Key" : "Save Key"}
+                    </button>
+                    <Show when={Boolean(config().aiProvider.hasApiKey)}>
+                      <button
+                        type="button"
+                        data-testid="settings-api-key-clear-btn"
+                        disabled={apiKeyBusy()}
+                        onClick={() => void handleClearApiKey()}
+                        class="rc-pill-btn shrink-0"
+                      >
+                        Clear Key
+                      </button>
+                    </Show>
+                  </div>
                 </div>
               </div>
             </Show>
