@@ -4,9 +4,11 @@
 //! across paragraph/sentence boundaries, and extraction of multi-segment translations plus
 //! phonetic (`dt=rm`) and part-of-speech (`dt=bd`) lexicon metadata.
 
+use std::sync::OnceLock;
 use std::time::Duration;
 
-use reqwest::{Client, StatusCode, Url};
+use reqwest::{Client, Response, StatusCode, Url};
+use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 use crate::config::{normalize_language_code, Direction};
@@ -21,8 +23,91 @@ pub const GTX_ATTEMPT_TIMEOUT_SECS: u64 = 6;
 pub const HTTP_CONNECT_TIMEOUT_SECS: u64 = 4;
 pub const HTTP_TIMEOUT_SECS: u64 = 8;
 pub const MAX_CHUNK_CHARS: usize = 4500;
+/// Maximum HTTP response body size accepted from translation providers (2 MiB).
+pub const MAX_HTTP_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
+const INITIAL_BODY_CAPACITY_CAP: usize = 64 * 1024;
 const SHORT_LEXICON_MAX_WORDS: usize = 4;
 const BROWSER_USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+
+static SHARED_HTTP_CLIENT: OnceLock<Client> = OnceLock::new();
+
+/// Error returned while reading and decoding a size-bounded HTTP response body.
+pub(crate) enum BoundedReadError {
+    TooLarge { limit: usize },
+    Transport(reqwest::Error),
+    InvalidJson(serde_json::Error),
+}
+
+/// Reads an HTTP response body chunk by chunk, failing once the accumulated payload exceeds
+/// `max_bytes` so a hostile or misbehaving server cannot exhaust process memory.
+pub(crate) async fn read_bytes_bounded(
+    mut response: Response,
+    max_bytes: usize,
+) -> Result<Vec<u8>, BoundedReadError> {
+    if let Some(len) = response.content_length() {
+        if let Ok(expected) = usize::try_from(len) {
+            if expected > max_bytes {
+                return Err(BoundedReadError::TooLarge { limit: max_bytes });
+            }
+        } else {
+            return Err(BoundedReadError::TooLarge { limit: max_bytes });
+        }
+    }
+
+    let initial_cap = response
+        .content_length()
+        .and_then(|len| usize::try_from(len).ok())
+        .map(|len| len.min(max_bytes).min(INITIAL_BODY_CAPACITY_CAP))
+        .unwrap_or(0);
+    let mut buf = Vec::with_capacity(initial_cap);
+
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(BoundedReadError::Transport)?
+    {
+        if buf.len().saturating_add(chunk.len()) > max_bytes {
+            return Err(BoundedReadError::TooLarge { limit: max_bytes });
+        }
+        buf.extend_from_slice(&chunk);
+    }
+
+    Ok(buf)
+}
+
+/// Reads a size-bounded HTTP response body and deserializes it as JSON.
+pub(crate) async fn read_json_bounded<T: DeserializeOwned>(
+    response: Response,
+    max_bytes: usize,
+) -> Result<T, BoundedReadError> {
+    let bytes = read_bytes_bounded(response, max_bytes).await?;
+    serde_json::from_slice(&bytes).map_err(BoundedReadError::InvalidJson)
+}
+
+/// Returns a process-wide shared `reqwest::Client` so top-level helpers reuse the connection pool.
+pub fn shared_http_client() -> Result<Client, GlissError> {
+    if let Some(existing) = SHARED_HTTP_CLIENT.get() {
+        return Ok(existing.clone());
+    }
+    let built = build_http_client()?;
+    Ok(SHARED_HTTP_CLIENT.get_or_init(|| built).clone())
+}
+
+fn ensure_http_url_scheme(url: &Url, label: &str, raw_endpoint: &str) -> Result<(), GlissError> {
+    if !matches!(url.scheme(), "http" | "https") {
+        return Err(GlissError::new(
+            ErrorCode::Config,
+            format!("Invalid {label} endpoint URL '{raw_endpoint}': only http and https schemes are allowed."),
+        ));
+    }
+    if url.host_str().is_none() {
+        return Err(GlissError::new(
+            ErrorCode::Config,
+            format!("Invalid {label} endpoint URL '{raw_endpoint}': host is missing."),
+        ));
+    }
+    Ok(())
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GtxMirror {
@@ -90,6 +175,31 @@ impl GtxClient {
         )
     }
 
+    /// Creates a `GtxClient` reusing an externally managed shared `reqwest::Client`.
+    pub fn with_client(client: Client) -> Self {
+        Self::with_client_and_mirrors(
+            client,
+            GTX_DEFAULT_ENDPOINT,
+            default_gtx_mirrors(),
+            MYMEMORY_DEFAULT_ENDPOINT,
+        )
+    }
+
+    /// Creates a `GtxClient` with an externally managed `reqwest::Client` and custom endpoints.
+    pub fn with_client_and_mirrors(
+        client: Client,
+        endpoint: impl Into<String>,
+        mirrors: Vec<GtxMirror>,
+        mymemory_endpoint: impl Into<String>,
+    ) -> Self {
+        Self {
+            client,
+            endpoint: endpoint.into(),
+            mirrors,
+            mymemory_endpoint: mymemory_endpoint.into(),
+        }
+    }
+
     pub fn with_endpoint(endpoint: impl Into<String>) -> Result<Self, GlissError> {
         Self::with_endpoints(endpoint, MYMEMORY_DEFAULT_ENDPOINT)
     }
@@ -107,12 +217,12 @@ impl GtxClient {
         mymemory_endpoint: impl Into<String>,
     ) -> Result<Self, GlissError> {
         let client = build_http_client()?;
-        Ok(Self {
+        Ok(Self::with_client_and_mirrors(
             client,
-            endpoint: endpoint.into(),
+            endpoint,
             mirrors,
-            mymemory_endpoint: mymemory_endpoint.into(),
-        })
+            mymemory_endpoint,
+        ))
     }
 
     async fn translate_chunk_mymemory(
@@ -138,12 +248,23 @@ impl GtxClient {
             return Err(map_http_status(status, "MyMemory"));
         }
 
-        let payload: Value = response.json().await.map_err(|err| {
-            GlissError::new(
-                ErrorCode::Network,
-                format!("MyMemory returned invalid JSON: {err}"),
-            )
-        })?;
+        let payload: Value = read_json_bounded(response, MAX_HTTP_RESPONSE_BYTES)
+            .await
+            .map_err(|err| match err {
+                BoundedReadError::TooLarge { limit } => GlissError::new(
+                    ErrorCode::Network,
+                    format!("MyMemory response exceeded maximum allowed size ({limit} bytes)."),
+                ),
+                BoundedReadError::Transport(transport_err) => map_reqwest_error_with_timeout(
+                    &transport_err,
+                    "MyMemory",
+                    GTX_ATTEMPT_TIMEOUT_SECS,
+                ),
+                BoundedReadError::InvalidJson(json_err) => GlissError::new(
+                    ErrorCode::Network,
+                    format!("MyMemory returned invalid JSON: {json_err}"),
+                ),
+            })?;
 
         parse_mymemory_response(&payload)
     }
@@ -197,20 +318,28 @@ impl GtxClient {
             return GtxAttemptOutcome::Fatal(map_http_status(status, "Google Translate"));
         }
 
-        let payload: Value = match response.json().await {
+        let payload: Value = match read_json_bounded(response, MAX_HTTP_RESPONSE_BYTES).await {
             Ok(json) => json,
-            Err(err) => {
-                if err.is_timeout() || err.is_connect() || err.is_body() {
-                    return GtxAttemptOutcome::Retryable {
-                        error: map_reqwest_error_with_timeout(
-                            &err,
-                            "Google Translate",
-                            GTX_ATTEMPT_TIMEOUT_SECS,
-                        ),
-                        retry_connection_close: true,
-                        fallback_eligible: true,
-                    };
-                }
+            Err(BoundedReadError::TooLarge { limit }) => {
+                return GtxAttemptOutcome::Fatal(GlissError::new(
+                    ErrorCode::Network,
+                    format!(
+                        "Google Translate response exceeded maximum allowed size ({limit} bytes)."
+                    ),
+                ));
+            }
+            Err(BoundedReadError::Transport(err)) => {
+                return GtxAttemptOutcome::Retryable {
+                    error: map_reqwest_error_with_timeout(
+                        &err,
+                        "Google Translate",
+                        GTX_ATTEMPT_TIMEOUT_SECS,
+                    ),
+                    retry_connection_close: true,
+                    fallback_eligible: true,
+                };
+            }
+            Err(BoundedReadError::InvalidJson(err)) => {
                 return GtxAttemptOutcome::Retryable {
                     error: GlissError::new(
                         ErrorCode::Network,
@@ -356,6 +485,7 @@ impl GtxClient {
                 "Text to translate cannot be empty.",
             ));
         }
+        crate::translator::validate_text_length(text)?;
 
         let chunks = split_into_chunks(text, MAX_CHUNK_CHARS);
         let include_lexicon = chunks.len() == 1 && is_short_lexicon_query(text);
@@ -400,9 +530,9 @@ impl GtxClient {
     }
 }
 
-/// Convenience wrapper for one-off async GTX translations.
+/// Convenience wrapper for one-off async GTX translations reusing the shared HTTP client.
 pub async fn translate(text: &str, direction: Direction) -> Result<GtxOutput, GlissError> {
-    let client = GtxClient::new()?;
+    let client = GtxClient::with_client(shared_http_client()?);
     client.translate(text, direction).await
 }
 
@@ -511,12 +641,14 @@ fn build_google_url_with_client(
     }
     params.push(("q", text));
 
-    Url::parse_with_params(endpoint, &params).map_err(|err| {
+    let url = Url::parse_with_params(endpoint, &params).map_err(|err| {
         GlissError::new(
             ErrorCode::Config,
             format!("Invalid GTX endpoint URL '{endpoint}': {err}"),
         )
-    })
+    })?;
+    ensure_http_url_scheme(&url, "GTX", endpoint)?;
+    Ok(url)
 }
 
 /// Builds a MyMemory free fallback URL with `q` and `langpair` (`en|id` or `id|en`).
@@ -538,14 +670,15 @@ pub fn build_mymemory_url_langs(
 ) -> Result<Url, GlissError> {
     let langpair = format!("{source_lang}|{target_lang}");
 
-    Url::parse_with_params(endpoint, &[("q", text), ("langpair", langpair.as_str())]).map_err(
-        |err| {
+    let url = Url::parse_with_params(endpoint, &[("q", text), ("langpair", langpair.as_str())])
+        .map_err(|err| {
             GlissError::new(
                 ErrorCode::Config,
                 format!("Invalid MyMemory endpoint URL '{endpoint}': {err}"),
             )
-        },
-    )
+        })?;
+    ensure_http_url_scheme(&url, "MyMemory", endpoint)?;
+    Ok(url)
 }
 
 /// Parses MyMemory JSON responses, rejecting non-200 `responseStatus` or empty translations.
@@ -1876,5 +2009,100 @@ mod tests {
         assert_eq!(out.detected_source_lang.as_deref(), Some("en"));
         s_primary.await.unwrap();
         s_mirror.await.unwrap();
+    }
+
+    #[test]
+    fn gtx_and_mymemory_reject_non_http_schemes() {
+        for bad in [
+            "file:///etc/passwd",
+            "ftp://example.com/api",
+            "data:text/plain,hi",
+        ] {
+            assert_eq!(
+                build_gtx_url(bad, "hello", Direction::EnId)
+                    .expect_err("gtx must reject non-http scheme")
+                    .code,
+                ErrorCode::Config
+            );
+            assert_eq!(
+                build_mymemory_url(bad, "hello", Direction::EnId)
+                    .expect_err("mymemory must reject non-http scheme")
+                    .code,
+                ErrorCode::Config
+            );
+        }
+    }
+
+    #[test]
+    fn shared_http_client_initializes_and_reuses_pool() {
+        let first = shared_http_client().expect("first shared client");
+        let second = shared_http_client().expect("second shared client");
+        drop((first, second));
+    }
+
+    #[tokio::test]
+    async fn gtx_rejects_oversized_response_by_content_length_and_stream() {
+        use tokio::io::AsyncWriteExt;
+
+        // 1. Oversized Content-Length header rejected immediately.
+        let listener_len = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr_len = listener_len.local_addr().unwrap();
+        let server_len = tokio::spawn(async move {
+            let (mut s, _) = listener_len.accept().await.unwrap();
+            let _ = read_http_request(&mut s).await;
+            let declared = MAX_HTTP_RESPONSE_BYTES + 1024;
+            let header = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {declared}\r\nConnection: close\r\n\r\n"
+            );
+            let _ = s.write_all(header.as_bytes()).await;
+            let _ = s.shutdown().await;
+        });
+
+        let client_len = GtxClient::with_endpoints(
+            format!("http://{addr_len}/gtx"),
+            format!("http://{addr_len}/unused_mm"),
+        )
+        .unwrap();
+        let err_len = client_len
+            .translate("hello", Direction::EnId)
+            .await
+            .expect_err("oversized content-length must fail");
+        assert_eq!(err_len.code, ErrorCode::Network);
+        assert!(err_len.message.contains("maximum allowed size"));
+        server_len.await.unwrap();
+
+        // 2. Oversized streamed response without Content-Length rejected while reading chunks.
+        let listener_stream = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr_stream = listener_stream.local_addr().unwrap();
+        let server_stream = tokio::spawn(async move {
+            let (mut s, _) = listener_stream.accept().await.unwrap();
+            let _ = read_http_request(&mut s).await;
+            let _ = s
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n",
+                )
+                .await;
+            let chunk = vec![b'a'; 64 * 1024];
+            let chunks_to_send = (MAX_HTTP_RESPONSE_BYTES / chunk.len()) + 2;
+            for _ in 0..chunks_to_send {
+                if s.write_all(&chunk).await.is_err() {
+                    break;
+                }
+            }
+            let _ = s.shutdown().await;
+        });
+
+        let client_stream = GtxClient::with_endpoints(
+            format!("http://{addr_stream}/gtx"),
+            format!("http://{addr_stream}/unused_mm"),
+        )
+        .unwrap();
+        let err_stream = client_stream
+            .translate("hello", Direction::EnId)
+            .await
+            .expect_err("oversized stream must fail");
+        assert_eq!(err_stream.code, ErrorCode::Network);
+        assert!(err_stream.message.contains("maximum allowed size"));
+        server_stream.await.unwrap();
     }
 }
