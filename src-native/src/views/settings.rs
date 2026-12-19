@@ -22,6 +22,7 @@ impl std::fmt::Display for ProviderChoice {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self.0 {
             TranslationProvider::Gtx => write!(f, "Google GTX Default"),
+            TranslationProvider::Deepl => write!(f, "DeepL"),
             TranslationProvider::OpenaiCompatible => write!(f, "OpenAI-Compatible"),
             TranslationProvider::Gemini => write!(f, "Google Gemini"),
             TranslationProvider::Ollama => write!(f, "Local Ollama"),
@@ -29,8 +30,9 @@ impl std::fmt::Display for ProviderChoice {
     }
 }
 
-pub const PROVIDER_CHOICES: [ProviderChoice; 4] = [
+pub const PROVIDER_CHOICES: [ProviderChoice; 5] = [
     ProviderChoice(TranslationProvider::Gtx),
+    ProviderChoice(TranslationProvider::Deepl),
     ProviderChoice(TranslationProvider::OpenaiCompatible),
     ProviderChoice(TranslationProvider::Gemini),
     ProviderChoice(TranslationProvider::Ollama),
@@ -65,6 +67,7 @@ pub const fn endpoint_placeholder(provider: TranslationProvider) -> &'static str
         TranslationProvider::Ollama => "http://localhost:11434",
         TranslationProvider::Gemini => "https://generativelanguage.googleapis.com/v1beta",
         TranslationProvider::OpenaiCompatible => "https://api.openai.com/v1",
+        TranslationProvider::Deepl => "Auto-detect Free (:fx) or Pro",
         TranslationProvider::Gtx => "",
     }
 }
@@ -74,6 +77,7 @@ pub const fn model_placeholder(provider: TranslationProvider) -> &'static str {
         TranslationProvider::Ollama => "llama3.2",
         TranslationProvider::Gemini => "gemini-2.5-flash",
         TranslationProvider::OpenaiCompatible => "gpt-4o-mini",
+        TranslationProvider::Deepl => "Automatic (DeepL)",
         TranslationProvider::Gtx => "",
     }
 }
@@ -81,7 +85,9 @@ pub const fn model_placeholder(provider: TranslationProvider) -> &'static str {
 pub const fn api_key_placeholder(provider: TranslationProvider) -> &'static str {
     match provider {
         TranslationProvider::Ollama => "Optional for local Ollama",
-        _ => "Enter API key",
+        TranslationProvider::Deepl => "Enter DeepL API key (ends with :fx for Free)",
+        TranslationProvider::Gemini | TranslationProvider::OpenaiCompatible => "Enter API key",
+        TranslationProvider::Gtx => "",
     }
 }
 
@@ -428,6 +434,7 @@ mod tests {
             labels,
             vec![
                 "Google GTX Default",
+                "DeepL",
                 "OpenAI-Compatible",
                 "Google Gemini",
                 "Local Ollama",
@@ -481,6 +488,19 @@ mod tests {
 
         assert_eq!(endpoint_placeholder(TranslationProvider::Gtx), "");
         assert_eq!(model_placeholder(TranslationProvider::Gtx), "");
+        assert_eq!(api_key_placeholder(TranslationProvider::Gtx), "");
+        assert_eq!(
+            endpoint_placeholder(TranslationProvider::Deepl),
+            "Auto-detect Free (:fx) or Pro"
+        );
+        assert_eq!(
+            model_placeholder(TranslationProvider::Deepl),
+            "Automatic (DeepL)"
+        );
+        assert_eq!(
+            api_key_placeholder(TranslationProvider::Deepl),
+            "Enter DeepL API key (ends with :fx for Free)"
+        );
     }
 
     #[test]

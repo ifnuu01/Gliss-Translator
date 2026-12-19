@@ -60,6 +60,19 @@ pub struct TranslateResponse {
     pub part_of_speech: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lexicon: Option<LexiconInfo>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_used: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub used_fallback: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderTestResult {
+    pub provider_label: String,
+    pub model: String,
+    pub latency_ms: u64,
+    pub sample_output: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -128,11 +141,52 @@ mod tests {
             phonetic: Some("/həˈloʊ/".to_owned()),
             part_of_speech: None,
             lexicon: None,
+            provider_used: None,
+            used_fallback: false,
         };
         assert_eq!(
             serde_json::to_value(&resp).expect("serialize"),
             json!({ "reqId": 1, "translatedText": "halo", "phonetic": "/həˈloʊ/" })
         );
+
+        let fallback_resp = TranslateResponse {
+            provider_used: Some("Google GTX".to_owned()),
+            used_fallback: true,
+            ..resp
+        };
+        assert_eq!(
+            serde_json::to_value(&fallback_resp).expect("serialize fallback"),
+            json!({
+                "reqId": 1,
+                "translatedText": "halo",
+                "phonetic": "/həˈloʊ/",
+                "providerUsed": "Google GTX",
+                "usedFallback": true
+            })
+        );
+    }
+
+    #[test]
+    fn provider_test_result_serializes_camel_case_and_round_trips() {
+        let result = ProviderTestResult {
+            provider_label: "DeepL".to_owned(),
+            model: "deepl-free".to_owned(),
+            latency_ms: 142,
+            sample_output: "Halo, dunia!".to_owned(),
+        };
+        let value = serde_json::to_value(&result).expect("serialize ProviderTestResult");
+        assert_eq!(
+            value,
+            json!({
+                "providerLabel": "DeepL",
+                "model": "deepl-free",
+                "latencyMs": 142,
+                "sampleOutput": "Halo, dunia!"
+            })
+        );
+        let parsed: ProviderTestResult =
+            serde_json::from_value(value).expect("deserialize ProviderTestResult");
+        assert_eq!(parsed, result);
     }
 
     #[test]

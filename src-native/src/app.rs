@@ -2231,6 +2231,7 @@ mod tests {
             labels,
             vec![
                 "Google GTX Default",
+                "DeepL",
                 "OpenAI-Compatible",
                 "Google Gemini",
                 "Local Ollama",

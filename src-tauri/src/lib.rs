@@ -181,6 +181,7 @@ pub fn run() {
             commands::config::patch_translate_preferences,
             commands::config::set_api_key,
             commands::config::clear_api_key,
+            commands::config::test_ai_provider,
         ])
         .build(tauri::generate_context!())
         .expect("Gliss failed to build the Tauri application")

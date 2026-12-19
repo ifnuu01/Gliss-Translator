@@ -1,6 +1,7 @@
 //! Async translation pipeline, Tech-Safe token shield, language detection, and request
 //! cancellation registry.
 
+pub mod deepl_client;
 pub mod gtx_client;
 pub mod lang_detect;
 pub mod llm_client;
@@ -12,21 +13,23 @@ use std::collections::{HashMap, VecDeque};
 use std::future::Future;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use secrecy::SecretString;
+use secrecy::{ExposeSecret, SecretString};
 use tokio_util::sync::CancellationToken;
 
 use crate::config::{
-    normalize_language_code, AiProviderConfig, Direction, GlossaryRule, ReplyTone,
-    TranslationProvider, DEFAULT_SECONDARY_TARGET_LANG,
+    normalize_language_code, provider_display_label, AiProviderConfig, Direction, GlossaryRule,
+    ReplyTone, TranslationProvider, DEFAULT_SECONDARY_TARGET_LANG,
 };
 use crate::ipc::{
-    ErrorCode, GlissError, InspectWordResponse, LexiconInfo, TranslateRequest, TranslateResponse,
+    ErrorCode, GlissError, InspectWordResponse, LexiconInfo, ProviderTestResult, TranslateRequest,
+    TranslateResponse,
 };
 use crate::secrets::{SecretStore, AI_API_KEY_ACCOUNT};
+use crate::translator::deepl_client::DeeplClient;
 use crate::translator::gtx_client::{GtxClient, GtxOutput};
-use crate::translator::llm_client::LlmClient;
+use crate::translator::llm_client::{LlmClient, LlmTranslateParams};
 
 /// Maximum number of raw provider translations retained in RAM before FIFO eviction.
 pub const MAX_TRANSLATION_CACHE_ENTRIES: usize = 256;
@@ -232,6 +235,7 @@ fn provider_cache_tag(cfg: &AiProviderConfig, tone: ReplyTone) -> String {
     };
     match cfg.provider {
         TranslationProvider::Gtx => "gtx".to_owned(),
+        TranslationProvider::Deepl => format!("deepl:{}:{tone_tag}", cfg.endpoint.trim()),
         TranslationProvider::Gemini => format!("gemini:{}:{tone_tag}", cfg.model.trim()),
         TranslationProvider::OpenaiCompatible => format!(
             "openai-compatible:{}:{}:{tone_tag}",
@@ -303,10 +307,11 @@ impl TranslationCache {
 }
 
 /// High-level async translation service coordinating sanitization, Tech-Safe masking,
-/// language detection, cancellation, bounded RAM caching, and GTX/LLM execution.
+/// language detection, cancellation, bounded RAM caching, and GTX/DeepL/LLM execution.
 #[derive(Clone)]
 pub struct TranslatorService {
     gtx: GtxClient,
+    deepl: DeeplClient,
     llm: LlmClient,
     registry: CancellationRegistry,
     cache: Arc<Mutex<TranslationCache>>,
@@ -317,6 +322,7 @@ impl std::fmt::Debug for TranslatorService {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("TranslatorService")
             .field("gtx", &self.gtx)
+            .field("deepl", &self.deepl)
             .field("llm", &self.llm)
             .field("registry", &self.registry)
             .field("cache", &self.cache)
@@ -330,8 +336,8 @@ impl TranslatorService {
         Self::build(None)
     }
 
-    /// Creates a `TranslatorService` sharing one HTTP client across GTX and LLM while resolving
-    /// provider API keys from `secret_store` when `AiProviderConfig.api_key` is redacted.
+    /// Creates a `TranslatorService` sharing one HTTP client across GTX, DeepL, and LLM while
+    /// resolving provider API keys from `secret_store` when `AiProviderConfig.api_key` is redacted.
     pub fn with_secret_store(secret_store: Arc<dyn SecretStore>) -> Result<Self, GlissError> {
         Self::build(Some(secret_store))
     }
@@ -340,6 +346,7 @@ impl TranslatorService {
         let http_client = gtx_client::build_http_client()?;
         Ok(Self {
             gtx: GtxClient::with_client(http_client.clone()),
+            deepl: DeeplClient::with_client(http_client.clone()),
             llm: LlmClient::with_client(http_client),
             registry: CancellationRegistry::new(),
             cache: Arc::new(Mutex::new(TranslationCache::default())),
@@ -420,7 +427,8 @@ impl TranslatorService {
         .await
     }
 
-    /// Runs the full multi-language translation pipeline with user `custom_glossary` rules.
+    /// Runs the full multi-language translation pipeline with user `custom_glossary` rules
+    /// and smart auto-fallback to Google GTX when enabled.
     pub async fn translate_with_glossary(
         &self,
         req: TranslateRequest,
@@ -429,55 +437,85 @@ impl TranslatorService {
         secondary_target_lang: &str,
         custom_glossary: &[GlossaryRule],
     ) -> Result<TranslateResponse, GlissError> {
-        let gtx = self.gtx.clone();
-        let llm = self.llm.clone();
-        let cfg = ai_config.clone();
         let preserve_placeholders = req.tech_safe;
-        let runtime_secret = self.resolve_runtime_api_key(ai_config)?;
+        let primary_service = self.clone();
+        let primary_cfg = ai_config.clone();
+        let primary_glossary = custom_glossary.to_vec();
+        let gtx_fallback = self.gtx.clone();
 
-        self.translate_with_langs_and_glossary_runner(
+        self.translate_with_fallback_runners(
             req,
             ai_config,
             direction_locked_by_user,
             secondary_target_lang,
             custom_glossary,
             move |payload, src, tgt, tone| {
-                let gtx = gtx.clone();
-                let llm = llm.clone();
-                let cfg = cfg.clone();
-                let secret = runtime_secret.clone();
+                let svc = primary_service.clone();
+                let cfg = primary_cfg.clone();
+                let glossary = primary_glossary.clone();
                 async move {
-                    match cfg.provider {
-                        TranslationProvider::Gtx => {
-                            Ok(gtx.translate_langs(&payload, &src, &tgt).await?.into())
-                        }
-                        TranslationProvider::OpenaiCompatible
-                        | TranslationProvider::Gemini
-                        | TranslationProvider::Ollama => {
-                            let translated_text = llm
-                                .translate_with_tone_langs_with_secret(
-                                    &payload,
-                                    &src,
-                                    &tgt,
-                                    tone,
-                                    &cfg,
-                                    secret.as_ref(),
-                                    preserve_placeholders,
-                                )
-                                .await?;
-                            Ok(ProviderTranslation {
-                                translated_text,
-                                phonetic: None,
-                                part_of_speech: None,
-                                detected_source_lang: (src != "auto").then_some(src),
-                                lexicon: None,
-                            })
-                        }
-                    }
+                    svc.run_provider_direct(
+                        &payload,
+                        &src,
+                        &tgt,
+                        tone,
+                        preserve_placeholders,
+                        &cfg,
+                        &glossary,
+                    )
+                    .await
                 }
+            },
+            move |payload, src, tgt, _tone| {
+                let gtx = gtx_fallback.clone();
+                async move { Ok(gtx.translate_langs(&payload, &src, &tgt).await?.into()) }
             },
         )
         .await
+    }
+
+    /// Directly tests `ai_config` with `"Hello, world!"` (`en` -> `id`) **without** GTX fallback,
+    /// cache lookup, or cancelling active main translations.
+    pub async fn test_provider(
+        &self,
+        ai_config: &AiProviderConfig,
+    ) -> Result<ProviderTestResult, GlissError> {
+        let started = Instant::now();
+        let output = self
+            .run_provider_direct(
+                "Hello, world!",
+                "en",
+                "id",
+                ReplyTone::Casual,
+                false,
+                ai_config,
+                &[],
+            )
+            .await?;
+        let latency_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        let model = match ai_config.provider {
+            TranslationProvider::Gtx => "gtx".to_owned(),
+            TranslationProvider::Deepl => {
+                let is_free = self
+                    .resolve_runtime_api_key(ai_config)?
+                    .is_some_and(|s| s.expose_secret().trim().ends_with(":fx"));
+                if is_free {
+                    "deepl-free".to_owned()
+                } else {
+                    "deepl-pro".to_owned()
+                }
+            }
+            TranslationProvider::OpenaiCompatible
+            | TranslationProvider::Gemini
+            | TranslationProvider::Ollama => ai_config.model.trim().to_owned(),
+        };
+
+        Ok(ProviderTestResult {
+            provider_label: provider_display_label(ai_config),
+            model,
+            latency_ms,
+            sample_output: output.translated_text,
+        })
     }
 
     /// Inspects a single clicked word cleanly WITHOUT cancelling an in-flight main translation.
@@ -488,10 +526,8 @@ impl TranslatorService {
         target_lang: &str,
         ai_config: &AiProviderConfig,
     ) -> Result<InspectWordResponse, GlissError> {
-        let gtx = self.gtx.clone();
-        let llm = self.llm.clone();
+        let svc = self.clone();
         let cfg = ai_config.clone();
-        let runtime_secret = self.resolve_runtime_api_key(ai_config)?;
 
         self.inspect_single_word_with_runner(
             word,
@@ -499,38 +535,20 @@ impl TranslatorService {
             target_lang,
             ai_config,
             move |payload, src, tgt| {
-                let gtx = gtx.clone();
-                let llm = llm.clone();
+                let svc = svc.clone();
                 let cfg = cfg.clone();
-                let secret = runtime_secret.clone();
                 async move {
-                    match cfg.provider {
-                        TranslationProvider::Gtx => {
-                            Ok(gtx.translate_langs(&payload, &src, &tgt).await?.into())
-                        }
-                        TranslationProvider::OpenaiCompatible
-                        | TranslationProvider::Gemini
-                        | TranslationProvider::Ollama => {
-                            let translated_text = llm
-                                .translate_with_tone_langs_with_secret(
-                                    &payload,
-                                    &src,
-                                    &tgt,
-                                    ReplyTone::Casual,
-                                    &cfg,
-                                    secret.as_ref(),
-                                    false,
-                                )
-                                .await?;
-                            Ok(ProviderTranslation {
-                                translated_text,
-                                phonetic: None,
-                                part_of_speech: None,
-                                detected_source_lang: (src != "auto").then_some(src),
-                                lexicon: None,
-                            })
-                        }
-                    }
+                    svc.run_provider_with_optional_fallback(
+                        &payload,
+                        &src,
+                        &tgt,
+                        ReplyTone::Casual,
+                        false,
+                        &cfg,
+                        &[],
+                    )
+                    .await
+                    .map(|(out, _used_fallback)| out)
                 }
             },
         )
@@ -672,6 +690,76 @@ impl TranslatorService {
             runner,
         )
         .await
+    }
+
+    /// Executes the full multi-language pipeline with smart auto-fallback to Google GTX when a
+    /// non-GTX primary provider fails with a recoverable error and `ai_config.fallback_to_gtx`
+    /// is enabled.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "testable pipeline runner accepting explicit primary and GTX fallback async closures"
+    )]
+    pub async fn translate_with_fallback_runners<F, Fut, G, GFut>(
+        &self,
+        req: TranslateRequest,
+        ai_config: &AiProviderConfig,
+        direction_locked_by_user: bool,
+        secondary_target_lang: &str,
+        custom_glossary: &[GlossaryRule],
+        primary_runner: F,
+        gtx_fallback_runner: G,
+    ) -> Result<TranslateResponse, GlissError>
+    where
+        F: Fn(String, String, String, ReplyTone) -> Fut,
+        Fut: Future<Output = Result<ProviderTranslation, GlissError>>,
+        G: Fn(String, String, String, ReplyTone) -> GFut,
+        GFut: Future<Output = Result<ProviderTranslation, GlissError>>,
+    {
+        match self
+            .translate_with_langs_and_glossary_runner(
+                req.clone(),
+                ai_config,
+                direction_locked_by_user,
+                secondary_target_lang,
+                custom_glossary,
+                primary_runner,
+            )
+            .await
+        {
+            Ok(mut resp) => {
+                resp.provider_used = Some(provider_display_label(ai_config));
+                resp.used_fallback = false;
+                Ok(resp)
+            }
+            Err(primary_err) => {
+                if !should_fallback_to_gtx(ai_config, &primary_err) {
+                    return Err(primary_err);
+                }
+                tracing::warn!(
+                    provider = %provider_display_label(ai_config),
+                    error_code = ?primary_err.code,
+                    error = %primary_err.message,
+                    "Primary translation provider failed; falling back to Google GTX"
+                );
+                let gtx_cfg = AiProviderConfig {
+                    provider: TranslationProvider::Gtx,
+                    ..AiProviderConfig::default()
+                };
+                let mut fallback_resp = self
+                    .translate_with_langs_and_glossary_runner(
+                        req,
+                        &gtx_cfg,
+                        direction_locked_by_user,
+                        secondary_target_lang,
+                        custom_glossary,
+                        gtx_fallback_runner,
+                    )
+                    .await?;
+                fallback_resp.provider_used = Some("Google GTX".to_owned());
+                fallback_resp.used_fallback = true;
+                Ok(fallback_resp)
+            }
+        }
     }
 
     /// Executes the full multi-language pipeline with custom glossary protection.
@@ -819,6 +907,8 @@ impl TranslatorService {
                 phonetic: raw_output.phonetic,
                 part_of_speech: raw_output.part_of_speech,
                 lexicon: raw_output.lexicon,
+                provider_used: Some(provider_display_label(ai_config)),
+                used_fallback: false,
             });
         }
 
@@ -953,6 +1043,8 @@ impl TranslatorService {
             phonetic: raw_output.phonetic,
             part_of_speech: raw_output.part_of_speech,
             lexicon: raw_output.lexicon,
+            provider_used: Some(provider_display_label(ai_config)),
+            used_fallback: false,
         })
     }
 
@@ -1017,18 +1109,20 @@ impl TranslatorService {
             &outbound_text,
             ReplyTone::Casual,
         );
+        let mut used_fallback = false;
         let mut raw_output = match self.cache_get(&cache_key) {
             Some(cached) => cached,
             None => {
-                let fetched = tokio::time::timeout(
+                let (fetched, fell_back) = tokio::time::timeout(
                     Duration::from_secs(10),
-                    self.run_provider_once(
-                        outbound_text.clone(),
-                        query_source.clone(),
-                        effective_target.clone(),
+                    self.run_provider_with_optional_fallback(
+                        &outbound_text,
+                        &query_source,
+                        &effective_target,
                         ReplyTone::Casual,
                         tech_safe,
                         ai_config,
+                        custom_glossary,
                     ),
                 )
                 .await
@@ -1038,7 +1132,10 @@ impl TranslatorService {
                         "Background translation timed out. Please try again.",
                     )
                 })??;
-                self.cache_insert(cache_key, fetched.clone());
+                used_fallback = fell_back;
+                if !fell_back {
+                    self.cache_insert(cache_key, fetched.clone());
+                }
                 fetched
             }
         };
@@ -1066,15 +1163,16 @@ impl TranslatorService {
                     let retry_raw = match self.cache_get(&retry_key) {
                         Some(cached) => cached,
                         None => {
-                            let fetched = tokio::time::timeout(
+                            let (fetched, fell_back) = tokio::time::timeout(
                                 Duration::from_secs(10),
-                                self.run_provider_once(
-                                    outbound_text,
-                                    flip_source.clone(),
-                                    flip_target.clone(),
+                                self.run_provider_with_optional_fallback(
+                                    &outbound_text,
+                                    &flip_source,
+                                    &flip_target,
                                     ReplyTone::Casual,
                                     tech_safe,
                                     ai_config,
+                                    custom_glossary,
                                 ),
                             )
                             .await
@@ -1084,7 +1182,10 @@ impl TranslatorService {
                                     "Background translation timed out. Please try again.",
                                 )
                             })??;
-                            self.cache_insert(retry_key, fetched.clone());
+                            used_fallback |= fell_back;
+                            if !fell_back {
+                                self.cache_insert(retry_key, fetched.clone());
+                            }
                             fetched
                         }
                     };
@@ -1098,6 +1199,11 @@ impl TranslatorService {
         let translated_text = restore_if_needed(&raw_output.translated_text, protected.as_ref());
         let resolved_src = detected_source.as_deref().unwrap_or(query_source.as_str());
         let detected_direction = pair_to_direction(resolved_src, &effective_target);
+        let provider_used = if used_fallback {
+            "Google GTX".to_owned()
+        } else {
+            provider_display_label(ai_config)
+        };
 
         Ok(TranslateResponse {
             req_id: 0,
@@ -1108,48 +1214,111 @@ impl TranslatorService {
             phonetic: raw_output.phonetic,
             part_of_speech: raw_output.part_of_speech,
             lexicon: raw_output.lexicon,
+            provider_used: Some(provider_used),
+            used_fallback,
         })
     }
 
-    async fn run_provider_once(
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "internal helper dispatching across GTX/DeepL/LLM with optional fallback"
+    )]
+    async fn run_provider_with_optional_fallback(
         &self,
-        payload: String,
-        src: String,
-        tgt: String,
+        payload: &str,
+        src: &str,
+        tgt: &str,
         tone: ReplyTone,
         preserve_placeholders: bool,
         ai_config: &AiProviderConfig,
+        custom_glossary: &[GlossaryRule],
+    ) -> Result<(ProviderTranslation, bool), GlissError> {
+        match self
+            .run_provider_direct(
+                payload,
+                src,
+                tgt,
+                tone,
+                preserve_placeholders,
+                ai_config,
+                custom_glossary,
+            )
+            .await
+        {
+            Ok(output) => Ok((output, false)),
+            Err(primary_err) if should_fallback_to_gtx(ai_config, &primary_err) => {
+                tracing::warn!(
+                    provider = %provider_display_label(ai_config),
+                    error_code = ?primary_err.code,
+                    error = %primary_err.message,
+                    "Primary translation provider failed; falling back to Google GTX"
+                );
+                let fallback = self.gtx.translate_langs(payload, src, tgt).await?.into();
+                Ok((fallback, true))
+            }
+            Err(err) => Err(err),
+        }
+    }
+
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "internal provider dispatch forwarding distinct translation request fields"
+    )]
+    async fn run_provider_direct(
+        &self,
+        payload: &str,
+        src: &str,
+        tgt: &str,
+        tone: ReplyTone,
+        preserve_placeholders: bool,
+        ai_config: &AiProviderConfig,
+        custom_glossary: &[GlossaryRule],
     ) -> Result<ProviderTranslation, GlissError> {
         match ai_config.provider {
             TranslationProvider::Gtx => {
-                Ok(self.gtx.translate_langs(&payload, &src, &tgt).await?.into())
+                Ok(self.gtx.translate_langs(payload, src, tgt).await?.into())
+            }
+            TranslationProvider::Deepl => {
+                let runtime_secret = self.resolve_runtime_api_key(ai_config)?;
+                self.deepl
+                    .translate_langs_with_secret(
+                        payload,
+                        src,
+                        tgt,
+                        tone,
+                        ai_config,
+                        runtime_secret.as_ref(),
+                    )
+                    .await
             }
             TranslationProvider::OpenaiCompatible
             | TranslationProvider::Gemini
             | TranslationProvider::Ollama => {
                 let runtime_secret = self.resolve_runtime_api_key(ai_config)?;
-                let translated_text = self
-                    .llm
-                    .translate_with_tone_langs_with_secret(
-                        &payload,
-                        &src,
-                        &tgt,
+                self.llm
+                    .translate_rich(LlmTranslateParams {
+                        text: payload,
+                        source_lang: src,
+                        target_lang: tgt,
                         tone,
-                        ai_config,
-                        runtime_secret.as_ref(),
+                        config: ai_config,
+                        api_key_override: runtime_secret.as_ref(),
                         preserve_placeholders,
-                    )
-                    .await?;
-                Ok(ProviderTranslation {
-                    translated_text,
-                    phonetic: None,
-                    part_of_speech: None,
-                    detected_source_lang: (src != "auto").then_some(src),
-                    lexicon: None,
-                })
+                        custom_glossary,
+                    })
+                    .await
             }
         }
     }
+}
+
+fn should_fallback_to_gtx(ai_config: &AiProviderConfig, err: &GlissError) -> bool {
+    ai_config.provider != TranslationProvider::Gtx
+        && ai_config.fallback_to_gtx
+        && !matches!(
+            err.code,
+            ErrorCode::Cancelled | ErrorCode::EmptyInput | ErrorCode::InvalidInput
+        )
 }
 
 fn flip_direction(direction: Direction) -> Direction {
@@ -1899,12 +2068,15 @@ mod tests {
             model: "gpt-4o-mini".to_owned(),
             api_key: String::new(),
             has_api_key: true,
+            fallback_to_gtx: true,
         };
         let resp = service
             .translate_background("Hello world", "en", "id", false, &redacted_cfg, "en", &[])
             .await
             .expect("translate_background should succeed using secret store");
         assert_eq!(resp.translated_text, "Halo dari secret store");
+        assert_eq!(resp.provider_used.as_deref(), Some("OpenAI-Compatible"));
+        assert!(!resp.used_fallback);
 
         let received = server.await.unwrap();
         assert!(
@@ -1913,5 +2085,185 @@ mod tests {
                 .contains("authorization: bearer sk-from-memory-store"),
             "missing bearer token from secret store: {received}"
         );
+    }
+
+    #[tokio::test]
+    async fn smart_fallback_runs_when_enabled_skips_when_disabled_and_never_on_cancel() {
+        let service = TranslatorService::new().expect("service");
+        let deepl_on = AiProviderConfig {
+            provider: TranslationProvider::Deepl,
+            fallback_to_gtx: true,
+            ..AiProviderConfig::default()
+        };
+
+        // 1. Primary fails with Network error + fallback_to_gtx = true -> falls back to Google GTX.
+        let fallback_calls = Arc::new(AtomicUsize::new(0));
+        let fc = Arc::clone(&fallback_calls);
+        let resp = service
+            .translate_with_fallback_runners(
+                sample_req(1001, "Hello"),
+                &deepl_on,
+                true,
+                "en",
+                &[],
+                |_, _, _, _| async move {
+                    Err(GlissError::new(ErrorCode::Network, "DeepL 429 rate limit"))
+                },
+                move |_, _, _, _| {
+                    let c = Arc::clone(&fc);
+                    async move {
+                        c.fetch_add(1, AtomicOrdering::SeqCst);
+                        Ok(ProviderTranslation {
+                            translated_text: "Halo".to_owned(),
+                            detected_source_lang: Some("en".to_owned()),
+                            ..Default::default()
+                        })
+                    }
+                },
+            )
+            .await
+            .expect("fallback should succeed");
+        assert_eq!(resp.translated_text, "Halo");
+        assert_eq!(resp.provider_used.as_deref(), Some("Google GTX"));
+        assert!(resp.used_fallback);
+        assert_eq!(fallback_calls.load(AtomicOrdering::SeqCst), 1);
+
+        // Primary cache key must NOT have been polluted by GTX fallback result.
+        let primary_key =
+            TranslationCacheKey::new(&deepl_on, Direction::EnId, true, "Hello", ReplyTone::Casual);
+        assert!(service.cache_get(&primary_key).is_none());
+
+        // 2. Primary succeeds -> provider_used = "DeepL", used_fallback = false.
+        let ok_resp = service
+            .translate_with_fallback_runners(
+                sample_req(1002, "Hello"),
+                &deepl_on,
+                true,
+                "en",
+                &[],
+                |_, _, _, _| async move {
+                    Ok(ProviderTranslation {
+                        translated_text: "Hai".to_owned(),
+                        detected_source_lang: Some("en".to_owned()),
+                        ..Default::default()
+                    })
+                },
+                |_, _, _, _| async move { panic!("GTX fallback must not be called on success") },
+            )
+            .await
+            .expect("primary should succeed");
+        assert_eq!(ok_resp.translated_text, "Hai");
+        assert_eq!(ok_resp.provider_used.as_deref(), Some("DeepL"));
+        assert!(!ok_resp.used_fallback);
+
+        // 3. fallback_to_gtx = false -> returns primary error without invoking GTX.
+        let deepl_off = AiProviderConfig {
+            provider: TranslationProvider::Deepl,
+            fallback_to_gtx: false,
+            ..AiProviderConfig::default()
+        };
+        let err_off = service
+            .translate_with_fallback_runners(
+                sample_req(1003, "World"),
+                &deepl_off,
+                true,
+                "en",
+                &[],
+                |_, _, _, _| async move {
+                    Err(GlissError::new(ErrorCode::Config, "API key is required"))
+                },
+                |_, _, _, _| async move { panic!("GTX fallback must not run when disabled") },
+            )
+            .await
+            .expect_err("must propagate primary error when fallback disabled");
+        assert_eq!(err_off.code, ErrorCode::Config);
+
+        // 4. ErrorCode::Cancelled MUST NEVER trigger GTX fallback even when fallback_to_gtx = true.
+        let cancel_err = service
+            .translate_with_fallback_runners(
+                sample_req(1004, "Cancel me"),
+                &deepl_on,
+                true,
+                "en",
+                &[],
+                |_, _, _, _| async move { Err(GlissError::new(ErrorCode::Cancelled, "cancelled")) },
+                |_, _, _, _| async move { panic!("GTX fallback must not run on Cancelled") },
+            )
+            .await
+            .expect_err("cancelled must never fallback");
+        assert_eq!(cancel_err.code, ErrorCode::Cancelled);
+    }
+
+    #[tokio::test]
+    async fn test_provider_never_falls_back_and_measures_latency() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let service = TranslatorService::new().expect("service");
+        let missing_deepl = AiProviderConfig {
+            provider: TranslationProvider::Deepl,
+            endpoint: String::new(),
+            model: String::new(),
+            api_key: String::new(),
+            has_api_key: false,
+            fallback_to_gtx: true,
+        };
+        let err = service
+            .test_provider(&missing_deepl)
+            .await
+            .expect_err("empty DeepL key must fail without GTX fallback");
+        assert_eq!(err.code, ErrorCode::Config);
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut s, _) = listener.accept().await.unwrap();
+            let mut buf = vec![0u8; 4096];
+            let mut raw = Vec::new();
+            loop {
+                match s.read(&mut buf).await {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        raw.extend_from_slice(&buf[..n]);
+                        if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                            let header = String::from_utf8_lossy(&raw[..pos]).to_ascii_lowercase();
+                            let len = header
+                                .lines()
+                                .find_map(|line| line.strip_prefix("content-length:"))
+                                .and_then(|v| v.trim().parse::<usize>().ok())
+                                .unwrap_or(0);
+                            if raw.len() >= pos + 4 + len {
+                                break;
+                            }
+                        }
+                    }
+                    Err(_) => break,
+                }
+            }
+            let body =
+                r#"{"translations":[{"detected_source_language":"EN","text":"Halo, dunia!"}]}"#;
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = s.write_all(resp.as_bytes()).await;
+            let _ = s.shutdown().await;
+        });
+
+        let deepl_ok = AiProviderConfig {
+            provider: TranslationProvider::Deepl,
+            endpoint: format!("http://{addr}"),
+            model: String::new(),
+            api_key: "secret-key:fx".to_owned(),
+            has_api_key: true,
+            fallback_to_gtx: false,
+        };
+        let res = service
+            .test_provider(&deepl_ok)
+            .await
+            .expect("mock DeepL test_provider succeeds");
+        assert_eq!(res.provider_label, "DeepL");
+        assert_eq!(res.model, "deepl-free");
+        assert_eq!(res.sample_output, "Halo, dunia!");
+        server.await.unwrap();
     }
 }

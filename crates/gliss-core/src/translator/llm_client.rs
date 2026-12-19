@@ -7,16 +7,23 @@ use std::time::Duration;
 
 use reqwest::{Client, Url};
 use secrecy::{ExposeSecret, SecretString};
+use serde::Deserialize;
 use serde_json::{json, Value};
 
 use crate::config::{
-    language_display_name, AiProviderConfig, Direction, ReplyTone, TranslationProvider,
+    language_display_name, normalize_language_code, AiProviderConfig, Direction, GlossaryRule,
+    ReplyTone, TranslationProvider,
 };
-use crate::ipc::{ErrorCode, GlissError};
+use crate::ipc::{ErrorCode, GlissError, LexiconInfo};
 use crate::translator::gtx_client::{
-    build_http_client, map_http_status, map_reqwest_error, read_json_bounded, shared_http_client,
-    split_into_chunks, BoundedReadError, MAX_CHUNK_CHARS, MAX_HTTP_RESPONSE_BYTES,
+    build_http_client, is_short_lexicon_query, map_http_status, map_reqwest_error,
+    read_json_bounded, shared_http_client, split_into_chunks, BoundedReadError, MAX_CHUNK_CHARS,
+    MAX_HTTP_RESPONSE_BYTES,
 };
+use crate::translator::ProviderTranslation;
+
+const MAX_GLOSSARY_PROMPT_RULES: usize = 25;
+const MAX_LEXICON_SYNONYMS: usize = 6;
 
 pub const DEFAULT_OPENAI_ENDPOINT: &str = "https://api.openai.com/v1/chat/completions";
 pub const DEFAULT_GEMINI_ENDPOINT: &str = "https://generativelanguage.googleapis.com";
@@ -43,6 +50,18 @@ pub struct PreparedLlmRequest {
     pub gemini_api_key: Option<SecretString>,
     pub body: Value,
     pub provider_label: &'static str,
+}
+
+/// Parameters for [`LlmClient::translate_rich`].
+pub struct LlmTranslateParams<'a> {
+    pub text: &'a str,
+    pub source_lang: &'a str,
+    pub target_lang: &'a str,
+    pub tone: ReplyTone,
+    pub config: &'a AiProviderConfig,
+    pub api_key_override: Option<&'a SecretString>,
+    pub preserve_placeholders: bool,
+    pub custom_glossary: &'a [GlossaryRule],
 }
 
 #[derive(Debug, Clone)]
@@ -120,36 +139,91 @@ impl LlmClient {
         api_key_override: Option<&SecretString>,
         preserve_placeholders: bool,
     ) -> Result<String, GlissError> {
-        if text.trim().is_empty() {
-            return Err(GlissError::new(
-                ErrorCode::EmptyInput,
-                "Text to translate cannot be empty.",
-            ));
-        }
-        crate::translator::validate_text_length(text)?;
-
-        let chunks = split_into_chunks(text, MAX_CHUNK_CHARS);
-        let mut combined = String::with_capacity(text.len());
-
-        for (idx, chunk) in chunks.iter().enumerate() {
-            let prepared = prepare_request_langs_with_secret(
-                &chunk.text,
+        let output = self
+            .translate_rich(LlmTranslateParams {
+                text,
                 source_lang,
                 target_lang,
                 tone,
                 config,
                 api_key_override,
                 preserve_placeholders,
+                custom_glossary: &[],
+            })
+            .await?;
+        Ok(output.translated_text)
+    }
+
+    /// Runs LLM translation using structured JSON lexicon mode for short queries (1-4 words)
+    /// and idiomatic glossary-aware prompts for sentences or paragraphs.
+    pub async fn translate_rich(
+        &self,
+        params: LlmTranslateParams<'_>,
+    ) -> Result<ProviderTranslation, GlissError> {
+        if params.text.trim().is_empty() {
+            return Err(GlissError::new(
+                ErrorCode::EmptyInput,
+                "Text to translate cannot be empty.",
+            ));
+        }
+        crate::translator::validate_text_length(params.text)?;
+
+        let chunks = split_into_chunks(params.text, MAX_CHUNK_CHARS);
+        if chunks.len() == 1 && is_short_lexicon_query(params.text) {
+            let system_prompt = build_lexicon_system_prompt(
+                params.source_lang,
+                params.target_lang,
+                params.tone,
+                params.preserve_placeholders,
+                params.custom_glossary,
+            );
+            let prepared = prepare_request_with_system_prompt(
+                &chunks[0].text,
+                &system_prompt,
+                params.config,
+                params.api_key_override,
             )?;
             let payload = self.send_prepared_with_retry(&prepared).await?;
-            let piece = parse_llm_response(config.provider, &payload)?;
+            let raw_text = parse_llm_response(params.config.provider, &payload)?;
+            let mut parsed = parse_lexicon_output(&raw_text);
+            if parsed.detected_source_lang.is_none() && params.source_lang != "auto" {
+                parsed.detected_source_lang = Some(params.source_lang.to_owned());
+            }
+            return Ok(parsed);
+        }
+
+        let system_prompt = build_system_prompt_with_glossary(
+            params.source_lang,
+            params.target_lang,
+            params.tone,
+            params.preserve_placeholders,
+            params.custom_glossary,
+        );
+        let mut combined = String::with_capacity(params.text.len());
+
+        for (idx, chunk) in chunks.iter().enumerate() {
+            let prepared = prepare_request_with_system_prompt(
+                &chunk.text,
+                &system_prompt,
+                params.config,
+                params.api_key_override,
+            )?;
+            let payload = self.send_prepared_with_retry(&prepared).await?;
+            let piece = parse_llm_response(params.config.provider, &payload)?;
             if idx > 0 {
                 combined.push_str(chunk.separator_before);
             }
             combined.push_str(&piece);
         }
 
-        Ok(combined)
+        Ok(ProviderTranslation {
+            translated_text: combined,
+            phonetic: None,
+            part_of_speech: None,
+            detected_source_lang: (params.source_lang != "auto")
+                .then(|| params.source_lang.to_owned()),
+            lexicon: None,
+        })
     }
 
     async fn send_prepared_with_retry(
@@ -275,6 +349,55 @@ pub fn build_system_prompt(
     build_system_prompt_langs(source_lang, target_lang, tone, preserve_placeholders)
 }
 
+fn format_glossary_guidance(custom_glossary: &[GlossaryRule]) -> Option<String> {
+    let entries: Vec<String> = custom_glossary
+        .iter()
+        .filter_map(|rule| {
+            let term = rule.term.trim();
+            if term.is_empty() {
+                return None;
+            }
+            let repl = rule.replacement.trim();
+            if repl.is_empty() {
+                Some(format!("{term} (keep verbatim)"))
+            } else {
+                Some(format!("{term} -> {repl}"))
+            }
+        })
+        .take(MAX_GLOSSARY_PROMPT_RULES)
+        .collect();
+
+    if entries.is_empty() {
+        None
+    } else {
+        Some(format!(
+            " Follow these glossary rules: {}.",
+            entries.join("; ")
+        ))
+    }
+}
+
+fn format_language_pair(source_lang: &str, target_lang: &str) -> String {
+    let target_name = language_display_name(target_lang);
+    if source_lang.eq_ignore_ascii_case("auto") {
+        format!("the detected source language to {target_name}")
+    } else {
+        let source_name = language_display_name(source_lang);
+        format!("{source_name} to {target_name}")
+    }
+}
+
+fn format_tone_rule(tone: ReplyTone) -> &'static str {
+    match tone {
+        ReplyTone::Casual => {
+            "Use a natural, concise casual tone suitable for Slack or Discord developer chat."
+        }
+        ReplyTone::Formal => {
+            "Use a polished, courteous formal tone suitable for client emails, pull request reviews, and professional communication."
+        }
+    }
+}
+
 /// Builds strict tone-aware system instructions for any `source_lang` -> `target_lang` pair.
 pub fn build_system_prompt_langs(
     source_lang: &str,
@@ -282,25 +405,22 @@ pub fn build_system_prompt_langs(
     tone: ReplyTone,
     preserve_placeholders: bool,
 ) -> String {
-    let target_name = language_display_name(target_lang);
-    let language_pair = if source_lang.eq_ignore_ascii_case("auto") {
-        format!("the detected source language to {target_name}")
-    } else {
-        let source_name = language_display_name(source_lang);
-        format!("{source_name} to {target_name}")
-    };
+    build_system_prompt_with_glossary(source_lang, target_lang, tone, preserve_placeholders, &[])
+}
 
-    let tone_rule = match tone {
-        ReplyTone::Casual => {
-            "Use a natural, concise casual tone suitable for Slack or Discord developer chat."
-        }
-        ReplyTone::Formal => {
-            "Use a polished, courteous formal tone suitable for client emails, pull request reviews, and professional communication."
-        }
-    };
+/// Builds idiomatic, tone-aware, and glossary-aware system instructions for sentence/paragraph translation.
+pub fn build_system_prompt_with_glossary(
+    source_lang: &str,
+    target_lang: &str,
+    tone: ReplyTone,
+    preserve_placeholders: bool,
+    custom_glossary: &[GlossaryRule],
+) -> String {
+    let language_pair = format_language_pair(source_lang, target_lang);
+    let tone_rule = format_tone_rule(tone);
 
     let mut prompt = format!(
-        "You are a precise software-engineering translator converting {language_pair}. {tone_rule} Output ONLY the translated text with zero preamble, quotes, explanations, or conversational filler. Preserve paragraph breaks."
+        "You are a precise software-engineering translator converting {language_pair}. {tone_rule} Translate idiomatically and naturally for native speakers rather than word-for-word literal translation, while keeping technical meaning accurate. Output ONLY the translated text with zero preamble, quotes, explanations, or conversational filler. Preserve paragraph breaks."
     );
 
     if preserve_placeholders {
@@ -308,8 +428,140 @@ pub fn build_system_prompt_langs(
             " Keep every placeholder formatted like <__GL_0__> verbatim without changing its characters, casing, or brackets.",
         );
     }
+    if let Some(glossary_note) = format_glossary_guidance(custom_glossary) {
+        prompt.push_str(&glossary_note);
+    }
 
     prompt
+}
+
+/// Builds structured JSON lexicon system instructions for short word/phrase queries.
+pub fn build_lexicon_system_prompt(
+    source_lang: &str,
+    target_lang: &str,
+    tone: ReplyTone,
+    preserve_placeholders: bool,
+    custom_glossary: &[GlossaryRule],
+) -> String {
+    let language_pair = format_language_pair(source_lang, target_lang);
+    let tone_rule = format_tone_rule(tone);
+
+    let mut prompt = format!(
+        "You are a bilingual dictionary and software-engineering translator converting {language_pair}. {tone_rule} Respond with ONLY a raw JSON object (no markdown fences, no commentary) using these exact keys: \"translation\" (string), \"phonetic\" (string or null), \"partOfSpeech\" (short lowercase string or null), \"definition\" (concise string or null), \"synonyms\" (array of up to 6 short strings), \"example\" (one short natural sentence or null), \"detectedSourceLang\" (canonical language code string or null)."
+    );
+
+    if preserve_placeholders {
+        prompt.push_str(
+            " Keep every placeholder formatted like <__GL_0__> verbatim without changing its characters, casing, or brackets.",
+        );
+    }
+    if let Some(glossary_note) = format_glossary_guidance(custom_glossary) {
+        prompt.push_str(&glossary_note);
+    }
+
+    prompt
+}
+
+/// Strips optional leading/trailing markdown code fences (such as ```` ```json ... ``` ````).
+pub fn strip_markdown_json_fence(raw: &str) -> &str {
+    let trimmed = raw.trim();
+    let Some(after_open) = trimmed.strip_prefix("```") else {
+        return trimmed;
+    };
+    let rest = if let Some(newline_pos) = after_open.find('\n') {
+        let lang_tag = after_open[..newline_pos].trim();
+        if lang_tag.is_empty() || lang_tag.eq_ignore_ascii_case("json") {
+            &after_open[newline_pos + 1..]
+        } else {
+            after_open
+        }
+    } else {
+        after_open
+    };
+    rest.trim_end()
+        .strip_suffix("```")
+        .map(str::trim)
+        .unwrap_or_else(|| rest.trim())
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LlmLexiconPayload {
+    translation: Option<String>,
+    phonetic: Option<String>,
+    part_of_speech: Option<String>,
+    definition: Option<String>,
+    synonyms: Option<Vec<String>>,
+    example: Option<String>,
+    detected_source_lang: Option<String>,
+}
+
+fn clean_opt_string(opt: Option<String>) -> Option<String> {
+    opt.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty())
+}
+
+/// Parses structured JSON lexicon output from an LLM, stripping markdown fences when present.
+/// Falls back smoothly to plain-text `translated_text` if the model replies with prose.
+pub fn parse_lexicon_output(raw_text: &str) -> ProviderTranslation {
+    let fallback_text = raw_text.trim();
+    let candidate = strip_markdown_json_fence(fallback_text);
+
+    let Ok(parsed) = serde_json::from_str::<LlmLexiconPayload>(candidate) else {
+        return ProviderTranslation {
+            translated_text: fallback_text.to_owned(),
+            ..Default::default()
+        };
+    };
+
+    let Some(translation) = clean_opt_string(parsed.translation) else {
+        return ProviderTranslation {
+            translated_text: fallback_text.to_owned(),
+            ..Default::default()
+        };
+    };
+
+    let phonetic = clean_opt_string(parsed.phonetic);
+    let part_of_speech = clean_opt_string(parsed.part_of_speech).map(|s| s.to_ascii_lowercase());
+    let definition = clean_opt_string(parsed.definition);
+    let example = clean_opt_string(parsed.example);
+    let detected_source_lang = clean_opt_string(parsed.detected_source_lang).map(|raw| {
+        normalize_language_code(&raw, false).unwrap_or_else(|| raw.to_ascii_lowercase())
+    });
+
+    let mut synonyms = Vec::new();
+    if let Some(raw_syns) = parsed.synonyms {
+        for syn in raw_syns {
+            let clean = syn.trim();
+            if clean.is_empty()
+                || clean.eq_ignore_ascii_case(&translation)
+                || synonyms
+                    .iter()
+                    .any(|existing: &String| existing.eq_ignore_ascii_case(clean))
+            {
+                continue;
+            }
+            synonyms.push(clean.to_owned());
+            if synonyms.len() >= MAX_LEXICON_SYNONYMS {
+                break;
+            }
+        }
+    }
+
+    let info = LexiconInfo {
+        romanization: phonetic.clone(),
+        definition,
+        synonyms,
+        example,
+    };
+    let lexicon = (!info.is_empty()).then_some(info);
+
+    ProviderTranslation {
+        translated_text: translation,
+        phonetic,
+        part_of_speech,
+        detected_source_lang,
+        lexicon,
+    }
 }
 
 /// Builds the provider-specific URL, authentication headers, and JSON body without performing I/O.
@@ -365,6 +617,17 @@ pub fn prepare_request_langs_with_secret(
     api_key_override: Option<&SecretString>,
     preserve_placeholders: bool,
 ) -> Result<PreparedLlmRequest, GlissError> {
+    let system_prompt =
+        build_system_prompt_langs(source_lang, target_lang, tone, preserve_placeholders);
+    prepare_request_with_system_prompt(text, &system_prompt, config, api_key_override)
+}
+
+fn prepare_request_with_system_prompt(
+    text: &str,
+    system_prompt: &str,
+    config: &AiProviderConfig,
+    api_key_override: Option<&SecretString>,
+) -> Result<PreparedLlmRequest, GlissError> {
     let model = config.model.trim();
     if model.is_empty() {
         return Err(GlissError::new(
@@ -373,8 +636,6 @@ pub fn prepare_request_langs_with_secret(
         ));
     }
 
-    let system_prompt =
-        build_system_prompt_langs(source_lang, target_lang, tone, preserve_placeholders);
     let resolved_secret: Option<SecretString> = api_key_override
         .and_then(|s| {
             let trimmed = s.expose_secret().trim();
@@ -389,6 +650,10 @@ pub fn prepare_request_langs_with_secret(
         TranslationProvider::Gtx => Err(GlissError::new(
             ErrorCode::Config,
             "GTX provider should be handled by gtx_client, not llm_client.",
+        )),
+        TranslationProvider::Deepl => Err(GlissError::new(
+            ErrorCode::Config,
+            "DeepL provider should be handled by deepl_client, not llm_client.",
         )),
         TranslationProvider::OpenaiCompatible => {
             let url = resolve_openai_url(&config.endpoint)?;
@@ -503,7 +768,7 @@ pub fn parse_llm_response(
             .and_then(Value::as_str)
             .or_else(|| payload.get("response").and_then(Value::as_str))
             .map(ToOwned::to_owned),
-        TranslationProvider::Gtx => None,
+        TranslationProvider::Gtx | TranslationProvider::Deepl => None,
     };
 
     let trimmed = raw.map(|s| s.trim().to_owned()).unwrap_or_default();
@@ -659,6 +924,7 @@ mod tests {
             model: "gpt-4o-mini".to_owned(),
             api_key: "sk-test".to_owned(),
             has_api_key: false,
+            fallback_to_gtx: true,
         };
         let req = prepare_request("Halo tim", Direction::IdEn, ReplyTone::Casual, &cfg, true)
             .expect("prepare openai");
@@ -691,6 +957,7 @@ mod tests {
             model: "gemini-2.5-flash".to_owned(),
             api_key: "AIza-test".to_owned(),
             has_api_key: false,
+            fallback_to_gtx: true,
         };
         let req = prepare_request(
             "Mohon ditinjau PR ini.",
@@ -741,6 +1008,7 @@ mod tests {
             model: "llama3.2".to_owned(),
             api_key: String::new(),
             has_api_key: false,
+            fallback_to_gtx: true,
         };
         let req = prepare_request(
             "Cek log dulu",
@@ -770,6 +1038,7 @@ mod tests {
             model: "gpt-4o-mini".to_owned(),
             api_key: String::new(),
             has_api_key: false,
+            fallback_to_gtx: true,
         };
         assert_eq!(
             prepare_request(
@@ -936,6 +1205,7 @@ mod tests {
             model: "gpt-4o-mini".to_owned(),
             api_key: "sk-local".to_owned(),
             has_api_key: false,
+            fallback_to_gtx: true,
         };
         let out = client
             .translate_with_tone("halo", Direction::IdEn, ReplyTone::Casual, &cfg, false)
@@ -1033,6 +1303,7 @@ mod tests {
             model: "gpt-4o-mini".to_owned(),
             api_key: "sk-local".to_owned(),
             has_api_key: false,
+            fallback_to_gtx: true,
         };
         let err = client
             .translate_with_tone("halo", Direction::IdEn, ReplyTone::Casual, &cfg, false)
@@ -1042,5 +1313,164 @@ mod tests {
         assert!(err.message.contains("maximum allowed size"));
         assert_eq!(hits.load(Ordering::SeqCst), 1);
         server.await.unwrap();
+    }
+
+    #[test]
+    fn parses_structured_lexicon_json_markdown_fences_and_plain_text_fallback() {
+        let raw_json = r#"{
+            "translation": "idempoten",
+            "phonetic": "/ˌaɪ.demˈpoʊ.tənt/",
+            "partOfSpeech": "Adjective",
+            "definition": "Producing the same result on repeated calls.",
+            "synonyms": ["repeatable", "idempoten", "consistent", "Repeatable"],
+            "example": "DELETE requests should be idempotent.",
+            "detectedSourceLang": "en-US"
+        }"#;
+        let parsed = parse_lexicon_output(raw_json);
+        assert_eq!(parsed.translated_text, "idempoten");
+        assert_eq!(parsed.phonetic.as_deref(), Some("/ˌaɪ.demˈpoʊ.tənt/"));
+        assert_eq!(parsed.part_of_speech.as_deref(), Some("adjective"));
+        assert_eq!(parsed.detected_source_lang.as_deref(), Some("en"));
+        let lex = parsed.lexicon.expect("lexicon must be populated");
+        assert_eq!(lex.synonyms, vec!["repeatable", "consistent"]);
+        assert_eq!(
+            lex.definition.as_deref(),
+            Some("Producing the same result on repeated calls.")
+        );
+        assert_eq!(
+            lex.example.as_deref(),
+            Some("DELETE requests should be idempotent.")
+        );
+
+        let fenced = "```json\n{\"translation\":\"halo\",\"phonetic\":null,\"partOfSpeech\":\"interjection\",\"definition\":null,\"synonyms\":null,\"example\":null,\"detectedSourceLang\":\"en\"}\n```";
+        let parsed_fenced = parse_lexicon_output(fenced);
+        assert_eq!(parsed_fenced.translated_text, "halo");
+        assert_eq!(
+            parsed_fenced.part_of_speech.as_deref(),
+            Some("interjection")
+        );
+        assert!(parsed_fenced.lexicon.is_none());
+
+        let plain_fence = "```\n{\"translation\":\"cepat\"}\n```";
+        assert_eq!(parse_lexicon_output(plain_fence).translated_text, "cepat");
+
+        let prose = "Here is the translation: cepat dan rapi.";
+        let fallback = parse_lexicon_output(prose);
+        assert_eq!(fallback.translated_text, prose);
+        assert!(fallback.lexicon.is_none());
+        assert!(fallback.phonetic.is_none());
+
+        let broken_json = r#"{"translation": "incomplete"#;
+        assert_eq!(
+            parse_lexicon_output(broken_json).translated_text,
+            broken_json
+        );
+    }
+
+    #[test]
+    fn sentence_prompt_includes_idiomatic_instruction_and_glossary() {
+        let glossary = vec![
+            GlossaryRule {
+                term: "Gliss".to_owned(),
+                replacement: String::new(),
+            },
+            GlossaryRule {
+                term: "retry handler".to_owned(),
+                replacement: "handler ulang".to_owned(),
+            },
+        ];
+        let prompt =
+            build_system_prompt_with_glossary("en", "id", ReplyTone::Casual, true, &glossary);
+        assert!(prompt.contains("idiomatically and naturally"));
+        assert!(prompt.contains("<__GL_0__>"));
+        assert!(prompt.contains("Gliss (keep verbatim)"));
+        assert!(prompt.contains("retry handler -> handler ulang"));
+
+        let lex_prompt =
+            build_lexicon_system_prompt("en", "id", ReplyTone::Formal, false, &glossary);
+        assert!(lex_prompt.contains("\"partOfSpeech\""));
+        assert!(lex_prompt.contains("\"detectedSourceLang\""));
+        assert!(lex_prompt.contains("retry handler -> handler ulang"));
+    }
+
+    #[tokio::test]
+    async fn translate_rich_uses_lexicon_mode_for_short_words_and_idiomatic_mode_for_sentences() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let mut captured = Vec::new();
+            for idx in 0..2 {
+                let (mut s, _) = listener.accept().await.unwrap();
+                let req = read_http_req(&mut s).await;
+                captured.push(req);
+                let body = if idx == 0 {
+                    r#"{"choices":[{"message":{"content":"```json\n{\"translation\":\"tangguh\",\"phonetic\":\"/rɪˈzɪl.jənt/\",\"partOfSpeech\":\"adjective\",\"definition\":\"Able to recover quickly\",\"synonyms\":[\"tough\",\"durable\"],\"example\":\"The queue is resilient.\",\"detectedSourceLang\":\"en\"}\n```"}}]}"#
+                } else {
+                    r#"{"choices":[{"message":{"content":"Jangan ragu untuk menghubungi saya kapan saja."}}]}"#
+                };
+                write_http_resp(&mut s, "200 OK", body).await;
+            }
+            captured
+        });
+
+        let client = LlmClient::new().expect("llm client");
+        let cfg = AiProviderConfig {
+            provider: TranslationProvider::OpenaiCompatible,
+            endpoint: format!("http://{addr}/v1"),
+            model: "gpt-4o-mini".to_owned(),
+            api_key: "sk-local".to_owned(),
+            has_api_key: false,
+            fallback_to_gtx: true,
+        };
+        let glossary = vec![GlossaryRule {
+            term: "circuit breaker".to_owned(),
+            replacement: String::new(),
+        }];
+
+        let short_out = client
+            .translate_rich(LlmTranslateParams {
+                text: "resilient",
+                source_lang: "auto",
+                target_lang: "id",
+                tone: ReplyTone::Casual,
+                config: &cfg,
+                api_key_override: None,
+                preserve_placeholders: false,
+                custom_glossary: &glossary,
+            })
+            .await
+            .expect("short lexicon query");
+        assert_eq!(short_out.translated_text, "tangguh");
+        assert_eq!(short_out.phonetic.as_deref(), Some("/rɪˈzɪl.jənt/"));
+        assert_eq!(short_out.part_of_speech.as_deref(), Some("adjective"));
+        assert_eq!(short_out.detected_source_lang.as_deref(), Some("en"));
+        assert_eq!(
+            short_out.lexicon.expect("lexicon").synonyms,
+            vec!["tough", "durable"]
+        );
+
+        let sentence_out = client
+            .translate_rich(LlmTranslateParams {
+                text: "Please feel free to reach out to me whenever you need help.",
+                source_lang: "en",
+                target_lang: "id",
+                tone: ReplyTone::Formal,
+                config: &cfg,
+                api_key_override: None,
+                preserve_placeholders: true,
+                custom_glossary: &glossary,
+            })
+            .await
+            .expect("sentence query");
+        assert_eq!(
+            sentence_out.translated_text,
+            "Jangan ragu untuk menghubungi saya kapan saja."
+        );
+        assert!(sentence_out.lexicon.is_none());
+
+        let captured = server.await.unwrap();
+        assert!(captured[0].contains("partOfSpeech"));
+        assert!(captured[1].contains("idiomatically and naturally"));
+        assert!(captured[1].contains("circuit breaker (keep verbatim)"));
     }
 }
