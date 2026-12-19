@@ -43,6 +43,7 @@
   "bundle": {
     "active": true,
     "targets": ["nsis"],
+    "createUpdaterArtifacts": true,
     "category": "Productivity",
     "shortDescription": "Floating translator and personal wordbook",
     "icon": [
@@ -58,6 +59,14 @@
         "installMode": "currentUser",
         "installerIcon": "icons/icon.ico"
       }
+    }
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDM3RDExNEU5OUYxMEY1NTcKUldSWDlSQ2Y2UlRSTjQ3TUVGaG9MdTg2UVZWQ2xPRVVqMkNRNkdaenNnRWNxa3hDd1labHdvUGMK",
+      "endpoints": [
+        "https://github.com/ifnuu01/Gliss-Translator/releases/latest/download/latest.json"
+      ]
     }
   }
 }

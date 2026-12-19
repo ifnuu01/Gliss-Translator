@@ -1,0 +1,98 @@
+name: Release Windows Desktop App
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Validate release tag matches app version files
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        run: |
+          $tag = "${{ github.ref_name }}"
+          if ($tag -notmatch '^v(.+)$') {
+            Write-Error "Tag '$tag' must start with 'v' (for example v0.1.2)."
+            exit 1
+          }
+          $tagVersion = $Matches[1]
+
+          $pkgVersion = (Get-Content -Raw "package.json" | ConvertFrom-Json).version
+          $tauriVersion = (Get-Content -Raw "src-tauri/tauri.conf.json" | ConvertFrom-Json).version
+          $cargoContent = Get-Content -Raw "src-tauri/Cargo.toml"
+          if ($cargoContent -match '(?ms)^\[package\].*?^version\s*=\s*"([^"]+)"') {
+            $cargoVersion = $Matches[1]
+          } else {
+            Write-Error "Could not parse [package] version from src-tauri/Cargo.toml."
+            exit 1
+          }
+
+          Write-Host "Tag version:   $tagVersion"
+          Write-Host "package.json:  $pkgVersion"
+          Write-Host "tauri.conf:    $tauriVersion"
+          Write-Host "Cargo.toml:    $cargoVersion"
+
+          $mismatches = @()
+          if ($pkgVersion -ne $tagVersion) { $mismatches += "package.json ($pkgVersion)" }
+          if ($tauriVersion -ne $tagVersion) { $mismatches += "src-tauri/tauri.conf.json ($tauriVersion)" }
+          if ($cargoVersion -ne $tagVersion) { $mismatches += "src-tauri/Cargo.toml ($cargoVersion)" }
+
+          if ($mismatches.Count -gt 0) {
+            Write-Error "Release tag v$tagVersion does not match: $($mismatches -join ', ')"
+            exit 1
+          }
+
+      - name: Validate Tauri signing secret is configured
+        shell: pwsh
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:TAURI_SIGNING_PRIVATE_KEY)) {
+            Write-Error "Missing repository secret TAURI_SIGNING_PRIVATE_KEY. Configure it in Settings > Secrets and variables > Actions before cutting a signed release."
+            exit 1
+          }
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust build artifacts
+        uses: swatinem/rust-cache@v2
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Run typecheck, frontend tests, and Rust tests
+        run: |
+          npm run typecheck
+          npm test
+          cargo test -p gliss
+
+      - name: Build, sign, and publish draft GitHub Release
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        with:
+          tagName: v__VERSION__
+          releaseName: "Gliss v__VERSION__"
+          releaseBody: "See the assets below to download and install Gliss for Windows."
+          releaseDraft: true
+          prerelease: false
+          includeUpdaterJson: true

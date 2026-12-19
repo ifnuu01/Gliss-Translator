@@ -38,6 +38,13 @@ import {
   type ThemeMode,
   type TranslationProvider,
 } from "../lib/types";
+import {
+  checkForUpdates,
+  downloadUpdate,
+  installAndRelaunch,
+  loadAppVersion,
+  updaterState,
+} from "../lib/updater";
 import { startWindowDragFromMouseDown } from "../lib/windowControls";
 
 const DOCK_SIDE_OPTIONS: readonly [
@@ -67,6 +74,7 @@ export interface SettingsViewProps {
   config?: AppConfig;
   onConfigChange?: (next: AppConfig) => void;
   onBack: () => void;
+  focusUpdatesSeq?: number;
   class?: string;
 }
 
@@ -103,6 +111,7 @@ export const SettingsView: Component<SettingsViewProps> = (props) => {
   let saveSeq = 0;
   let aiDebounceTimer: ReturnType<typeof setTimeout> | undefined;
   let pendingAiNotice = "Translation engine updated";
+  let aboutUpdatesRef: HTMLDivElement | undefined;
 
   const clearAiDebounce = (): void => {
     if (aiDebounceTimer !== undefined) {
@@ -114,6 +123,13 @@ export const SettingsView: Component<SettingsViewProps> = (props) => {
   createEffect(() => {
     if (props.config) {
       setConfig(cloneConfig(props.config));
+    }
+  });
+
+  createEffect(() => {
+    const seq = props.focusUpdatesSeq ?? 0;
+    if (seq > 0 && typeof aboutUpdatesRef?.scrollIntoView === "function") {
+      aboutUpdatesRef.scrollIntoView({ behavior: "smooth", block: "nearest" });
     }
   });
 
@@ -309,6 +325,8 @@ export const SettingsView: Component<SettingsViewProps> = (props) => {
   };
 
   onMount(() => {
+    void loadAppVersion();
+
     void listOcrLanguages()
       .then((langs) => {
         if (!isDisposed) {
@@ -1164,6 +1182,241 @@ export const SettingsView: Component<SettingsViewProps> = (props) => {
                   />
                 </div>
               </div>
+            </Show>
+          </div>
+        </div>
+
+        {/* About & Updates */}
+        <div
+          id="settings-about-updates"
+          data-testid="settings-about-updates"
+          ref={(el) => {
+            aboutUpdatesRef = el;
+          }}
+          class="space-y-1.5"
+        >
+          <div
+            class="px-2 text-[11.5px] font-medium"
+            style={{ color: "var(--text-muted)" }}
+          >
+            About &amp; Updates
+          </div>
+          <div class="raycast-split-pane p-3 space-y-2.5">
+            <div class="flex items-center justify-between gap-4 flex-wrap sm:flex-nowrap">
+              <div class="min-w-0 space-y-1">
+                <div class="flex items-center gap-2">
+                  <span
+                    class="text-[13.5px] font-medium"
+                    style={{ color: "var(--text-primary)" }}
+                  >
+                    Gliss
+                  </span>
+                  <span
+                    data-testid="about-app-version"
+                    class="raycast-lang-pill"
+                  >
+                    v{updaterState().currentVersion}
+                  </span>
+                </div>
+                <p
+                  data-testid="updater-status-text"
+                  class={
+                    updaterState().status === "checking" ||
+                    updaterState().status === "downloading"
+                      ? "text-xs rc-pulse-label"
+                      : "text-xs"
+                  }
+                  style={{ color: "var(--text-muted)" }}
+                >
+                  {(() => {
+                    const state = updaterState();
+                    switch (state.status) {
+                      case "checking":
+                        return "Checking for updates...";
+                      case "up-to-date":
+                        return "You are up to date.";
+                      case "available":
+                        return state.availableUpdate
+                          ? `Update available: v${state.availableUpdate.version}`
+                          : "Update available.";
+                      case "downloading":
+                        return state.progressPercent !== null
+                          ? `Downloading update... ${state.progressPercent}%`
+                          : "Downloading update...";
+                      case "ready-to-restart":
+                        return state.availableUpdate
+                          ? `Gliss v${state.availableUpdate.version} is ready to install.`
+                          : "Update downloaded and ready to install.";
+                      case "error":
+                        return "Update check did not complete.";
+                      case "idle":
+                      default:
+                        return "Check GitHub Releases for new Gliss versions.";
+                    }
+                  })()}
+                </p>
+              </div>
+
+              <div class="shrink-0">
+                <Show
+                  when={
+                    updaterState().status === "idle" ||
+                    updaterState().status === "up-to-date" ||
+                    updaterState().status === "error"
+                  }
+                >
+                  <button
+                    type="button"
+                    data-testid="updater-check-btn"
+                    onClick={() => void checkForUpdates({ silent: false })}
+                    class="rc-pill-btn"
+                  >
+                    Check for Updates
+                  </button>
+                </Show>
+
+                <Show when={updaterState().status === "checking"}>
+                  <button
+                    type="button"
+                    data-testid="updater-check-btn"
+                    disabled={true}
+                    class="rc-pill-btn"
+                  >
+                    Checking...
+                  </button>
+                </Show>
+
+                <Show when={updaterState().status === "available"}>
+                  <button
+                    type="button"
+                    data-testid="updater-download-btn"
+                    data-active="true"
+                    onClick={() => void downloadUpdate()}
+                    class="rc-pill-btn"
+                  >
+                    Download Update
+                  </button>
+                </Show>
+
+                <Show when={updaterState().status === "downloading"}>
+                  <button
+                    type="button"
+                    data-testid="updater-downloading-btn"
+                    disabled={true}
+                    class="rc-pill-btn"
+                  >
+                    Downloading...
+                  </button>
+                </Show>
+
+                <Show when={updaterState().status === "ready-to-restart"}>
+                  <button
+                    type="button"
+                    data-testid="updater-restart-btn"
+                    data-active="true"
+                    onClick={() => void installAndRelaunch()}
+                    class="rc-pill-btn"
+                  >
+                    Restart to Update
+                  </button>
+                </Show>
+              </div>
+            </div>
+
+            <Show when={updaterState().status === "downloading"}>
+              <div class="space-y-1.5 pt-1">
+                <div
+                  role="progressbar"
+                  data-testid="updater-progress-bar"
+                  aria-label="Update download progress"
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                  aria-valuenow={updaterState().progressPercent ?? undefined}
+                  class="w-full h-2 rounded-full overflow-hidden border"
+                  style={{
+                    "background-color": "var(--capsule-bg)",
+                    "border-color": "var(--pane-border)",
+                  }}
+                >
+                  <Show
+                    when={updaterState().progressPercent !== null}
+                    fallback={
+                      <div
+                        data-testid="updater-progress-indeterminate"
+                        class="rc-skeleton-bar !h-full w-full"
+                      />
+                    }
+                  >
+                    <div
+                      data-testid="updater-progress-fill"
+                      class="h-full rounded-full transition-[width] duration-150 ease-out"
+                      style={{
+                        width: `${updaterState().progressPercent ?? 0}%`,
+                        "background-color": "var(--text-primary)",
+                      }}
+                    />
+                  </Show>
+                </div>
+                <div class="flex items-center justify-between text-[11px]">
+                  <span style={{ color: "var(--text-muted)" }}>
+                    {updaterState().progressPercent !== null
+                      ? `${updaterState().progressPercent}%`
+                      : "Downloading..."}
+                  </span>
+                </div>
+              </div>
+            </Show>
+
+            <Show
+              when={
+                (updaterState().status === "available" ||
+                  updaterState().status === "downloading" ||
+                  updaterState().status === "ready-to-restart") &&
+                (updaterState().availableUpdate?.body ?? "").trim().length > 0
+              }
+            >
+              <div
+                data-testid="updater-release-notes"
+                class="pt-2.5 border-t space-y-1"
+                style={{ "border-color": "var(--divider)" }}
+              >
+                <div
+                  class="text-[11px] font-medium"
+                  style={{ color: "var(--text-muted)" }}
+                >
+                  Release Notes
+                </div>
+                <div
+                  class="max-h-[120px] overflow-y-auto rounded-[8px] px-2.5 py-2 border text-xs leading-relaxed whitespace-pre-wrap"
+                  style={{
+                    "background-color": "var(--capsule-bg)",
+                    "border-color": "var(--pane-border)",
+                    color: "var(--text-source)",
+                  }}
+                >
+                  {updaterState().availableUpdate?.body}
+                </div>
+              </div>
+            </Show>
+
+            <Show
+              when={
+                updaterState().status === "error" &&
+                (updaterState().errorMessage ?? "").trim().length > 0
+              }
+            >
+              <p
+                role="alert"
+                data-testid="updater-error-banner"
+                class="rounded-[8px] px-2.5 py-2 border text-xs"
+                style={{
+                  "background-color": "var(--error-bg)",
+                  "border-color": "var(--error-border)",
+                  color: "var(--error-text)",
+                }}
+              >
+                {updaterState().errorMessage}
+              </p>
             </Show>
           </div>
         </div>
