@@ -453,13 +453,51 @@ impl ShortcutConfig {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct AiProviderConfig {
     pub provider: TranslationProvider,
     pub endpoint: String,
     pub model: String,
     pub api_key: String,
+    #[serde(default)]
+    pub has_api_key: bool,
+}
+
+impl std::fmt::Debug for AiProviderConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let masked_key = if self.api_key.trim().is_empty() {
+            ""
+        } else {
+            "[REDACTED]"
+        };
+        f.debug_struct("AiProviderConfig")
+            .field("provider", &self.provider)
+            .field("endpoint", &self.endpoint)
+            .field("model", &self.model)
+            .field("api_key", &masked_key)
+            .field("has_api_key", &self.has_api_key)
+            .finish()
+    }
+}
+
+impl AiProviderConfig {
+    /// Returns a copy with `api_key` cleared and `has_api_key` accurately reflecting whether a
+    /// secret is configured in memory or already persisted in the OS credential store.
+    pub fn redacted(&self) -> Self {
+        Self {
+            provider: self.provider,
+            endpoint: self.endpoint.clone(),
+            model: self.model.clone(),
+            api_key: String::new(),
+            has_api_key: self.has_api_key || !self.api_key.trim().is_empty(),
+        }
+    }
+
+    /// Public view suitable for serializing to the frontend or disk without plaintext secrets.
+    pub fn public_view(&self) -> Self {
+        self.redacted()
+    }
 }
 
 impl Default for AiProviderConfig {
@@ -469,6 +507,7 @@ impl Default for AiProviderConfig {
             endpoint: "http://localhost:11434".to_owned(),
             model: "llama3.2".to_owned(),
             api_key: String::new(),
+            has_api_key: false,
         }
     }
 }
@@ -524,6 +563,19 @@ impl Default for AppConfig {
 }
 
 impl AppConfig {
+    /// Returns a copy with sensitive provider secrets cleared for frontend or disk serialization.
+    pub fn redacted(&self) -> Self {
+        Self {
+            ai_provider: self.ai_provider.redacted(),
+            ..self.clone()
+        }
+    }
+
+    /// Public view safe to emit to the WebView or persist to `config.json`.
+    pub fn public_view(&self) -> Self {
+        self.redacted()
+    }
+
     pub fn sanitized(&self) -> Self {
         let source_lang =
             normalize_language_code(&self.source_lang, true).unwrap_or_else(default_source_lang);
@@ -716,9 +768,9 @@ impl ConfigStore {
         }
     }
 
-    /// Persists a sanitized copy atomically and returns what was written.
+    /// Persists a sanitized and redacted copy atomically and returns what was written.
     pub fn save(&self, config: &AppConfig) -> Result<AppConfig, ConfigError> {
-        let sanitized = config.sanitized();
+        let sanitized = config.sanitized().redacted();
         let payload = serde_json::to_vec_pretty(&sanitized)?;
 
         if let Some(dir) = self.path.parent() {
@@ -1023,5 +1075,111 @@ mod tests {
         assert_eq!(cfg.custom_glossary.len(), MAX_CUSTOM_GLOSSARY_RULES);
         assert_eq!(cfg.custom_glossary[0].term, "Gliss Engine");
         assert_eq!(cfg.custom_glossary[0].replacement, "Gliss Core");
+    }
+
+    #[test]
+    fn ai_provider_debug_redacts_api_key() {
+        let secret = "sk-live-secret-999";
+        let populated = AiProviderConfig {
+            provider: TranslationProvider::OpenaiCompatible,
+            endpoint: "https://api.openai.com/v1".to_owned(),
+            model: "gpt-4o-mini".to_owned(),
+            api_key: secret.to_owned(),
+            has_api_key: true,
+        };
+        let rendered = format!("{populated:?}");
+        assert!(!rendered.contains(secret));
+        assert!(rendered.contains("[REDACTED]"));
+
+        let app_cfg = AppConfig {
+            ai_provider: populated,
+            ..AppConfig::default()
+        };
+        let app_rendered = format!("{app_cfg:?}");
+        assert!(!app_rendered.contains(secret));
+        assert!(app_rendered.contains("[REDACTED]"));
+
+        let empty = AiProviderConfig::default();
+        let empty_rendered = format!("{empty:?}");
+        assert!(!empty_rendered.contains("[REDACTED]"));
+        assert!(empty_rendered.contains(r#"api_key: """#));
+    }
+
+    #[test]
+    fn public_view_clears_api_key_and_preserves_has_api_key() {
+        let with_key = AiProviderConfig {
+            provider: TranslationProvider::Gemini,
+            endpoint: String::new(),
+            model: "gemini-2.5-flash".to_owned(),
+            api_key: "AIza-secret".to_owned(),
+            has_api_key: false,
+        };
+        let public = with_key.public_view();
+        assert_eq!(public.api_key, "");
+        assert!(public.has_api_key);
+
+        let json = serde_json::to_value(&public).expect("serialize public view");
+        assert_eq!(json["apiKey"], "");
+        assert_eq!(json["hasApiKey"], true);
+
+        let already_redacted = AiProviderConfig {
+            api_key: String::new(),
+            has_api_key: true,
+            ..with_key
+        };
+        assert!(already_redacted.redacted().has_api_key);
+
+        let empty = AiProviderConfig::default().public_view();
+        let empty_json = serde_json::to_value(&empty).expect("serialize empty");
+        assert_eq!(empty_json["apiKey"], "");
+        assert_eq!(empty_json["hasApiKey"], false);
+    }
+
+    #[test]
+    fn config_store_save_never_writes_plaintext_api_key() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = store_in(&dir);
+        let secret = "sk-never-write-to-disk";
+        let cfg = AppConfig {
+            ai_provider: AiProviderConfig {
+                provider: TranslationProvider::OpenaiCompatible,
+                endpoint: "https://api.openai.com/v1".to_owned(),
+                model: "gpt-4o-mini".to_owned(),
+                api_key: secret.to_owned(),
+                has_api_key: false,
+            },
+            ..AppConfig::default()
+        };
+
+        let saved = store.save(&cfg).expect("save");
+        assert_eq!(saved.ai_provider.api_key, "");
+        assert!(saved.ai_provider.has_api_key);
+
+        let raw = fs::read_to_string(store.path()).expect("read config.json");
+        assert!(!raw.contains(secret));
+        let parsed: serde_json::Value = serde_json::from_str(&raw).expect("parse saved json");
+        assert_eq!(parsed["aiProvider"]["apiKey"], "");
+        assert_eq!(parsed["aiProvider"]["hasApiKey"], true);
+    }
+
+    #[test]
+    fn config_deserializes_legacy_and_future_fields() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = store_in(&dir);
+        write_raw(
+            &store,
+            br#"{
+                "futureTopLevelField": true,
+                "aiProvider": {
+                    "provider": "gemini",
+                    "model": "gemini-2.5-flash",
+                    "apiKey": "AIza-legacy",
+                    "futureNested": "ok"
+                }
+            }"#,
+        );
+        let cfg = store.load().expect("load").into_config();
+        assert_eq!(cfg.ai_provider.api_key, "AIza-legacy");
+        assert!(!cfg.ai_provider.has_api_key);
     }
 }
