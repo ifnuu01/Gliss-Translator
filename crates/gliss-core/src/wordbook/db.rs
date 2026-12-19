@@ -194,7 +194,10 @@ struct LocalClock<'a> {
 }
 
 fn db_error(err: rusqlite::Error) -> GlissError {
-    GlissError::new(ErrorCode::Database, format!("Wordbook database error: {err}"))
+    GlissError::new(
+        ErrorCode::Database,
+        format!("Wordbook database error: {err}"),
+    )
 }
 
 fn query_local_clock(conn: &Connection) -> Result<(String, String, i64), GlissError> {
@@ -780,14 +783,19 @@ impl WordbookDb {
         }
 
         if !trimmed_query.is_empty() {
-            sql_params.push(Value::from(escape_like_pattern(&trimmed_query.to_lowercase())));
+            sql_params.push(Value::from(escape_like_pattern(
+                &trimmed_query.to_lowercase(),
+            )));
             let idx = sql_params.len();
             clauses.push(format!(
                 "(term_lower LIKE ?{idx} ESCAPE '\\' OR LOWER(meaning) LIKE ?{idx} ESCAPE '\\' OR LOWER(notes) LIKE ?{idx} ESCAPE '\\' OR LOWER(tags) LIKE ?{idx} ESCAPE '\\')"
             ));
         }
 
-        if let Some(raw_lang) = lang_filter.map(str::trim).filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("all")) {
+        if let Some(raw_lang) = lang_filter
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("all"))
+        {
             let norm_lang = normalize_word_lang(raw_lang, raw_lang);
             sql_params.push(Value::from(norm_lang));
             clauses.push(format!("source_lang = ?{}", sql_params.len()));
@@ -828,7 +836,9 @@ impl WordbookDb {
 
         let count_sql = format!("SELECT COUNT(*) FROM saved_words{where_sql}");
         let total_count: i64 = conn
-            .query_row(&count_sql, params_from_iter(sql_params.iter()), |row| row.get(0))
+            .query_row(&count_sql, params_from_iter(sql_params.iter()), |row| {
+                row.get(0)
+            })
             .map_err(db_error)?;
 
         let limit_idx = sql_params.len() + 1;
@@ -983,10 +993,9 @@ impl WordbookDb {
                 |row| row.get(0),
             )
             .map_err(|err| match err {
-                rusqlite::Error::QueryReturnedNoRows => GlissError::new(
-                    ErrorCode::NotFound,
-                    format!("Word id {id} was not found."),
-                ),
+                rusqlite::Error::QueryReturnedNoRows => {
+                    GlissError::new(ErrorCode::NotFound, format!("Word id {id} was not found."))
+                }
                 other => db_error(other),
             })?;
 
@@ -995,11 +1004,9 @@ impl WordbookDb {
             today.clone()
         } else {
             let modifier = format!("+{interval_days} days");
-            conn.query_row(
-                "SELECT date(?1, ?2)",
-                params![&today, modifier],
-                |row| row.get(0),
-            )
+            conn.query_row("SELECT date(?1, ?2)", params![&today, modifier], |row| {
+                row.get(0)
+            })
             .map_err(db_error)?
         };
 
@@ -1475,12 +1482,7 @@ mod tests {
         saved_at_epoch: i64,
     }
 
-    fn seed_entry(
-        db: &WordbookDb,
-        row: SeedRow<'_>,
-        today: &str,
-        yesterday: &str,
-    ) -> WordEntry {
+    fn seed_entry(db: &WordbookDb, row: SeedRow<'_>, today: &str, yesterday: &str) -> WordEntry {
         let conn = db.lock_conn();
         WordbookDb::save_word_on_conn(
             &conn,
@@ -1582,7 +1584,12 @@ mod tests {
             }
 
             let saved = db
-                .save_word("caveat", "Catatan peringatan", Some("/ˈkæv.i.æt/"), Some("noun"))
+                .save_word(
+                    "caveat",
+                    "Catatan peringatan",
+                    Some("/ˈkæv.i.æt/"),
+                    Some("noun"),
+                )
                 .expect("save");
             assert_eq!(saved.group, DateBucket::Today);
             assert_eq!(saved.date_label, "Today");
@@ -1610,7 +1617,12 @@ mod tests {
     fn save_word_rejects_empty_and_whitespace_inputs() {
         let db = WordbookDb::open_in_memory().expect("open");
 
-        for (term, meaning) in [("", "arti"), ("   \t\n ", "arti"), ("term", ""), ("term", "   ")] {
+        for (term, meaning) in [
+            ("", "arti"),
+            ("   \t\n ", "arti"),
+            ("term", ""),
+            ("term", "   "),
+        ] {
             let err = db
                 .save_word(term, meaning, None, None)
                 .expect_err("empty input must fail");
@@ -1625,7 +1637,12 @@ mod tests {
         // Mix 2-byte, 3-byte, and 4-byte UTF-8 characters beyond 240 scalar values.
         let long_term = format!("  {}  ", "é日\u{10400}".repeat(90));
         let saved = db
-            .save_word(&long_term, "  Arti panjang  ", Some(" /test/ "), Some(" noun "))
+            .save_word(
+                &long_term,
+                "  Arti panjang  ",
+                Some(" /test/ "),
+                Some(" noun "),
+            )
             .expect("save");
 
         assert_eq!(saved.term.chars().count(), MAX_TERM_CHARS);
@@ -1635,7 +1652,9 @@ mod tests {
 
         // Exactly 240 chars must stay intact.
         let exact = "a".repeat(MAX_TERM_CHARS);
-        let saved_exact = db.save_word(&exact, "exact meaning", None, None).expect("save");
+        let saved_exact = db
+            .save_word(&exact, "exact meaning", None, None)
+            .expect("save");
         assert_eq!(saved_exact.term, exact);
     }
 
@@ -1673,7 +1692,9 @@ mod tests {
         assert_eq!(updated.group, DateBucket::Today);
         assert_eq!(updated.date_label, "Today");
 
-        let all = db.query_wordbook("", WordbookFilter::All).expect("query all");
+        let all = db
+            .query_wordbook("", WordbookFilter::All)
+            .expect("query all");
         assert_eq!(all.total_count, 1);
         assert_eq!(all.items.len(), 1);
 
@@ -1943,8 +1964,14 @@ mod tests {
             }
 
             assert_eq!(collected_terms.len(), 320);
-            assert_eq!(collected_terms.first().map(String::as_str), Some("word-320"));
-            assert_eq!(collected_terms.get(300).map(String::as_str), Some("word-020"));
+            assert_eq!(
+                collected_terms.first().map(String::as_str),
+                Some("word-320")
+            );
+            assert_eq!(
+                collected_terms.get(300).map(String::as_str),
+                Some("word-020")
+            );
             assert_eq!(collected_terms.last().map(String::as_str), Some("word-001"));
 
             let past_end = WordbookDb::query_wordbook_on_conn(
@@ -2093,7 +2120,9 @@ mod tests {
         assert!(all.items.is_empty());
         assert_eq!(all.total_count, 0);
 
-        let today = db.query_wordbook("anything", WordbookFilter::Today).expect("today");
+        let today = db
+            .query_wordbook("anything", WordbookFilter::Today)
+            .expect("today");
         assert!(today.items.is_empty());
         assert_eq!(today.total_count, 0);
     }
@@ -2122,7 +2151,9 @@ mod tests {
             handle.join().expect("thread join");
         }
 
-        let payload = db.query_wordbook("", WordbookFilter::All).expect("final query");
+        let payload = db
+            .query_wordbook("", WordbookFilter::All)
+            .expect("final query");
         assert_eq!(payload.total_count, 60);
     }
 
@@ -2199,7 +2230,9 @@ mod tests {
         }
 
         let db = WordbookDb::open(&db_path).expect("migrate & open");
-        let existing = db.query_wordbook("pain", WordbookFilter::All).expect("query");
+        let existing = db
+            .query_wordbook("pain", WordbookFilter::All)
+            .expect("query");
         assert_eq!(existing.total_count, 1);
         assert_eq!(existing.items[0].source_lang, "en");
         assert_eq!(existing.items[0].target_lang, "id");
@@ -2211,7 +2244,9 @@ mod tests {
         assert_eq!(french_pain.source_lang, "fr");
         assert_eq!(french_pain.target_lang, "id");
 
-        let all_pain = db.query_wordbook("pain", WordbookFilter::All).expect("query both");
+        let all_pain = db
+            .query_wordbook("pain", WordbookFilter::All)
+            .expect("query both");
         assert_eq!(all_pain.total_count, 2);
 
         // Re-saving uppercase "PAIN" in fr->id must upsert the French entry in place.
@@ -2220,7 +2255,12 @@ mod tests {
             .expect("upsert french pain");
         assert_eq!(updated_fr.id, french_pain.id);
         assert_eq!(updated_fr.meaning, "Roti hangat");
-        assert_eq!(db.query_wordbook("pain", WordbookFilter::All).unwrap().total_count, 2);
+        assert_eq!(
+            db.query_wordbook("pain", WordbookFilter::All)
+                .unwrap()
+                .total_count,
+            2
+        );
     }
 
     #[test]
@@ -2246,14 +2286,20 @@ mod tests {
             ErrorCode::NotFound
         );
 
-        let a = db.save_word("caveat", "peringatan", None, None).expect("save a");
-        let b = db.save_word("ephemeral", "sementara", None, None).expect("save b");
+        let a = db
+            .save_word("caveat", "peringatan", None, None)
+            .expect("save a");
+        let b = db
+            .save_word("ephemeral", "sementara", None, None)
+            .expect("save b");
 
         let due = db.get_due_review_cards(20).expect("due");
         assert_eq!(due.due_count, 2);
         assert_eq!(due.items.len(), 2);
 
-        let reviewed_a = db.submit_word_review(a.id, ReviewRating::Good).expect("good");
+        let reviewed_a = db
+            .submit_word_review(a.id, ReviewRating::Good)
+            .expect("good");
         assert_eq!(reviewed_a.review_count, 1);
         assert_eq!(reviewed_a.ease_level, 1);
         assert!(reviewed_a.last_reviewed_epoch > 0);
@@ -2265,7 +2311,9 @@ mod tests {
         assert_eq!(due_after.items[0].id, b.id);
 
         // `Again` keeps `b` due today (ease reset to 0).
-        let again_b = db.submit_word_review(b.id, ReviewRating::Again).expect("again");
+        let again_b = db
+            .submit_word_review(b.id, ReviewRating::Again)
+            .expect("again");
         assert_eq!(again_b.ease_level, 0);
         assert_eq!(db.get_due_review_cards(20).unwrap().due_count, 1);
     }
@@ -2305,7 +2353,9 @@ mod tests {
         }
 
         let db = WordbookDb::open(&db_path).expect("migrate & open");
-        let existing = db.query_wordbook("caveat", WordbookFilter::All).expect("query");
+        let existing = db
+            .query_wordbook("caveat", WordbookFilter::All)
+            .expect("query");
         assert_eq!(existing.items[0].example_sentence, "");
 
         let enriched = db
@@ -2389,32 +2439,59 @@ mod tests {
         assert_eq!(noted.notes, "Heard during incident\treview");
         assert_eq!(noted.tags, "architecture, ops");
         assert_eq!(
-            db.update_word_notes(9999, "x", "y").expect_err("missing").code,
+            db.update_word_notes(9999, "x", "y")
+                .expect_err("missing")
+                .code,
             ErrorCode::NotFound
         );
 
         // Promote e2 ease to >= 4 (Easy twice: 0 -> 2 -> 4) so it becomes Mastered
-        let _ = db.submit_word_review(e2.id, ReviewRating::Easy).expect("easy 1");
-        let _ = db.submit_word_review(e2.id, ReviewRating::Easy).expect("easy 2");
+        let _ = db
+            .submit_word_review(e2.id, ReviewRating::Easy)
+            .expect("easy 1");
+        let _ = db
+            .submit_word_review(e2.id, ReviewRating::Easy)
+            .expect("easy 2");
 
-        assert_eq!(db.list_wordbook_languages().expect("langs"), vec!["en", "ja"]);
         assert_eq!(
-            db.query_wordbook_filtered("", WordbookFilter::All, 25, 0, Some("ja"), MasteryFilter::Mastered)
-                .expect("ja mastered")
-                .total_count,
+            db.list_wordbook_languages().expect("langs"),
+            vec!["en", "ja"]
+        );
+        assert_eq!(
+            db.query_wordbook_filtered(
+                "",
+                WordbookFilter::All,
+                25,
+                0,
+                Some("ja"),
+                MasteryFilter::Mastered
+            )
+            .expect("ja mastered")
+            .total_count,
             1
         );
         assert_eq!(
-            db.query_wordbook_filtered("incident", WordbookFilter::All, 25, 0, None, MasteryFilter::Learning)
-                .expect("note search learning")
-                .total_count,
+            db.query_wordbook_filtered(
+                "incident",
+                WordbookFilter::All,
+                25,
+                0,
+                None,
+                MasteryFilter::Learning
+            )
+            .expect("note search learning")
+            .total_count,
             1
         );
 
         // Anki TSV strictly preserves 3 tab-separated columns without stray tabs/newlines
         let tsv = db.export_anki_tsv().expect("tsv");
         for line in tsv.lines() {
-            assert_eq!(line.matches('\t').count(), 2, "TSV line must have 2 tabs: {line}");
+            assert_eq!(
+                line.matches('\t').count(),
+                2,
+                "TSV line must have 2 tabs: {line}"
+            );
         }
         assert!(tsv.contains("tangguh<br>dan lentur"));
         assert!(tsv.contains("architecture, ops"));
@@ -2465,7 +2542,9 @@ mod tests {
         assert!(is_word_term("out of context"));
         assert!(is_word_term("開発"));
         assert!(!is_word_term("If this is your first time."));
-        assert!(!is_word_term("Use rusqlite::Connection in WAL mode before merging."));
+        assert!(!is_word_term(
+            "Use rusqlite::Connection in WAL mode before merging."
+        ));
         assert!(!is_word_term("This has more than three words"));
         assert!(!is_word_term("Hello."));
 

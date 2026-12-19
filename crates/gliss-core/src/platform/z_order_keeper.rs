@@ -218,15 +218,27 @@ mod tests {
 
     #[test]
     fn reasserts_on_external_foreground_transition() {
-        assert!(should_reassert_topmost(EVENT_SYSTEM_FOREGROUND, 0x1000, 0x2000));
+        assert!(should_reassert_topmost(
+            EVENT_SYSTEM_FOREGROUND,
+            0x1000,
+            0x2000
+        ));
         assert!(should_reassert_topmost(EVENT_SYSTEM_FOREGROUND, 0x1000, 0));
     }
 
     #[test]
     fn suppresses_reassert_for_self_null_or_other_events() {
         assert!(!should_reassert_topmost(EVENT_SYSTEM_FOREGROUND, 0, 0x2000));
-        assert!(!should_reassert_topmost(EVENT_SYSTEM_FOREGROUND, 0x1000, 0x1000));
-        assert!(!should_reassert_topmost(EVENT_SYSTEM_FOREGROUND + 1, 0x1000, 0x2000));
+        assert!(!should_reassert_topmost(
+            EVENT_SYSTEM_FOREGROUND,
+            0x1000,
+            0x1000
+        ));
+        assert!(!should_reassert_topmost(
+            EVENT_SYSTEM_FOREGROUND + 1,
+            0x1000,
+            0x2000
+        ));
     }
 
     #[test]

@@ -26,9 +26,7 @@ use windows::Win32::Graphics::Gdi::{
     BITMAPINFO, BITMAPINFOHEADER, BI_RGB, CAPTUREBLT, DIB_RGB_COLORS, HBITMAP, HDC, HGDIOBJ, HPEN,
     NULL_BRUSH, PAINTSTRUCT, PS_SOLID, SRCCOPY,
 };
-use windows::Win32::System::Com::{
-    CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED,
-};
+use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED};
 use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture, VK_ESCAPE};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetCursorPos, GetMessageW,
@@ -467,7 +465,10 @@ impl MtaComGuard {
         } else {
             Err(GlissError::new(
                 ErrorCode::Platform,
-                format!("COM initialization failed for Snap OCR (hr={:#010x}).", hr.0 as u32),
+                format!(
+                    "COM initialization failed for Snap OCR (hr={:#010x}).",
+                    hr.0 as u32
+                ),
             ))
         }
     }
@@ -936,18 +937,14 @@ fn recognize_bgra_winrt(
         )
     })?;
 
-    let bitmap = SoftwareBitmap::CreateCopyFromBuffer(
-        &buffer,
-        BitmapPixelFormat::Bgra8,
-        width,
-        height,
-    )
-    .map_err(|err| {
-        GlissError::new(
-            ErrorCode::Platform,
-            format!("Failed to construct SoftwareBitmap for Snap OCR: {err}"),
-        )
-    })?;
+    let bitmap =
+        SoftwareBitmap::CreateCopyFromBuffer(&buffer, BitmapPixelFormat::Bgra8, width, height)
+            .map_err(|err| {
+                GlissError::new(
+                    ErrorCode::Platform,
+                    format!("Failed to construct SoftwareBitmap for Snap OCR: {err}"),
+                )
+            })?;
 
     let async_op = engine.RecognizeAsync(&bitmap).map_err(|err| {
         GlissError::new(
@@ -1116,8 +1113,8 @@ mod tests {
             }
         }
 
-        let cropped = crop_bgra_opaque(&full, 4, 4, CaptureRegion::new(1, 2, 3, 4))
-            .expect("crop 2x2");
+        let cropped =
+            crop_bgra_opaque(&full, 4, 4, CaptureRegion::new(1, 2, 3, 4)).expect("crop 2x2");
         assert_eq!(cropped.len(), 2 * 2 * 4);
         // Row 0: (1, 2) and (2, 2)
         assert_eq!(&cropped[0..4], &[1, 2, 3, 0xFF]);
@@ -1145,7 +1142,10 @@ mod tests {
     #[test]
     fn win32_rect_conversion_preserves_coordinates() {
         let rect = region_to_win32_rect(CaptureRegion::new(-10, 20, 310, 140));
-        assert_eq!((rect.left, rect.top, rect.right, rect.bottom), (-10, 20, 310, 140));
+        assert_eq!(
+            (rect.left, rect.top, rect.right, rect.bottom),
+            (-10, 20, 310, 140)
+        );
     }
 
     #[test]

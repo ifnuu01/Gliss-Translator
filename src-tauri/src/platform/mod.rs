@@ -9,7 +9,7 @@ pub mod window_shell_tauri;
 
 #[allow(dead_code)]
 pub mod window_shell {
+    pub use super::window_shell_tauri::*;
     #[allow(unused_imports)]
     pub use gliss_core::platform::window_shell::*;
-    pub use super::window_shell_tauri::*;
 }

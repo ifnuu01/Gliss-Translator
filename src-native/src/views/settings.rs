@@ -2,14 +2,11 @@
 
 use iced::alignment::Vertical;
 use iced::widget::{
-    button, column, container, pick_list, row, scrollable, text, text_input, vertical_space,
-    Column,
+    button, column, container, pick_list, row, scrollable, text, text_input, vertical_space, Column,
 };
 use iced::{Element, Font, Length, Padding};
 
-use gliss_core::config::{
-    AppConfig, DockSide, ShortcutConfig, ThemeMode, TranslationProvider,
-};
+use gliss_core::config::{AppConfig, DockSide, ShortcutConfig, ThemeMode, TranslationProvider};
 
 use crate::app::Message;
 use crate::components::{keycap, monochrome_switch_animated, segmented_pill};
@@ -95,9 +92,7 @@ pub fn is_valid_shortcut_draft(value: &str) -> bool {
     if trimmed.is_empty() || trimmed.len() > 36 {
         return false;
     }
-    trimmed
-        .split('+')
-        .all(|segment| !segment.trim().is_empty())
+    trimmed.split('+').all(|segment| !segment.trim().is_empty())
 }
 
 pub fn view<'a>(p: RaycastPalette, props: SettingsViewProps<'a>) -> Element<'a, Message> {
@@ -212,12 +207,7 @@ pub fn view<'a>(p: RaycastPalette, props: SettingsViewProps<'a>) -> Element<'a, 
             ]
             .spacing(2)
             .width(Length::Fill),
-            segmented_pill(
-                p,
-                &THEME_OPTIONS,
-                cfg.theme,
-                Message::SettingsSetTheme,
-            ),
+            segmented_pill(p, &THEME_OPTIONS, cfg.theme, Message::SettingsSetTheme,),
         ]
         .spacing(12)
         .align_y(Vertical::Center)
@@ -307,7 +297,11 @@ pub fn view<'a>(p: RaycastPalette, props: SettingsViewProps<'a>) -> Element<'a, 
                     .height(1)
                     .style(divider_style(p)),
             )
-            .push(row![endpoint_col, model_col].spacing(10).width(Length::Fill))
+            .push(
+                row![endpoint_col, model_col]
+                    .spacing(10)
+                    .width(Length::Fill),
+            )
             .push(api_key_col);
     }
 

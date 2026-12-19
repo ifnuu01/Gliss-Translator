@@ -61,8 +61,7 @@ type QueryInterfaceFn = unsafe extern "system" fn(
     ppv: *mut *mut c_void,
 ) -> HRESULT;
 type ReleaseFn = unsafe extern "system" fn(this: *mut c_void) -> u32;
-type TrySuspendFn =
-    unsafe extern "system" fn(this: *mut c_void, handler: *mut c_void) -> HRESULT;
+type TrySuspendFn = unsafe extern "system" fn(this: *mut c_void, handler: *mut c_void) -> HRESULT;
 type ResumeFn = unsafe extern "system" fn(this: *mut c_void) -> HRESULT;
 
 /// RAII wrapper around a raw COM interface pointer that invokes `IUnknown::Release` on drop.
@@ -183,10 +182,10 @@ unsafe extern "system" fn handler_invoke(
     let obj = &mut *(this as *mut TrySuspendHandlerObject);
     let succeeded = error_code.is_ok() && is_successful.as_bool();
     if !succeeded {
-        eprintln!(
-            "Gliss: WebView2 TrySuspend declined or busy (hr={:#010x}, ok={}); continuing active",
-            error_code.0 as u32,
-            is_successful.as_bool()
+        tracing::warn!(
+            hr = format_args!("{:#010x}", error_code.0 as u32),
+            ok = is_successful.as_bool(),
+            "WebView2 TrySuspend declined or busy; continuing active"
         );
     }
     if let Some(cb) = obj.callback.take() {
@@ -226,7 +225,10 @@ fn extract_transparent_com_ptr<T>(iface: &T) -> Option<*mut c_void> {
 ///
 /// Failures (busy, visible, audio playing, or older runtime) are logged and reported via
 /// `on_complete(false)` without blocking future wake-ups.
-pub fn try_suspend_webview<F>(window: &tauri::WebviewWindow, on_complete: F) -> Result<(), GlissError>
+pub fn try_suspend_webview<F>(
+    window: &tauri::WebviewWindow,
+    on_complete: F,
+) -> Result<(), GlissError>
 where
     F: FnOnce(bool) + Send + 'static,
 {
@@ -250,7 +252,8 @@ where
 
             // SAFETY: `raw_core` is alive for the duration of `core_webview`; QI returns an owned
             // `ICoreWebView2_3` pointer managed by `RawComGuard`.
-            let Some(webview3) = (unsafe { RawComGuard::query_interface(raw_core, &IID_ICOREWEBVIEW2_3) })
+            let Some(webview3) =
+                (unsafe { RawComGuard::query_interface(raw_core, &IID_ICOREWEBVIEW2_3) })
             else {
                 on_complete(false);
                 return;
@@ -267,9 +270,9 @@ where
             };
 
             if hr.is_err() {
-                eprintln!(
-                    "Gliss: WebView2 TrySuspend call returned {:#010x}; ignoring cleanly",
-                    hr.0 as u32
+                tracing::warn!(
+                    hr = format_args!("{:#010x}", hr.0 as u32),
+                    "WebView2 TrySuspend call failed; ignoring cleanly"
                 );
                 // If TrySuspend failed synchronously, invoke the completion callback if still held.
                 // SAFETY: `handler` is our `TrySuspendHandlerObject` and still valid while guarded.

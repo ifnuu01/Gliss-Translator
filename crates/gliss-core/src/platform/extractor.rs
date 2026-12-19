@@ -264,7 +264,10 @@ impl ComGuard {
         } else {
             Err(GlissError::new(
                 ErrorCode::Platform,
-                format!("COM initialization failed with HRESULT 0x{:08X}.", hr.0 as u32),
+                format!(
+                    "COM initialization failed with HRESULT 0x{:08X}.",
+                    hr.0 as u32
+                ),
             ))
         }
     }
@@ -1011,8 +1014,12 @@ fn extract_via_clipboard_fallback(from_hotkey: bool) -> Result<String, GlissErro
         // SAFETY: Read-only Win32 sequence counter query.
         let current_seq = unsafe { GetClipboardSequenceNumber() };
         let elapsed_ms = started.elapsed().as_millis() as u64;
-        match evaluate_sequence_poll(seq_before, current_seq, elapsed_ms, CLIPBOARD_POLL_TIMEOUT_MS)
-        {
+        match evaluate_sequence_poll(
+            seq_before,
+            current_seq,
+            elapsed_ms,
+            CLIPBOARD_POLL_TIMEOUT_MS,
+        ) {
             PollDecision::Changed => break,
             PollDecision::TimedOut => {
                 return Err(GlissError::new(
@@ -1094,13 +1101,25 @@ mod tests {
 
     #[test]
     fn uipi_restricts_only_standard_user_targeting_elevated_or_denied() {
-        assert!(!is_uipi_restricted(false, TargetElevationProbe::NotElevated));
+        assert!(!is_uipi_restricted(
+            false,
+            TargetElevationProbe::NotElevated
+        ));
         assert!(is_uipi_restricted(false, TargetElevationProbe::Elevated));
-        assert!(is_uipi_restricted(false, TargetElevationProbe::AccessDenied));
-        assert!(!is_uipi_restricted(false, TargetElevationProbe::Unavailable));
+        assert!(is_uipi_restricted(
+            false,
+            TargetElevationProbe::AccessDenied
+        ));
+        assert!(!is_uipi_restricted(
+            false,
+            TargetElevationProbe::Unavailable
+        ));
         // If Gliss itself runs elevated, UIPI does not block elevated windows.
         assert!(!is_uipi_restricted(true, TargetElevationProbe::Elevated));
-        assert!(!is_uipi_restricted(true, TargetElevationProbe::AccessDenied));
+        assert!(!is_uipi_restricted(
+            true,
+            TargetElevationProbe::AccessDenied
+        ));
     }
 
     #[test]

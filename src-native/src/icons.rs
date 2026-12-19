@@ -256,8 +256,7 @@ fn sample_icon_hit(kind: IconKind, x: f32, y: f32) -> bool {
                 let r = if phase == 0 || phase == 1 { 9.5 } else { 7.0 };
                 *slot = (12.0 + r * angle.cos(), 12.0 + r * angle.sin());
             }
-            on_polyline(x, y, &gear_pts, true, 0.95)
-                || on_circle_ring(x, y, 12.0, 12.0, 3.1, 0.95)
+            on_polyline(x, y, &gear_pts, true, 0.95) || on_circle_ring(x, y, 12.0, 12.0, 3.1, 0.95)
         }
         IconKind::MinimizeBar => on_polyline(x, y, &[(3.25, 8.0), (12.75, 8.0)], false, 0.85),
         IconKind::CompactToggle => {
@@ -306,9 +305,7 @@ fn sample_icon_hit(kind: IconKind, x: f32, y: f32) -> bool {
         IconKind::ChevronDown => {
             on_polyline(x, y, &[(3.5, 6.0), (8.0, 10.5), (12.5, 6.0)], false, 0.85)
         }
-        IconKind::Check => {
-            on_polyline(x, y, &[(3.2, 8.4), (6.2, 11.5), (12.8, 4.7)], false, 0.9)
-        }
+        IconKind::Check => on_polyline(x, y, &[(3.2, 8.4), (6.2, 11.5), (12.8, 4.7)], false, 0.9),
         IconKind::AlertTriangle => {
             on_polyline(x, y, &[(8.0, 2.2), (14.2, 13.0), (1.8, 13.0)], true, 0.82)
                 || on_polyline(x, y, &[(8.0, 6.2), (8.0, 9.4)], false, 0.82)
@@ -335,8 +332,8 @@ fn rasterize_icon(kind: IconKind, color: Color) -> image::Handle {
         for px in 0..RASTER_PX {
             let mut hits = 0u32;
             for sy in 0..SUBPIXELS {
-                let vy = ((py as f32) + (sy as f32 + 0.5) / SUBPIXELS as f32)
-                    * (vb / RASTER_PX as f32);
+                let vy =
+                    ((py as f32) + (sy as f32 + 0.5) / SUBPIXELS as f32) * (vb / RASTER_PX as f32);
                 for sx in 0..SUBPIXELS {
                     let vx = ((px as f32) + (sx as f32 + 0.5) / SUBPIXELS as f32)
                         * (vb / RASTER_PX as f32);
@@ -365,11 +362,7 @@ fn cached_icon_handle(kind: IconKind, color: Color) -> image::Handle {
     let map = CACHE.get_or_init(|| RwLock::new(HashMap::new()));
     let key = (kind, color_key(color));
 
-    if let Some(handle) = map
-        .read()
-        .unwrap_or_else(PoisonError::into_inner)
-        .get(&key)
-    {
+    if let Some(handle) = map.read().unwrap_or_else(PoisonError::into_inner).get(&key) {
         return handle.clone();
     }
 

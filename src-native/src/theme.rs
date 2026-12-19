@@ -234,24 +234,20 @@ pub fn pill_button_style(
     active: bool,
 ) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_theme, status| {
-        let base_bg = if active {
-            p.lang_pill_bg
-        } else {
-            p.capsule_bg
-        };
+        let base_bg = if active { p.lang_pill_bg } else { p.capsule_bg };
         let bg = match status {
             button::Status::Hovered | button::Status::Pressed => p.row_active,
             _ => base_bg,
         };
         button::Style {
             background: Some(Background::Color(bg)),
-            text_color: if active {
-                p.text_primary
-            } else {
-                p.text_muted
-            },
+            text_color: if active { p.text_primary } else { p.text_muted },
             border: Border {
-                color: if active { p.focus_rim } else { p.interactive_rim },
+                color: if active {
+                    p.focus_rim
+                } else {
+                    p.interactive_rim
+                },
                 width: 1.0,
                 radius: 999.0.into(),
             },
@@ -260,7 +256,9 @@ pub fn pill_button_style(
     }
 }
 
-pub fn lang_pill_button_style(p: RaycastPalette) -> impl Fn(&Theme, button::Status) -> button::Style {
+pub fn lang_pill_button_style(
+    p: RaycastPalette,
+) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_theme, status| {
         let bg = match status {
             button::Status::Hovered | button::Status::Pressed => p.row_active,
@@ -292,10 +290,7 @@ pub fn tooltip_style(p: RaycastPalette) -> impl Fn(&Theme) -> container::Style {
     }
 }
 
-pub fn switch_track_style(
-    p: RaycastPalette,
-    checked: bool,
-) -> impl Fn(&Theme) -> container::Style {
+pub fn switch_track_style(p: RaycastPalette, checked: bool) -> impl Fn(&Theme) -> container::Style {
     move |_theme| {
         let (bg, border_color) = if checked {
             (p.lang_pill_bg, p.interactive_rim)
@@ -317,10 +312,7 @@ pub fn switch_track_style(
     }
 }
 
-pub fn switch_thumb_style(
-    p: RaycastPalette,
-    checked: bool,
-) -> impl Fn(&Theme) -> container::Style {
+pub fn switch_thumb_style(p: RaycastPalette, checked: bool) -> impl Fn(&Theme) -> container::Style {
     move |_theme| container::Style {
         text_color: None,
         background: Some(Background::Color(if checked {
@@ -383,7 +375,9 @@ pub fn segmented_item_style(
     }
 }
 
-pub fn tech_safe_capsule_style(p: RaycastPalette) -> impl Fn(&Theme, button::Status) -> button::Style {
+pub fn tech_safe_capsule_style(
+    p: RaycastPalette,
+) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_theme, status| {
         let bg = match status {
             button::Status::Hovered | button::Status::Pressed => p.row_hover,
@@ -402,10 +396,7 @@ pub fn tech_safe_capsule_style(p: RaycastPalette) -> impl Fn(&Theme, button::Sta
     }
 }
 
-pub fn skeleton_bar_style(
-    p: RaycastPalette,
-    alpha: f32,
-) -> impl Fn(&Theme) -> container::Style {
+pub fn skeleton_bar_style(p: RaycastPalette, alpha: f32) -> impl Fn(&Theme) -> container::Style {
     let t = ((alpha - 0.03) / 0.27).clamp(0.0, 1.0);
     move |_theme| {
         let color = if p.mode == ThemeMode::Dark {
@@ -441,10 +432,7 @@ pub fn icon_box_style(p: RaycastPalette) -> impl Fn(&Theme) -> container::Style 
     }
 }
 
-pub fn scroll_fade_style(
-    p: RaycastPalette,
-    from_top: bool,
-) -> impl Fn(&Theme) -> container::Style {
+pub fn scroll_fade_style(p: RaycastPalette, from_top: bool) -> impl Fn(&Theme) -> container::Style {
     move |_theme| {
         let solid = if p.mode == ThemeMode::Dark {
             rgb8(0x21, 0x21, 0x21)
@@ -470,7 +458,9 @@ pub fn scroll_fade_style(
     }
 }
 
-pub fn swap_disc_button_style(p: RaycastPalette) -> impl Fn(&Theme, button::Status) -> button::Style {
+pub fn swap_disc_button_style(
+    p: RaycastPalette,
+) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_theme, status| {
         let bg = match status {
             button::Status::Hovered | button::Status::Pressed => p.row_active,
@@ -489,10 +479,14 @@ pub fn swap_disc_button_style(p: RaycastPalette) -> impl Fn(&Theme, button::Stat
     }
 }
 
-pub fn pane_icon_button_style(p: RaycastPalette) -> impl Fn(&Theme, button::Status) -> button::Style {
+pub fn pane_icon_button_style(
+    p: RaycastPalette,
+) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_theme, status| {
         let bg = match status {
-            button::Status::Hovered | button::Status::Pressed => Some(Background::Color(p.row_hover)),
+            button::Status::Hovered | button::Status::Pressed => {
+                Some(Background::Color(p.row_hover))
+            }
             _ => None,
         };
         button::Style {
@@ -549,7 +543,9 @@ pub fn wordbook_row_container_style(
     }
 }
 
-pub fn hidden_scrollable_style(_p: RaycastPalette) -> impl Fn(&Theme, scrollable::Status) -> scrollable::Style {
+pub fn hidden_scrollable_style(
+    _p: RaycastPalette,
+) -> impl Fn(&Theme, scrollable::Status) -> scrollable::Style {
     move |_theme, _status| {
         let rail = scrollable::Rail {
             background: None,
@@ -594,7 +590,9 @@ pub fn circle_icon_button_style(
 pub fn ghost_button_style(p: RaycastPalette) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_theme, status| {
         let bg = match status {
-            button::Status::Hovered | button::Status::Pressed => Some(Background::Color(p.row_hover)),
+            button::Status::Hovered | button::Status::Pressed => {
+                Some(Background::Color(p.row_hover))
+            }
             _ => None,
         };
         button::Style {
@@ -616,7 +614,9 @@ pub fn command_row_button_style(
 ) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_theme, status| {
         let bg = match status {
-            button::Status::Hovered | button::Status::Pressed => Some(Background::Color(p.row_hover)),
+            button::Status::Hovered | button::Status::Pressed => {
+                Some(Background::Color(p.row_hover))
+            }
             _ if selected => Some(Background::Color(p.row_hover)),
             _ => None,
         };
@@ -633,7 +633,9 @@ pub fn command_row_button_style(
     }
 }
 
-pub fn editor_style(p: RaycastPalette) -> impl Fn(&Theme, text_editor::Status) -> text_editor::Style {
+pub fn editor_style(
+    p: RaycastPalette,
+) -> impl Fn(&Theme, text_editor::Status) -> text_editor::Style {
     move |_theme, _status| text_editor::Style {
         background: Background::Color(Color::TRANSPARENT),
         border: Border {
@@ -666,7 +668,9 @@ pub fn input_style(p: RaycastPalette) -> impl Fn(&Theme, text_input::Status) -> 
     }
 }
 
-pub fn borderless_input_style(p: RaycastPalette) -> impl Fn(&Theme, text_input::Status) -> text_input::Style {
+pub fn borderless_input_style(
+    p: RaycastPalette,
+) -> impl Fn(&Theme, text_input::Status) -> text_input::Style {
     move |_theme, _status| text_input::Style {
         background: Background::Color(Color::TRANSPARENT),
         border: Border {
@@ -681,7 +685,9 @@ pub fn borderless_input_style(p: RaycastPalette) -> impl Fn(&Theme, text_input::
     }
 }
 
-pub fn pick_list_style(p: RaycastPalette) -> impl Fn(&Theme, pick_list::Status) -> pick_list::Style {
+pub fn pick_list_style(
+    p: RaycastPalette,
+) -> impl Fn(&Theme, pick_list::Status) -> pick_list::Style {
     move |_theme, status| {
         let bg = match status {
             pick_list::Status::Hovered | pick_list::Status::Opened => p.row_active,
@@ -755,13 +761,24 @@ pub fn modal_card_style(p: RaycastPalette) -> impl Fn(&Theme) -> container::Styl
     }
 }
 
-pub fn danger_pill_button_style(p: RaycastPalette) -> impl Fn(&Theme, button::Status) -> button::Style {
+pub fn danger_pill_button_style(
+    p: RaycastPalette,
+) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_theme, status| {
         let (bg, border_color, text_color) = match status {
             button::Status::Disabled => (
-                Color { a: 0.45, ..p.error_bg },
-                Color { a: 0.45, ..p.error_border },
-                Color { a: 0.45, ..p.error_text },
+                Color {
+                    a: 0.45,
+                    ..p.error_bg
+                },
+                Color {
+                    a: 0.45,
+                    ..p.error_border
+                },
+                Color {
+                    a: 0.45,
+                    ..p.error_text
+                },
             ),
             button::Status::Hovered | button::Status::Pressed => (
                 if p.mode == ThemeMode::Dark {
@@ -806,7 +823,11 @@ pub fn checkbox_style(p: RaycastPalette) -> impl Fn(&Theme, checkbox::Status) ->
         } else {
             (
                 p.capsule_bg,
-                if is_hovered { p.focus_rim } else { p.interactive_rim },
+                if is_hovered {
+                    p.focus_rim
+                } else {
+                    p.interactive_rim
+                },
                 Color::TRANSPARENT,
             )
         };
@@ -814,10 +835,16 @@ pub fn checkbox_style(p: RaycastPalette) -> impl Fn(&Theme, checkbox::Status) ->
         let alpha = if is_disabled { 0.45 } else { 1.0 };
 
         checkbox::Style {
-            background: Background::Color(Color { a: bg.a * alpha, ..bg }),
+            background: Background::Color(Color {
+                a: bg.a * alpha,
+                ..bg
+            }),
             icon_color,
             border: Border {
-                color: Color { a: border_color.a * alpha, ..border_color },
+                color: Color {
+                    a: border_color.a * alpha,
+                    ..border_color
+                },
                 width: 1.5,
                 radius: 5.0.into(),
             },
@@ -949,10 +976,8 @@ mod tests {
                 assert!(is_neutral(sel));
             }
 
-            let checked = checkbox_style(p)(
-                &Theme::Dark,
-                checkbox::Status::Active { is_checked: true },
-            );
+            let checked =
+                checkbox_style(p)(&Theme::Dark, checkbox::Status::Active { is_checked: true });
             assert!(is_neutral(checked.icon_color));
             assert!(is_neutral(checked.border.color));
 

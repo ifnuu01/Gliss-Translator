@@ -238,7 +238,10 @@ mod tests {
 
         assert!(anim.advance(0.075));
         let mid = anim.value();
-        assert!(mid > 0.8 && mid < 0.95, "expected cubic ease-out midpoint, got {mid}");
+        assert!(
+            mid > 0.8 && mid < 0.95,
+            "expected cubic ease-out midpoint, got {mid}"
+        );
 
         assert!(!anim.advance(0.10));
         assert!(!anim.is_animating());

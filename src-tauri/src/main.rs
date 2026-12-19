@@ -28,6 +28,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_USER,
 };
 
+use crate::platform::window_shell::{
+    apply_dwm_to_webview_window, resume_webview, try_suspend_webview,
+};
 use gliss_core::config::{
     parse_shortcut, Direction, EdgeDockConfig, ParsedShortcut, ShortcutConfig, ThemeMode,
 };
@@ -41,9 +44,6 @@ use gliss_core::platform::window_shell::{
     DwmShellStyle, PointPx, PopupAnchorRequest, RectPx, SizePx, ToggleAction, WindowCoordinator,
 };
 use gliss_core::platform::z_order_keeper::ZOrderKeeper;
-use crate::platform::window_shell::{
-    apply_dwm_to_webview_window, resume_webview, try_suspend_webview,
-};
 
 const MAIN_WINDOW_LABEL: &str = "main";
 const TRAY_ICON_ID: &str = "gliss-tray";
@@ -572,7 +572,7 @@ impl ShellRuntime {
     }
 
     fn emit_status_warning(&self, message: String) {
-        eprintln!("Gliss warning: {message}");
+        tracing::warn!("{message}");
         let _ = self
             .app
             .emit(EVENT_STATUS_WARNING, StatusWarningPayload { message });
@@ -591,7 +591,8 @@ impl ShellRuntime {
         if let Some(sender) = tx {
             if sender.send(cmd).is_ok() && tid != 0 {
                 // SAFETY: Posts a wake-up message to our dedicated Win32 platform thread.
-                let _ = unsafe { PostThreadMessageW(tid, WM_PLATFORM_COMMAND, WPARAM(0), LPARAM(0)) };
+                let _ =
+                    unsafe { PostThreadMessageW(tid, WM_PLATFORM_COMMAND, WPARAM(0), LPARAM(0)) };
             }
         }
     }
@@ -638,7 +639,11 @@ impl ShellRuntime {
         thread::spawn(move || {
             let cursor = Self::current_cursor();
             let trigger = AnchorTrigger::Cursor { cursor };
-            let ocr_lang = runtime.app.state::<AppState>().config_snapshot().ocr_language;
+            let ocr_lang = runtime
+                .app
+                .state::<AppState>()
+                .config_snapshot()
+                .ocr_language;
             match crate::platform::ocr_win::trigger_snap_ocr_with_lang(Some(&ocr_lang)) {
                 Ok(text) => runtime.open_translate_view(trigger, Some(text), false),
                 Err(err) if err.code == ErrorCode::OcrCancelled => {}
@@ -663,37 +668,37 @@ impl ShellRuntime {
             tauri::async_runtime::spawn(async move {
                 let state = app_handle.state::<AppState>();
                 let cfg = state.config_snapshot();
-                let (tentative_src, tentative_tgt) =
-                    if cfg.source_lang == "auto" {
-                        match gliss_core::translator::lang_detect::suggest_direction(&term, false) {
-                            Some(Direction::IdEn) => ("id", cfg.secondary_target_lang.as_str()),
-                            _ => ("en", cfg.target_lang.as_str()),
-                        }
-                    } else {
-                        (cfg.source_lang.as_str(), cfg.target_lang.as_str())
-                    };
-
-                let optimistic_id = if !state
-                    .wordbook()
-                    .has_word_entry(&term, tentative_src, tentative_tgt)
-                {
-                    if let Ok(entry) = state.save_word_full(
-                        &term,
-                        "...",
-                        None,
-                        None,
-                        Some(tentative_src),
-                        Some(tentative_tgt),
-                        None,
-                    ) {
-                        let _ = app_handle.emit(EVENT_WORD_SAVED, &entry);
-                        Some(entry.id)
-                    } else {
-                        None
+                let (tentative_src, tentative_tgt) = if cfg.source_lang == "auto" {
+                    match gliss_core::translator::lang_detect::suggest_direction(&term, false) {
+                        Some(Direction::IdEn) => ("id", cfg.secondary_target_lang.as_str()),
+                        _ => ("en", cfg.target_lang.as_str()),
                     }
                 } else {
-                    None
+                    (cfg.source_lang.as_str(), cfg.target_lang.as_str())
                 };
+
+                let optimistic_id =
+                    if !state
+                        .wordbook()
+                        .has_word_entry(&term, tentative_src, tentative_tgt)
+                    {
+                        if let Ok(entry) = state.save_word_full(
+                            &term,
+                            "...",
+                            None,
+                            None,
+                            Some(tentative_src),
+                            Some(tentative_tgt),
+                            None,
+                        ) {
+                            let _ = app_handle.emit(EVENT_WORD_SAVED, &entry);
+                            Some(entry.id)
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    };
 
                 let translated = state
                     .translator()
@@ -820,9 +825,8 @@ impl ShellRuntime {
                         Some(dock)
                     }
                     Err(err) => {
-                        runtime.emit_status_warning(format!(
-                            "Could not initialize Edge Dock: {err}"
-                        ));
+                        runtime
+                            .emit_status_warning(format!("Could not initialize Edge Dock: {err}"));
                         None
                     }
                 };
@@ -945,9 +949,7 @@ impl ShellRuntime {
         let capsule = match MiniCapsuleHandle::spawn(cap_tx) {
             Ok(handle) => Arc::new(handle),
             Err(err) => {
-                self.emit_status_warning(format!(
-                    "Selection Mini-Capsule could not start: {err}"
-                ));
+                self.emit_status_warning(format!("Selection Mini-Capsule could not start: {err}"));
                 return;
             }
         };
@@ -1014,12 +1016,8 @@ impl ShellRuntime {
                             anchor,
                             preview_text,
                         } => {
-                            let selection_rect = RectPx::new(
-                                anchor.left,
-                                anchor.top,
-                                anchor.right,
-                                anchor.bottom,
-                            );
+                            let selection_rect =
+                                RectPx::new(anchor.left, anchor.top, anchor.right, anchor.bottom);
                             let trigger = AnchorTrigger::Selection { selection_rect };
                             let rt = Arc::clone(&runtime_for_cap);
                             thread::spawn(move || {
@@ -1030,9 +1028,7 @@ impl ShellRuntime {
                                 };
                                 match extracted {
                                     Ok(text) => rt.open_translate_view(trigger, Some(text), false),
-                                    Err(err)
-                                        if err.code == ErrorCode::ElevatedWindowRestricted =>
-                                    {
+                                    Err(err) if err.code == ErrorCode::ElevatedWindowRestricted => {
                                         rt.open_elevated_notice(trigger);
                                     }
                                     Err(_) => rt.open_translate_view(trigger, None, true),
@@ -1196,9 +1192,7 @@ impl PlatformBridge for ShellRuntime {
             let _ = window.set_always_on_top(pinned);
             if pinned && current_origin.is_none() {
                 if let Ok(pos) = window.outer_position() {
-                    let mut guard = coordinator
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner);
+                    let mut guard = coordinator.lock().unwrap_or_else(PoisonError::into_inner);
                     if guard.is_pinned() && guard.pinned_origin().is_none() {
                         guard.record_user_origin(PointPx::new(pos.x, pos.y));
                     }
@@ -1248,18 +1242,30 @@ impl PlatformBridge for ShellRuntime {
                 new_h.max(1) as u32,
             )));
             if new_y != pos.y {
-                let _ = window.set_position(Position::Physical(PhysicalPosition::new(
-                    pos.x, new_y,
-                )));
+                let _ =
+                    window.set_position(Position::Physical(PhysicalPosition::new(pos.x, new_y)));
             }
         });
     }
 }
 
 fn build_tray_menu(app: &tauri::App) -> tauri::Result<Menu<tauri::Wry>> {
-    let open_translate = MenuItem::with_id(app, MENU_OPEN_TRANSLATE, "Open Translate", true, None::<&str>)?;
-    let open_wordbook = MenuItem::with_id(app, MENU_OPEN_WORDBOOK, "Open Wordbook", true, None::<&str>)?;
-    let toggle_dock = MenuItem::with_id(app, MENU_TOGGLE_EDGE_DOC, "Toggle Edge Dock", true, None::<&str>)?;
+    let open_translate = MenuItem::with_id(
+        app,
+        MENU_OPEN_TRANSLATE,
+        "Open Translate",
+        true,
+        None::<&str>,
+    )?;
+    let open_wordbook =
+        MenuItem::with_id(app, MENU_OPEN_WORDBOOK, "Open Wordbook", true, None::<&str>)?;
+    let toggle_dock = MenuItem::with_id(
+        app,
+        MENU_TOGGLE_EDGE_DOC,
+        "Toggle Edge Dock",
+        true,
+        None::<&str>,
+    )?;
     let open_settings = MenuItem::with_id(app, MENU_SETTINGS, "Settings", true, None::<&str>)?;
     let separator = PredefinedMenuItem::separator(app)?;
     let quit = MenuItem::with_id(app, MENU_QUIT, "Quit", true, None::<&str>)?;
@@ -1353,7 +1359,57 @@ fn setup_system_tray(app: &tauri::App, runtime: &Arc<ShellRuntime>) -> tauri::Re
     Ok(())
 }
 
+fn resolve_log_dir_from(app_data: Option<std::ffi::OsString>) -> Option<std::path::PathBuf> {
+    let base = app_data?;
+    if base.is_empty() {
+        return None;
+    }
+    Some(
+        std::path::PathBuf::from(base)
+            .join(gliss_core::config::CONFIG_DIR_NAME)
+            .join("logs"),
+    )
+}
+
+fn try_build_daily_file_appender(
+    log_dir: &std::path::Path,
+) -> Option<tracing_appender::rolling::RollingFileAppender> {
+    std::fs::create_dir_all(log_dir).ok()?;
+    tracing_appender::rolling::RollingFileAppender::builder()
+        .rotation(tracing_appender::rolling::Rotation::DAILY)
+        .filename_prefix("gliss")
+        .filename_suffix("log")
+        .build(log_dir)
+        .ok()
+}
+
+fn init_tracing() -> Option<tracing_appender::non_blocking::WorkerGuard> {
+    let env_filter = tracing_subscriber::EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
+
+    let appender = resolve_log_dir_from(std::env::var_os("APPDATA"))
+        .and_then(|dir| try_build_daily_file_appender(&dir));
+
+    if let Some(file_appender) = appender {
+        let (non_blocking, guard) = tracing_appender::non_blocking(file_appender);
+        let _ = tracing_subscriber::fmt()
+            .with_env_filter(env_filter)
+            .with_ansi(false)
+            .with_writer(non_blocking)
+            .try_init();
+        return Some(guard);
+    }
+
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(env_filter)
+        .with_writer(std::io::stderr)
+        .try_init();
+    None
+}
+
 fn main() {
+    let _tracing_guard = init_tracing();
+
     let runtime_holder: Arc<Mutex<Option<Arc<ShellRuntime>>>> = Arc::new(Mutex::new(None));
     let runtime_for_setup = Arc::clone(&runtime_holder);
     let runtime_for_events = Arc::clone(&runtime_holder);
@@ -1442,7 +1498,10 @@ fn main() {
         .build(tauri::generate_context!())
         .expect("Gliss failed to build the Tauri application")
         .run(move |_app, event| {
-            if matches!(event, tauri::RunEvent::Exit | tauri::RunEvent::ExitRequested { .. }) {
+            if matches!(
+                event,
+                tauri::RunEvent::Exit | tauri::RunEvent::ExitRequested { .. }
+            ) {
                 if let Some(runtime) = runtime_holder
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)
@@ -1586,5 +1645,27 @@ mod tests {
         assert!(!should_toggle_hide_on_translate_hotkey(false, true));
         assert!(!should_toggle_hide_on_translate_hotkey(true, false));
         assert!(should_toggle_hide_on_translate_hotkey(true, true));
+    }
+
+    #[test]
+    fn tracing_log_dir_resolves_appdata_gliss_logs_and_fails_gracefully() {
+        assert_eq!(resolve_log_dir_from(None), None);
+        assert_eq!(resolve_log_dir_from(Some(std::ffi::OsString::new())), None);
+
+        let base = std::ffi::OsString::from("C:\\Users\\demo\\AppData\\Roaming");
+        assert_eq!(
+            resolve_log_dir_from(Some(base)),
+            Some(
+                std::path::PathBuf::from("C:\\Users\\demo\\AppData\\Roaming")
+                    .join("Gliss")
+                    .join("logs")
+            )
+        );
+
+        let blocker =
+            std::env::temp_dir().join(format!("gliss-tracing-test-{}-blocker", std::process::id()));
+        let _ = std::fs::write(&blocker, b"not a directory");
+        assert!(try_build_daily_file_appender(&blocker.join("logs")).is_none());
+        let _ = std::fs::remove_file(&blocker);
     }
 }

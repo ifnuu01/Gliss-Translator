@@ -32,13 +32,13 @@ use windows::Win32::UI::Shell::{
     Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CreateIconIndirect, CreatePopupMenu, CreateWindowExW, DefWindowProcW,
-    DestroyIcon, DestroyMenu, DestroyWindow, DispatchMessageW, GetCursorPos, GetMessageW,
-    GetWindowLongPtrW, PeekMessageW, PostMessageW, PostThreadMessageW, RegisterClassExW,
-    SetForegroundWindow, SetWindowLongPtrW, TrackPopupMenuEx, TranslateMessage, GWLP_USERDATA,
-    HICON, HMENU, ICONINFO, MF_CHECKED, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, MSG, PM_REMOVE,
-    TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RETURNCMD, WM_DESTROY, WM_HOTKEY, WM_LBUTTONUP, WM_NULL,
-    WM_QUIT, WM_RBUTTONUP, WM_USER, WNDCLASSEXW, WS_POPUP,
+    AppendMenuW, CreateIconIndirect, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon,
+    DestroyMenu, DestroyWindow, DispatchMessageW, GetCursorPos, GetMessageW, GetWindowLongPtrW,
+    PeekMessageW, PostMessageW, PostThreadMessageW, RegisterClassExW, SetForegroundWindow,
+    SetWindowLongPtrW, TrackPopupMenuEx, TranslateMessage, GWLP_USERDATA, HICON, HMENU, ICONINFO,
+    MF_CHECKED, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, MSG, PM_REMOVE, TPM_BOTTOMALIGN,
+    TPM_LEFTALIGN, TPM_RETURNCMD, WM_DESTROY, WM_HOTKEY, WM_LBUTTONUP, WM_NULL, WM_QUIT,
+    WM_RBUTTONUP, WM_USER, WNDCLASSEXW, WS_POPUP,
 };
 
 use gliss_core::config::{DockSide, EdgeDockConfig, ReplyTone};
@@ -243,7 +243,13 @@ impl OwnedTrayIcon {
             cbSize: size_of::<NOTIFYICONDATAW>() as u32,
             hWnd: hwnd,
             uID: TRAY_ICON_UID,
-            uFlags: NIF_MESSAGE | NIF_TIP | if icon.is_some() { NIF_ICON } else { Default::default() },
+            uFlags: NIF_MESSAGE
+                | NIF_TIP
+                | if icon.is_some() {
+                    NIF_ICON
+                } else {
+                    Default::default()
+                },
             uCallbackMessage: WM_TRAY_CALLBACK,
             hIcon: icon.as_ref().map(|i| i.0).unwrap_or_default(),
             ..Default::default()
@@ -348,7 +354,8 @@ impl BridgeInner {
         if let Some(sender) = tx {
             if sender.send(cmd).is_ok() && tid != 0 {
                 // SAFETY: Wakes the dedicated Win32 thread message loop.
-                let _ = unsafe { PostThreadMessageW(tid, WM_PLATFORM_COMMAND, WPARAM(0), LPARAM(0)) };
+                let _ =
+                    unsafe { PostThreadMessageW(tid, WM_PLATFORM_COMMAND, WPARAM(0), LPARAM(0)) };
             }
         }
     }
@@ -729,12 +736,8 @@ impl BridgeInner {
                             anchor,
                             preview_text,
                         } => {
-                            let selection_rect = RectPx::new(
-                                anchor.left,
-                                anchor.top,
-                                anchor.right,
-                                anchor.bottom,
-                            );
+                            let selection_rect =
+                                RectPx::new(anchor.left, anchor.top, anchor.right, anchor.bottom);
                             let trigger = AnchorTrigger::Selection { selection_rect };
                             let inner_rt = Arc::clone(&inner_for_cap);
                             thread::spawn(move || {
@@ -749,10 +752,9 @@ impl BridgeInner {
                                         text: Some(text),
                                         open_empty_notice: false,
                                     }),
-                                    Err(err)
-                                        if err.code == ErrorCode::ElevatedWindowRestricted =>
-                                    {
-                                        inner_rt.emit(NativeShellEvent::OpenElevatedNotice(trigger));
+                                    Err(err) if err.code == ErrorCode::ElevatedWindowRestricted => {
+                                        inner_rt
+                                            .emit(NativeShellEvent::OpenElevatedNotice(trigger));
                                     }
                                     Err(_) => inner_rt.emit(NativeShellEvent::OpenTranslate {
                                         trigger,
@@ -934,13 +936,23 @@ fn show_tray_context_menu(hwnd: HWND, inner: &Arc<BridgeInner>) {
     append_menu_item(menu, MF_SEPARATOR.0, 0, "");
     append_menu_item(
         menu,
-        MF_STRING.0 | if dock_side == DockSide::Left { MF_CHECKED.0 } else { MF_UNCHECKED.0 },
+        MF_STRING.0
+            | if dock_side == DockSide::Left {
+                MF_CHECKED.0
+            } else {
+                MF_UNCHECKED.0
+            },
         ID_TRAY_DOCK_LEFT,
         "Dock Left",
     );
     append_menu_item(
         menu,
-        MF_STRING.0 | if dock_side == DockSide::Right { MF_CHECKED.0 } else { MF_UNCHECKED.0 },
+        MF_STRING.0
+            | if dock_side == DockSide::Right {
+                MF_CHECKED.0
+            } else {
+                MF_UNCHECKED.0
+            },
         ID_TRAY_DOCK_RIGHT,
         "Dock Right",
     );
@@ -1011,7 +1023,8 @@ fn create_monolith_tray_icon() -> Option<OwnedIcon> {
     }
 
     // SAFETY: `bits_ptr` covers `SIZE * SIZE` BGRA u32 pixels.
-    let pixels = unsafe { std::slice::from_raw_parts_mut(bits_ptr as *mut u32, (SIZE * SIZE) as usize) };
+    let pixels =
+        unsafe { std::slice::from_raw_parts_mut(bits_ptr as *mut u32, (SIZE * SIZE) as usize) };
     for y in 0..SIZE {
         for x in 0..SIZE {
             let fx = (x as f32 + 0.5) - 16.0;

@@ -402,6 +402,10 @@ pub struct AppState {
 
 impl AppState {
     #[allow(dead_code)]
+    #[allow(
+        clippy::panic,
+        reason = "temporary until TKT-742-48/52 converts AppState constructors to Result"
+    )]
     pub fn new(store: ConfigStore, initial: AppConfig) -> Self {
         let wordbook = WordbookDb::open_in_memory().unwrap_or_else(|err| {
             panic!("Gliss failed to initialize in-memory wordbook fallback: {err}")
@@ -409,6 +413,10 @@ impl AppState {
         Self::with_wordbook(store, initial, wordbook)
     }
 
+    #[allow(
+        clippy::panic,
+        reason = "temporary until TKT-742-48/52 converts AppState constructors to Result"
+    )]
     fn with_wordbook(store: ConfigStore, initial: AppConfig, wordbook: WordbookDb) -> Self {
         let translator = TranslatorService::new()
             .unwrap_or_else(|err| panic!("Gliss failed to initialize translator service: {err}"));
@@ -426,7 +434,7 @@ impl AppState {
     /// temporary locations on any failure so the app always starts cleanly.
     pub fn from_env() -> Self {
         let store = ConfigStore::from_env().unwrap_or_else(|err| {
-            eprintln!("Gliss: {err}; using a temporary config location");
+            tracing::warn!("Gliss: {err}; using a temporary config location");
             ConfigStore::new(
                 std::env::temp_dir()
                     .join(CONFIG_DIR_NAME)
@@ -434,12 +442,12 @@ impl AppState {
             )
         });
         let wordbook = WordbookDb::from_env().unwrap_or_else(|err| {
-            eprintln!("Gliss: {err}; using a temporary wordbook location");
+            tracing::warn!("Gliss: {err}; using a temporary wordbook location");
             let temp_db = std::env::temp_dir()
                 .join(CONFIG_DIR_NAME)
                 .join(WORDBOOK_FILE_NAME);
             WordbookDb::open(temp_db).unwrap_or_else(|inner| {
-                eprintln!("Gliss: {inner}; falling back to in-memory wordbook");
+                tracing::error!("Gliss: {inner}; falling back to in-memory wordbook");
                 WordbookDb::open_in_memory().expect("in-memory wordbook")
             })
         });
@@ -459,16 +467,16 @@ impl AppState {
     fn load_config_or_default(store: &ConfigStore) -> AppConfig {
         match store.load() {
             Ok(LoadOutcome::RecoveredFromCorrupt(cfg)) => {
-                eprintln!(
-                    "Gliss: {} was unreadable; moved it to {} and loaded defaults",
-                    store.path().display(),
-                    store.corrupt_backup_path().display()
+                tracing::warn!(
+                    path = %store.path().display(),
+                    backup = %store.corrupt_backup_path().display(),
+                    "Gliss config was unreadable; moved to backup and loaded defaults"
                 );
                 cfg
             }
             Ok(outcome) => outcome.into_config(),
             Err(err) => {
-                eprintln!("Gliss: {err}; loading defaults");
+                tracing::warn!("Gliss: {err}; loading defaults");
                 AppConfig::default()
             }
         }
@@ -571,7 +579,10 @@ impl AppState {
         }
     }
 
-    pub async fn translate_request(&self, req: TranslateRequest) -> Result<TranslateResponse, GlissError> {
+    pub async fn translate_request(
+        &self,
+        req: TranslateRequest,
+    ) -> Result<TranslateResponse, GlissError> {
         require_text(&req.text, "Text to translate")?;
         let snapshot = self.config_snapshot();
         let direction_locked = req.direction_locked;
@@ -758,7 +769,10 @@ impl AppState {
         self.wordbook().delete_word(id)
     }
 
-    pub fn get_due_review_cards(&self, limit: Option<usize>) -> Result<DueReviewPayload, GlissError> {
+    pub fn get_due_review_cards(
+        &self,
+        limit: Option<usize>,
+    ) -> Result<DueReviewPayload, GlissError> {
         let clamped_limit = limit.unwrap_or(20).clamp(1, WORDBOOK_QUERY_LIMIT);
         self.wordbook().get_due_review_cards(clamped_limit)
     }
@@ -969,7 +983,10 @@ mod tests {
         ];
         for code in ts_codes {
             let parsed: ErrorCode = serde_json::from_value(json!(code)).expect(code);
-            assert_eq!(serde_json::to_value(parsed).expect("serialize"), json!(code));
+            assert_eq!(
+                serde_json::to_value(parsed).expect("serialize"),
+                json!(code)
+            );
         }
     }
 
@@ -1183,7 +1200,10 @@ mod tests {
         state.notify_set_compact_mode(true);
         state.notify_set_compact_mode(false);
 
-        assert_eq!(bridge.pinned_updates.lock().unwrap().as_slice(), &[true, false]);
+        assert_eq!(
+            bridge.pinned_updates.lock().unwrap().as_slice(),
+            &[true, false]
+        );
         assert_eq!(bridge.dock_updates.lock().unwrap().len(), 1);
         assert_eq!(*bridge.minimize_count.lock().unwrap(), 1);
         assert_eq!(

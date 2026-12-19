@@ -232,10 +232,7 @@ fn is_numeric_literal(token: &str) -> bool {
         .strip_prefix("0x")
         .or_else(|| token.strip_prefix("0X"))
     {
-        return !hex.is_empty()
-            && hex
-                .chars()
-                .all(|ch| ch.is_ascii_hexdigit() || ch == '_');
+        return !hex.is_empty() && hex.chars().all(|ch| ch.is_ascii_hexdigit() || ch == '_');
     }
     if let Some(bin) = token
         .strip_prefix("0b")

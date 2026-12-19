@@ -10,13 +10,11 @@ use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
 use windows::core::{w, PCWSTR};
-use windows::Win32::Foundation::{
-    COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, SIZE, WPARAM,
-};
+use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, SIZE, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, SelectObject, AC_SRC_ALPHA,
-    AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION, DIB_RGB_COLORS, HBITMAP,
-    HDC, HGDIOBJ,
+    AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION, DIB_RGB_COLORS, HBITMAP, HDC,
+    HGDIOBJ,
 };
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -504,7 +502,14 @@ fn dock_shape_sdf(px: f32, py: f32, w: f32, h: f32, shape: DockVisualShape) -> f
 }
 
 /// Ray-casting point-in-polygon test against the Folded Monolith `G` mark in 24x24 coordinates.
-fn point_in_monolith_g(px: f32, py: f32, w: f32, h: f32, shape: DockVisualShape, scale: f32) -> bool {
+fn point_in_monolith_g(
+    px: f32,
+    py: f32,
+    w: f32,
+    h: f32,
+    shape: DockVisualShape,
+    scale: f32,
+) -> bool {
     let mark_box = 20.0 * scale;
     let optical_nudge_x = match shape {
         DockVisualShape::DockedLeft => -scale,
@@ -525,8 +530,7 @@ fn point_in_monolith_g(px: f32, py: f32, w: f32, h: f32, shape: DockVisualShape,
     let mut prev = MONOLITH_G_VERTICES[MONOLITH_G_VERTICES.len() - 1];
     for &(xi, yi) in &MONOLITH_G_VERTICES {
         let (xj, yj) = prev;
-        let crosses =
-            ((yi > gy) != (yj > gy)) && (gx < (xj - xi) * (gy - yi) / (yj - yi) + xi);
+        let crosses = ((yi > gy) != (yj > gy)) && (gx < (xj - xi) * (gy - yi) / (yj - yi) + xi);
         if crosses {
             inside = !inside;
         }
@@ -598,11 +602,8 @@ pub fn rasterize_dock_bgra(
 
             let alpha_u8 = (acc_alpha * INV_SAMPLES * 255.0).round().clamp(0.0, 255.0) as u32;
             // Clamp premultiplied channel <= alpha so UpdateLayeredWindow never overflows.
-            let chan_u8 = (acc_luma * INV_SAMPLES)
-                .round()
-                .clamp(0.0, alpha_u8 as f32) as u32;
-            pixels[iy * dim + ix] =
-                (alpha_u8 << 24) | (chan_u8 << 16) | (chan_u8 << 8) | chan_u8;
+            let chan_u8 = (acc_luma * INV_SAMPLES).round().clamp(0.0, alpha_u8 as f32) as u32;
+            pixels[iy * dim + ix] = (alpha_u8 << 24) | (chan_u8 << 16) | (chan_u8 << 8) | chan_u8;
         }
     }
 
@@ -1094,11 +1095,7 @@ impl EdgeDock {
 
     /// Shows or hides the Edge Dock without stealing focus.
     pub fn set_visible(&self, visible: bool) {
-        let cmd = if visible {
-            SW_SHOWNOACTIVATE
-        } else {
-            SW_HIDE
-        };
+        let cmd = if visible { SW_SHOWNOACTIVATE } else { SW_HIDE };
         // SAFETY: Owned valid HWND.
         unsafe {
             let _ = ShowWindow(self.hwnd.0, cmd);
@@ -1315,15 +1312,13 @@ unsafe extern "system" fn dock_wnd_proc(
                             && state.snap.is_none()
                         {
                             state.is_idle = true;
-                            let base_x =
-                                docked_x_for_side(state.config.side, state.size_px, state.work_area);
-                            let peek = edge_peek_offset(
+                            let base_x = docked_x_for_side(
                                 state.config.side,
-                                true,
-                                true,
-                                false,
-                                state.dpi,
+                                state.size_px,
+                                state.work_area,
                             );
+                            let peek =
+                                edge_peek_offset(state.config.side, true, true, false, state.dpi);
                             state.origin.x = base_x + peek;
                             let _ = SetWindowPos(
                                 hwnd,
@@ -1483,8 +1478,12 @@ mod tests {
 
     #[test]
     fn snap_animation_reaches_target_at_460ms() {
-        let anim =
-            SnapAnimation::new(PointPx::new(800, 400), PointPx::new(0, 400), DockSide::Left, 1000);
+        let anim = SnapAnimation::new(
+            PointPx::new(800, 400),
+            PointPx::new(0, 400),
+            DockSide::Left,
+            1000,
+        );
         let (p0, done0) = anim.sample(1000);
         assert_eq!(p0, PointPx::new(800, 400));
         assert!(!done0);
@@ -1586,9 +1585,7 @@ mod tests {
 
         match across.end_release(2_000, WORK_1080P, 44) {
             PointerReleaseOutcome::Snapped {
-                side,
-                animation,
-                ..
+                side, animation, ..
             } => {
                 assert_eq!(side, DockSide::Left);
                 assert_eq!(animation.target, PointPx::new(0, 400));

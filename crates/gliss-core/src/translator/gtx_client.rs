@@ -121,7 +121,8 @@ impl GtxClient {
         source_lang: &str,
         target_lang: &str,
     ) -> Result<GtxOutput, GlissError> {
-        let url = build_mymemory_url_langs(&self.mymemory_endpoint, text, source_lang, target_lang)?;
+        let url =
+            build_mymemory_url_langs(&self.mymemory_endpoint, text, source_lang, target_lang)?;
         let response = self
             .client
             .get(url)
@@ -430,11 +431,7 @@ fn direction_to_langs(direction: Direction) -> (&'static str, &'static str) {
 }
 
 /// Builds a GTX request URL with `client=gtx`, language pair, `dt=t`, `dt=rm`, `dt=bd`, and `q`.
-pub fn build_gtx_url(
-    endpoint: &str,
-    text: &str,
-    direction: Direction,
-) -> Result<Url, GlissError> {
+pub fn build_gtx_url(endpoint: &str, text: &str, direction: Direction) -> Result<Url, GlissError> {
     let (source_lang, target_lang) = direction_to_langs(direction);
     build_gtx_url_langs(endpoint, text, source_lang, target_lang)
 }
@@ -541,12 +538,14 @@ pub fn build_mymemory_url_langs(
 ) -> Result<Url, GlissError> {
     let langpair = format!("{source_lang}|{target_lang}");
 
-    Url::parse_with_params(endpoint, &[("q", text), ("langpair", langpair.as_str())]).map_err(|err| {
-        GlissError::new(
-            ErrorCode::Config,
-            format!("Invalid MyMemory endpoint URL '{endpoint}': {err}"),
-        )
-    })
+    Url::parse_with_params(endpoint, &[("q", text), ("langpair", langpair.as_str())]).map_err(
+        |err| {
+            GlissError::new(
+                ErrorCode::Config,
+                format!("Invalid MyMemory endpoint URL '{endpoint}': {err}"),
+            )
+        },
+    )
 }
 
 /// Parses MyMemory JSON responses, rejecting non-200 `responseStatus` or empty translations.
@@ -669,11 +668,19 @@ fn extract_lexicon_info(
     if synonyms.len() < MAX_ARRAY_SYNONYMS {
         if let Some(syn_groups) = root.get(11).and_then(Value::as_array) {
             'outer: for group in syn_groups {
-                let Some(entries) = group.as_array().and_then(|g| g.get(1)).and_then(Value::as_array) else {
+                let Some(entries) = group
+                    .as_array()
+                    .and_then(|g| g.get(1))
+                    .and_then(Value::as_array)
+                else {
                     continue;
                 };
                 for syn_bucket in entries {
-                    let Some(words) = syn_bucket.as_array().and_then(|b| b.first()).and_then(Value::as_array) else {
+                    let Some(words) = syn_bucket
+                        .as_array()
+                        .and_then(|b| b.first())
+                        .and_then(Value::as_array)
+                    else {
                         continue;
                     };
                     for word_val in words {
@@ -789,9 +796,7 @@ pub fn parse_dj1_response(payload: &Value, include_lexicon: bool) -> Result<GtxO
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .map(|raw| {
-            normalize_language_code(raw, false).unwrap_or_else(|| raw.to_ascii_lowercase())
-        });
+        .map(|raw| normalize_language_code(raw, false).unwrap_or_else(|| raw.to_ascii_lowercase()));
 
     let part_of_speech = if include_lexicon {
         obj.get("dict")
@@ -929,15 +934,12 @@ pub fn parse_gtx_response(payload: &Value, include_lexicon: bool) -> Result<GtxO
         )
     })?;
 
-    let segments = root
-        .first()
-        .and_then(Value::as_array)
-        .ok_or_else(|| {
-            GlissError::new(
-                ErrorCode::Network,
-                "Google Translate response did not include translation segments.",
-            )
-        })?;
+    let segments = root.first().and_then(Value::as_array).ok_or_else(|| {
+        GlissError::new(
+            ErrorCode::Network,
+            "Google Translate response did not include translation segments.",
+        )
+    })?;
 
     let mut translated = String::new();
     let mut phonetic = None;
@@ -987,9 +989,7 @@ pub fn parse_gtx_response(payload: &Value, include_lexicon: bool) -> Result<GtxO
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .map(|raw| {
-            normalize_language_code(raw, false).unwrap_or_else(|| raw.to_ascii_lowercase())
-        });
+        .map(|raw| normalize_language_code(raw, false).unwrap_or_else(|| raw.to_ascii_lowercase()));
 
     let lexicon = if include_lexicon {
         extract_lexicon_info(root, phonetic.as_deref(), &translated)
@@ -1112,7 +1112,10 @@ pub fn map_http_status(status: StatusCode, provider: &str) -> GlissError {
         ),
         StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => GlissError::new(
             ErrorCode::Network,
-            format!("{provider} rejected authentication (HTTP {}).", status.as_u16()),
+            format!(
+                "{provider} rejected authentication (HTTP {}).",
+                status.as_u16()
+            ),
         ),
         _ => GlissError::new(
             ErrorCode::Network,
@@ -1164,7 +1167,9 @@ fn split_sentences(text: &str) -> Vec<&str> {
 
     while i < bytes.len() {
         let b = bytes[i];
-        if matches!(b, b'.' | b'!' | b'?') && i + 1 < bytes.len() && bytes[i + 1].is_ascii_whitespace()
+        if matches!(b, b'.' | b'!' | b'?')
+            && i + 1 < bytes.len()
+            && bytes[i + 1].is_ascii_whitespace()
         {
             let slice = text[start..=i].trim();
             if !slice.is_empty() {
@@ -1247,8 +1252,8 @@ mod tests {
 
     #[test]
     fn builds_expected_gtx_url_and_query_params() {
-        let url = build_gtx_url(GTX_DEFAULT_ENDPOINT, "hello world", Direction::EnId)
-            .expect("build url");
+        let url =
+            build_gtx_url(GTX_DEFAULT_ENDPOINT, "hello world", Direction::EnId).expect("build url");
         let pairs: Vec<(String, String)> = url
             .query_pairs()
             .map(|(k, v)| (k.into_owned(), v.into_owned()))
@@ -1274,14 +1279,15 @@ mod tests {
                 ["Harap perhatikan.", "Please note.", null, null, 1],
                 [null, null, null, "/ˈkæv.i.æt/"]
             ],
-            [
-                ["noun", ["peringatan", "catatan"], null, "Caveat"]
-            ],
+            [["noun", ["peringatan", "catatan"], null, "Caveat"]],
             "en"
         ]);
 
         let parsed = parse_gtx_response(&body, true).expect("parse gtx");
-        assert_eq!(parsed.translated_text, "Catatan peringatan. Harap perhatikan.");
+        assert_eq!(
+            parsed.translated_text,
+            "Catatan peringatan. Harap perhatikan."
+        );
         assert_eq!(parsed.phonetic.as_deref(), Some("/ˈkæv.i.æt/"));
         assert_eq!(parsed.part_of_speech.as_deref(), Some("noun"));
 
@@ -1492,7 +1498,9 @@ mod tests {
         let headers = server.await.expect("server join");
         assert_eq!(headers.len(), 2);
         assert!(
-            headers[1].to_ascii_lowercase().contains("connection: close"),
+            headers[1]
+                .to_ascii_lowercase()
+                .contains("connection: close"),
             "second attempt must send Connection: close, got: {}",
             headers[1]
         );
@@ -1532,7 +1540,9 @@ mod tests {
 
         let headers = server.await.expect("server join");
         assert_eq!(headers.len(), 2);
-        assert!(headers[1].to_ascii_lowercase().contains("connection: close"));
+        assert!(headers[1]
+            .to_ascii_lowercase()
+            .contains("connection: close"));
     }
 
     #[tokio::test]
@@ -1642,11 +1652,7 @@ mod tests {
         assert!(auto_url.as_str().contains("tl=id"));
 
         let parsed = parse_gtx_response(
-            &serde_json::json!([
-                [["Halo", "こんにちは", null, null, 1]],
-                null,
-                "ja"
-            ]),
+            &serde_json::json!([[["Halo", "こんにちは", null, null, 1]], null, "ja"]),
             false,
         )
         .expect("parse detected");
@@ -1702,9 +1708,17 @@ mod tests {
                 ["catatan", "caveat", null, null, 1],
                 [null, null, null, "/ˈkæv.i.æt/"]
             ],
-            [
-                ["noun", ["warning", "caution", "Warning", "proviso", "stipulation", "rider"]]
-            ],
+            [[
+                "noun",
+                [
+                    "warning",
+                    "caution",
+                    "Warning",
+                    "proviso",
+                    "stipulation",
+                    "rider"
+                ]
+            ]],
             "en",
             null,
             null,
@@ -1715,28 +1729,31 @@ mod tests {
             null,
             null,
             null,
-            [
-                ["noun", [["A formal warning or proviso.", "m1", null]]]
-            ],
-            [
-                [[r#"He added a <b>caveat</b> that it shouldn&#39;t block deploys &amp; builds."#, null, 0, 0]]
-            ]
+            [["noun", [["A formal warning or proviso.", "m1", null]]]],
+            [[[
+                r#"He added a <b>caveat</b> that it shouldn&#39;t block deploys &amp; builds."#,
+                null,
+                0,
+                0
+            ]]]
         ]);
         let parsed = parse_gtx_response(&full_payload, true).expect("parse full lexicon");
         let lex = parsed.lexicon.expect("lexicon populated");
         assert_eq!(lex.romanization.as_deref(), Some("/ˈkæv.i.æt/"));
-        assert_eq!(lex.definition.as_deref(), Some("A formal warning or proviso."));
-        assert_eq!(lex.synonyms, vec!["warning", "caution", "proviso", "stipulation"]);
+        assert_eq!(
+            lex.definition.as_deref(),
+            Some("A formal warning or proviso.")
+        );
+        assert_eq!(
+            lex.synonyms,
+            vec!["warning", "caution", "proviso", "stipulation"]
+        );
         assert_eq!(
             lex.example.as_deref(),
             Some("He added a caveat that it shouldn't block deploys & builds.")
         );
 
-        let minimal_payload = serde_json::json!([
-            [["halo", "hello", null, null, 1]],
-            null,
-            "en"
-        ]);
+        let minimal_payload = serde_json::json!([[["halo", "hello", null, null, 1]], null, "en"]);
         let parsed_min = parse_gtx_response(&minimal_payload, true).expect("parse minimal");
         assert_eq!(parsed_min.lexicon, None);
     }

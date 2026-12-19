@@ -1,19 +1,20 @@
 [package]
 name = "gliss-core"
-version = "0.1.0"
+version = "0.1.2"
 description = "Shared core logic, translation pipeline, SQLite wordbook, and Win32 platform layer for Gliss"
 edition = "2021"
 publish = false
 
 [dependencies]
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
-thiserror = "2"
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
-tokio-util = "0.7"
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "sync", "time"] }
+tokio-util = { workspace = true }
+tracing = { workspace = true }
 reqwest = { version = "0.12", default-features = false, features = ["json", "native-tls"] }
 rusqlite = { version = "0.32", features = ["bundled", "functions"] }
-windows = { version = "0.58", features = [
+windows = { workspace = true, features = [
     "Win32_Foundation",
     "Win32_UI_WindowsAndMessaging",
     "Win32_UI_Accessibility",
@@ -39,3 +40,6 @@ windows = { version = "0.58", features = [
 
 [dev-dependencies]
 tempfile = "3"
+
+[lints]
+workspace = true

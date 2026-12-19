@@ -509,7 +509,8 @@ impl HookThreadState {
             let _ = unsafe { KillTimer(None, self.timer_id) };
         }
         // SAFETY: Thread timer with `HWND = None` posts `WM_TIMER` to this thread's message queue.
-        self.timer_id = unsafe { SetTimer(None, DEBOUNCE_TIMER_ID, SELECTION_DEBOUNCE_MS as u32, None) };
+        self.timer_id =
+            unsafe { SetTimer(None, DEBOUNCE_TIMER_ID, SELECTION_DEBOUNCE_MS as u32, None) };
     }
 
     fn clear_debounce_timer(&mut self) {
@@ -573,13 +574,9 @@ unsafe extern "system" fn win_event_callback(
                 let now_ms = state.now_ms();
                 let anchor = current_cursor_point();
                 let saw_ibeam = is_cursor_ibeam();
-                state.debouncer.on_selection_changed_with_source(
-                    now_ms,
-                    None,
-                    anchor,
-                    saw_ibeam,
-                    true,
-                );
+                state
+                    .debouncer
+                    .on_selection_changed_with_source(now_ms, None, anchor, saw_ibeam, true);
                 state.arm_debounce_timer();
             }
             _ => {}
@@ -752,18 +749,16 @@ impl SelectionHookHandle {
                 while !stop_worker.load(Ordering::Acquire) {
                     // SAFETY: Standard blocking Win32 message retrieval for out-of-context hooks.
                     let status = unsafe {
-                        windows::Win32::UI::WindowsAndMessaging::GetMessageW(
-                            &mut msg, None, 0, 0,
-                        )
+                        windows::Win32::UI::WindowsAndMessaging::GetMessageW(&mut msg, None, 0, 0)
                     };
                     if status.0 <= 0 {
                         break;
                     }
                     if msg.message == WM_TIMER {
                         let is_gesture_tick = HOOK_STATE.with(|slot| {
-                            slot.borrow()
-                                .as_ref()
-                                .is_some_and(|s| s.gesture_timer_id != 0 && msg.wParam.0 == s.gesture_timer_id)
+                            slot.borrow().as_ref().is_some_and(|s| {
+                                s.gesture_timer_id != 0 && msg.wParam.0 == s.gesture_timer_id
+                            })
                         });
                         if is_gesture_tick {
                             poll_pointer_gesture();
@@ -1011,7 +1006,11 @@ mod tests {
         assert!(should_surface_candidate_with_source(None, false, true));
         assert!(!should_surface_candidate_with_source(None, false, false));
         assert!(should_surface_candidate_with_source(None, true, false));
-        assert!(!should_surface_candidate_with_source(Some("   "), false, true));
+        assert!(!should_surface_candidate_with_source(
+            Some("   "),
+            false,
+            true
+        ));
         assert!(should_surface_candidate_with_source(
             Some("Heading text"),
             false,

@@ -336,7 +336,9 @@ pub fn parse_shortcut(spec: &str) -> Result<ParsedShortcut, String> {
     for raw_token in trimmed.split('+') {
         let token = raw_token.trim();
         if token.is_empty() {
-            return Err(format!("Invalid empty key segment in shortcut '{trimmed}'."));
+            return Err(format!(
+                "Invalid empty key segment in shortcut '{trimmed}'."
+            ));
         }
         let lower = token.to_ascii_lowercase();
         match lower.as_str() {
@@ -350,9 +352,8 @@ pub fn parse_shortcut(spec: &str) -> Result<ParsedShortcut, String> {
                         "Shortcut '{trimmed}' must contain exactly one primary key."
                     ));
                 }
-                let parsed_key = parse_primary_vk(&lower).ok_or_else(|| {
-                    format!("Unsupported key '{token}' in shortcut '{trimmed}'.")
-                })?;
+                let parsed_key = parse_primary_vk(&lower)
+                    .ok_or_else(|| format!("Unsupported key '{token}' in shortcut '{trimmed}'."))?;
                 primary = Some(parsed_key);
             }
         }
@@ -524,12 +525,12 @@ impl Default for AppConfig {
 
 impl AppConfig {
     pub fn sanitized(&self) -> Self {
-        let source_lang = normalize_language_code(&self.source_lang, true)
-            .unwrap_or_else(default_source_lang);
+        let source_lang =
+            normalize_language_code(&self.source_lang, true).unwrap_or_else(default_source_lang);
         let secondary_target_lang = normalize_language_code(&self.secondary_target_lang, false)
             .unwrap_or_else(default_secondary_target_lang);
-        let mut target_lang = normalize_language_code(&self.target_lang, false)
-            .unwrap_or_else(default_target_lang);
+        let mut target_lang =
+            normalize_language_code(&self.target_lang, false).unwrap_or_else(default_target_lang);
 
         if source_lang != "auto" && source_lang == target_lang {
             target_lang = if secondary_target_lang != source_lang {
@@ -873,7 +874,10 @@ mod tests {
     fn dock_y_ratio_is_clamped_on_load_and_save() {
         assert!(approx_eq(clamp_dock_y_ratio(-1.0), DOCK_Y_RATIO_MIN));
         assert!(approx_eq(clamp_dock_y_ratio(3.0), DOCK_Y_RATIO_MAX));
-        assert!(approx_eq(clamp_dock_y_ratio(f64::NAN), DOCK_Y_RATIO_DEFAULT));
+        assert!(approx_eq(
+            clamp_dock_y_ratio(f64::NAN),
+            DOCK_Y_RATIO_DEFAULT
+        ));
 
         let dir = tempfile::tempdir().expect("tempdir");
         let store = store_in(&dir);
@@ -895,7 +899,10 @@ mod tests {
             Some("config.json.tmp")
         );
         assert_eq!(
-            store.corrupt_backup_path().file_name().and_then(|n| n.to_str()),
+            store
+                .corrupt_backup_path()
+                .file_name()
+                .and_then(|n| n.to_str()),
             Some("config.json.corrupt")
         );
     }
@@ -921,9 +928,18 @@ mod tests {
         assert_eq!(fn_key.vk, 0x78);
         assert_eq!(fn_key.canonical_label(), "Alt+Shift+F9");
 
-        assert!(parse_shortcut("Q").is_err(), "bare key without modifier must fail");
-        assert!(parse_shortcut("Alt+UnknownKey").is_err(), "unknown key must fail");
-        assert!(parse_shortcut("Alt+Q+W").is_err(), "multiple primary keys must fail");
+        assert!(
+            parse_shortcut("Q").is_err(),
+            "bare key without modifier must fail"
+        );
+        assert!(
+            parse_shortcut("Alt+UnknownKey").is_err(),
+            "unknown key must fail"
+        );
+        assert!(
+            parse_shortcut("Alt+Q+W").is_err(),
+            "multiple primary keys must fail"
+        );
 
         assert!(ShortcutConfig::default().validate().is_ok());
 
@@ -941,7 +957,10 @@ mod tests {
             normalize_language_code("ZH_hans", true).as_deref(),
             Some("zh-CN")
         );
-        assert_eq!(normalize_language_code("en-US", false).as_deref(), Some("en"));
+        assert_eq!(
+            normalize_language_code("en-US", false).as_deref(),
+            Some("en")
+        );
         assert_eq!(normalize_language_code("auto", false), None);
         assert!(is_supported_source_lang("auto"));
         assert!(!is_supported_target_lang("auto"));
@@ -965,7 +984,10 @@ mod tests {
         assert_eq!(cfg.target_lang, "id");
         assert_eq!(cfg.secondary_target_lang, "zh-CN");
         assert_eq!(cfg.ocr_language, "auto");
-        assert_eq!(cfg.recent_languages, vec!["ja", "en", "fr", "es", "de", "ko"]);
+        assert_eq!(
+            cfg.recent_languages,
+            vec!["ja", "en", "fr", "es", "de", "ko"]
+        );
         assert!(cfg.custom_glossary.is_empty());
     }
 

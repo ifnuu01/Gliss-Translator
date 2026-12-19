@@ -429,7 +429,15 @@ impl CapsuleStateMachine {
 }
 
 /// Signed distance to a rounded rectangle centered at `(cx, cy)` with half-extents `(hx, hy)` and corner radius `r`.
-fn sdf_rounded_rect(px: f32, py: f32, left: f32, top: f32, right: f32, bottom: f32, radius: f32) -> f32 {
+fn sdf_rounded_rect(
+    px: f32,
+    py: f32,
+    left: f32,
+    top: f32,
+    right: f32,
+    bottom: f32,
+    radius: f32,
+) -> f32 {
     let cx = (left + right) * 0.5;
     let cy = (top + bottom) * 0.5;
     let hx = ((right - left) * 0.5).max(0.0);
@@ -1419,8 +1427,7 @@ impl MiniCapsuleHandle {
                 // SAFETY: Registering the window class (returns 0 if already registered in this process).
                 let _ = unsafe { RegisterClassExW(&wc) };
 
-                let ex_style =
-                    WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
+                let ex_style = WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
                 // SAFETY: Creating hidden non-activating topmost layered window.
                 let hwnd = match unsafe {
                     CreateWindowExW(

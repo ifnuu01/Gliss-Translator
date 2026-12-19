@@ -26,8 +26,11 @@ use crate::views::translate::{shimmer_alpha, OutputScrollMetrics};
 pub const WORDBOOK_PAGE_SIZE: usize = 25;
 pub const WORDBOOK_SEARCH_DEBOUNCE_MS: u64 = 120;
 pub const INFINITE_SCROLL_THRESHOLD_PX: f32 = 140.0;
-pub const DATE_BUCKET_ORDER: [DateBucket; 3] =
-    [DateBucket::Today, DateBucket::Yesterday, DateBucket::Earlier];
+pub const DATE_BUCKET_ORDER: [DateBucket; 3] = [
+    DateBucket::Today,
+    DateBucket::Yesterday,
+    DateBucket::Earlier,
+];
 
 pub const WORDBOOK_FILTER_OPTIONS: [(WordbookFilter, &str); 2] = [
     (WordbookFilter::All, "All"),
@@ -202,8 +205,7 @@ fn skeleton_card<'a>(p: RaycastPalette, shimmer_phase: f32, index: usize) -> Ele
 }
 
 pub fn view<'a>(p: RaycastPalette, props: WordbookViewProps<'a>) -> Element<'a, Message> {
-    let has_active_filter =
-        !props.query.trim().is_empty() || props.filter == WordbookFilter::Today;
+    let has_active_filter = !props.query.trim().is_empty() || props.filter == WordbookFilter::Today;
 
     // 1. Full-width borderless search bar directly under the header divider.
     let search_input = text_input("Search saved words...", props.query)
@@ -230,9 +232,7 @@ pub fn view<'a>(p: RaycastPalette, props: WordbookViewProps<'a>) -> Element<'a, 
         );
     }
 
-    let search_bar = container(search_row)
-        .padding([9, 18])
-        .width(Length::Fill);
+    let search_bar = container(search_row).padding([9, 18]).width(Length::Fill);
 
     let mut root = Column::new()
         .width(Length::Fill)
@@ -598,9 +598,7 @@ pub fn view_delete_modal<'a>(
             let noun = if count == 1 { "word" } else { "words" };
             (
                 format!("Delete {count} saved {noun}?"),
-                format!(
-                    "{count} selected {noun} will be permanently removed from your wordbook."
-                ),
+                format!("{count} selected {noun} will be permanently removed from your wordbook."),
             )
         }
     };
@@ -646,15 +644,19 @@ pub fn view_delete_modal<'a>(
             column![
                 text(title).size(14.5).color(p.text_primary),
                 text(description).size(12.5).color(p.text_muted),
-                row![horizontal_space().width(Length::Fill), cancel_btn, delete_btn]
-                    .spacing(8)
-                    .align_y(Vertical::Center)
-                    .padding(Padding {
-                        top: 4.0,
-                        right: 0.0,
-                        bottom: 0.0,
-                        left: 0.0,
-                    }),
+                row![
+                    horizontal_space().width(Length::Fill),
+                    cancel_btn,
+                    delete_btn
+                ]
+                .spacing(8)
+                .align_y(Vertical::Center)
+                .padding(Padding {
+                    top: 4.0,
+                    right: 0.0,
+                    bottom: 0.0,
+                    left: 0.0,
+                }),
             ]
             .spacing(8)
             .width(Length::Fill),
@@ -745,10 +747,30 @@ mod tests {
             content_height: 1200.0,
             viewport_height: 300.0,
         };
-        assert!(should_trigger_infinite_scroll(true, false, false, near_bottom));
-        assert!(!should_trigger_infinite_scroll(false, false, false, near_bottom));
-        assert!(!should_trigger_infinite_scroll(true, true, false, near_bottom));
-        assert!(!should_trigger_infinite_scroll(true, false, true, near_bottom));
+        assert!(should_trigger_infinite_scroll(
+            true,
+            false,
+            false,
+            near_bottom
+        ));
+        assert!(!should_trigger_infinite_scroll(
+            false,
+            false,
+            false,
+            near_bottom
+        ));
+        assert!(!should_trigger_infinite_scroll(
+            true,
+            true,
+            false,
+            near_bottom
+        ));
+        assert!(!should_trigger_infinite_scroll(
+            true,
+            false,
+            true,
+            near_bottom
+        ));
 
         let mid_scroll = OutputScrollMetrics {
             abs_y: 200.0,
@@ -756,7 +778,9 @@ mod tests {
             content_height: 1200.0,
             viewport_height: 300.0,
         };
-        assert!(!should_trigger_infinite_scroll(true, false, false, mid_scroll));
+        assert!(!should_trigger_infinite_scroll(
+            true, false, false, mid_scroll
+        ));
 
         let non_overflowing = OutputScrollMetrics {
             abs_y: 0.0,
@@ -764,7 +788,12 @@ mod tests {
             content_height: 220.0,
             viewport_height: 300.0,
         };
-        assert!(!should_trigger_infinite_scroll(true, false, false, non_overflowing));
+        assert!(!should_trigger_infinite_scroll(
+            true,
+            false,
+            false,
+            non_overflowing
+        ));
         assert!(should_attach_wordbook_scroll_listener(true, false, false));
         assert!(!should_attach_wordbook_scroll_listener(false, false, false));
         assert!(!should_attach_wordbook_scroll_listener(true, true, false));
@@ -806,7 +835,11 @@ mod tests {
         let buckets: Vec<DateBucket> = grouped.into_iter().map(|(b, _)| b).collect();
         assert_eq!(
             buckets,
-            vec![DateBucket::Today, DateBucket::Yesterday, DateBucket::Earlier]
+            vec![
+                DateBucket::Today,
+                DateBucket::Yesterday,
+                DateBucket::Earlier
+            ]
         );
     }
 

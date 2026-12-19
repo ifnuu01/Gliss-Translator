@@ -456,9 +456,8 @@ mod tests {
             model: "gpt-4o-mini".to_owned(),
             api_key: "sk-test".to_owned(),
         };
-        let req =
-            prepare_request("Halo tim", Direction::IdEn, ReplyTone::Casual, &cfg, true)
-                .expect("prepare openai");
+        let req = prepare_request("Halo tim", Direction::IdEn, ReplyTone::Casual, &cfg, true)
+            .expect("prepare openai");
         assert_eq!(req.url, "https://api.openai.com/v1/chat/completions");
         assert_eq!(req.bearer_token.as_deref(), Some("sk-test"));
         assert_eq!(req.body["model"], "gpt-4o-mini");
@@ -524,9 +523,14 @@ mod tests {
             model: "llama3.2".to_owned(),
             api_key: String::new(),
         };
-        let req =
-            prepare_request("Cek log dulu", Direction::IdEn, ReplyTone::Casual, &cfg, false)
-                .expect("prepare ollama");
+        let req = prepare_request(
+            "Cek log dulu",
+            Direction::IdEn,
+            ReplyTone::Casual,
+            &cfg,
+            false,
+        )
+        .expect("prepare ollama");
         assert_eq!(req.url, "http://localhost:11434/api/chat");
         assert_eq!(req.bearer_token, None);
         assert_eq!(req.body["stream"], false);
@@ -548,9 +552,15 @@ mod tests {
             api_key: String::new(),
         };
         assert_eq!(
-            prepare_request("hello", Direction::EnId, ReplyTone::Casual, &remote_openai, true)
-                .expect_err("must require key")
-                .code,
+            prepare_request(
+                "hello",
+                Direction::EnId,
+                ReplyTone::Casual,
+                &remote_openai,
+                true
+            )
+            .expect_err("must require key")
+            .code,
             ErrorCode::Config
         );
 
@@ -558,10 +568,14 @@ mod tests {
             endpoint: "http://localhost:1234/v1".to_owned(),
             ..remote_openai
         };
-        assert!(
-            prepare_request("hello", Direction::EnId, ReplyTone::Casual, &local_openai, true)
-                .is_ok()
-        );
+        assert!(prepare_request(
+            "hello",
+            Direction::EnId,
+            ReplyTone::Casual,
+            &local_openai,
+            true
+        )
+        .is_ok());
     }
 
     #[test]

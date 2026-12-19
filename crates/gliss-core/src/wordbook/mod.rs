@@ -7,6 +7,4 @@
 #[allow(dead_code)]
 pub mod db;
 
-pub use db::{
-    WordbookDb, DEFAULT_WORDBOOK_PAGE_SIZE, WORDBOOK_FILE_NAME, WORDBOOK_QUERY_LIMIT,
-};
+pub use db::{WordbookDb, DEFAULT_WORDBOOK_PAGE_SIZE, WORDBOOK_FILE_NAME, WORDBOOK_QUERY_LIMIT};

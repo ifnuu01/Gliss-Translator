@@ -22,16 +22,14 @@ use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
 use windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture;
 use windows::Win32::UI::WindowsAndMessaging::{
     BringWindowToTop, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect,
-    GetWindowThreadProcessId, SendMessageW, SetForegroundWindow, SetWindowLongPtrW,
-    SetWindowPos, ShowWindow, GWL_EXSTYLE, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTLEFT,
-    HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, HWND_NOTOPMOST, HWND_TOPMOST, SWP_FRAMECHANGED,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_SHOW, WM_NCLBUTTONDOWN,
-    WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
+    GetWindowThreadProcessId, SendMessageW, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos,
+    ShowWindow, GWL_EXSTYLE, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTLEFT, HTRIGHT, HTTOP,
+    HTTOPLEFT, HTTOPRIGHT, HWND_NOTOPMOST, HWND_TOPMOST, SWP_FRAMECHANGED, SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_SHOW, WM_NCLBUTTONDOWN, WS_EX_APPWINDOW,
+    WS_EX_TOOLWINDOW,
 };
 
-use gliss_core::config::{
-    AppConfig, Direction, DockSide, ReplyTone, ShortcutConfig, ThemeMode,
-};
+use gliss_core::config::{AppConfig, Direction, DockSide, ReplyTone, ShortcutConfig, ThemeMode};
 use gliss_core::ipc::{
     AppState, ErrorCode, GlissError, TranslateRequest, TranslateResponse, WordEntry,
     WordbookFilter, WordbookPayload,
@@ -83,10 +81,8 @@ const MAX_ANIM_DT_SECS: f32 = 0.05;
 const RESIZE_EDGE_PX: f32 = 5.0;
 const RESIZE_CORNER_PX: f32 = 10.0;
 
-const TONE_OPTIONS: [(ReplyTone, &str); 2] = [
-    (ReplyTone::Casual, "Casual"),
-    (ReplyTone::Formal, "Formal"),
-];
+const TONE_OPTIONS: [(ReplyTone, &str); 2] =
+    [(ReplyTone::Casual, "Casual"), (ReplyTone::Formal, "Formal")];
 
 static BRIDGE_EVENTS_RX: OnceLock<Mutex<Option<UnboundedReceiver<NativeShellEvent>>>> =
     OnceLock::new();
@@ -404,9 +400,8 @@ impl GlissNativeApp {
 
     pub fn subscription(&self) -> Subscription<Message> {
         let win_sub = window::events().map(|(_id, event)| Message::WindowEventOccurred(event));
-        let key_sub = keyboard::on_key_press(|key, modifiers| {
-            Some(Message::KeyPressed(key, modifiers))
-        });
+        let key_sub =
+            keyboard::on_key_press(|key, modifiers| Some(Message::KeyPressed(key, modifiers)));
         let mod_sub = iced::event::listen_with(|event, _status, _id| match event {
             iced::Event::Keyboard(keyboard::Event::ModifiersChanged(mods)) => {
                 Some(Message::ModifiersChanged(mods))
@@ -646,7 +641,11 @@ impl GlissNativeApp {
             Message::AnimationFrame(now) => {
                 let dt = self
                     .last_anim_instant
-                    .map(|prev| now.duration_since(prev).as_secs_f32().clamp(0.0, MAX_ANIM_DT_SECS))
+                    .map(|prev| {
+                        now.duration_since(prev)
+                            .as_secs_f32()
+                            .clamp(0.0, MAX_ANIM_DT_SECS)
+                    })
                     .unwrap_or(0.0);
                 self.last_anim_instant = Some(now);
 
@@ -693,11 +692,8 @@ impl GlissNativeApp {
             }
             Message::SaveCurrentWord => {
                 let selection = self.source_content.selection();
-                let maybe_term = extract_save_term(
-                    &self.source_text,
-                    selection.as_deref(),
-                    MAX_SAVE_TERM_CHARS,
-                );
+                let maybe_term =
+                    extract_save_term(&self.source_text, selection.as_deref(), MAX_SAVE_TERM_CHARS);
                 if let Some(term) = maybe_term {
                     if !self.translated_text.trim().is_empty() {
                         match self.state.save_word_checked(
@@ -735,7 +731,8 @@ impl GlissNativeApp {
                 let seq = self.wordbook_search_seq;
                 return Task::perform(
                     async move {
-                        tokio::time::sleep(Duration::from_millis(WORDBOOK_SEARCH_DEBOUNCE_MS)).await;
+                        tokio::time::sleep(Duration::from_millis(WORDBOOK_SEARCH_DEBOUNCE_MS))
+                            .await;
                         seq
                     },
                     Message::WordbookSearchDebounceTick,
@@ -785,7 +782,8 @@ impl GlissNativeApp {
                 match result {
                     Ok(payload) => {
                         if append {
-                            let added = dedup_append_entries(&mut self.wordbook_items, payload.items);
+                            let added =
+                                dedup_append_entries(&mut self.wordbook_items, payload.items);
                             self.wordbook_total = payload.total_count;
                             self.wordbook_has_more = added > 0 && payload.has_more;
                         } else {
@@ -849,7 +847,11 @@ impl GlissNativeApp {
                                 let result = state.delete_word_checked(id);
                                 (id, term, result)
                             },
-                            |(id, term, result)| Message::WordbookSingleDeleted { id, term, result },
+                            |(id, term, result)| Message::WordbookSingleDeleted {
+                                id,
+                                term,
+                                result,
+                            },
                         );
                     }
                     DeleteConfirmTarget::Bulk { ids } => {
@@ -902,7 +904,8 @@ impl GlissNativeApp {
                         let noun = if deleted_count == 1 { "word" } else { "words" };
                         self.wordbook_status = Some(format!("Deleted {deleted_count} {noun}"));
                         self.wordbook_error = None;
-                        if self.wordbook_items.len() < WORDBOOK_PAGE_SIZE && self.wordbook_has_more {
+                        if self.wordbook_items.len() < WORDBOOK_PAGE_SIZE && self.wordbook_has_more
+                        {
                             return self.load_more_wordbook();
                         }
                     }
@@ -919,7 +922,8 @@ impl GlissNativeApp {
             }
             Message::SettingsToggleOpenAtLogin => {
                 self.config.open_at_login = !self.config.open_at_login;
-                self.anim_open_at_login.set_target(self.config.open_at_login);
+                self.anim_open_at_login
+                    .set_target(self.config.open_at_login);
                 let msg = if self.config.open_at_login {
                     "Open at Login enabled"
                 } else {
@@ -1130,7 +1134,9 @@ impl GlissNativeApp {
                     self.apply_native_hide();
                 }
             }
-            keyboard::Key::Character(ref ch) if modifiers.control() && ch.eq_ignore_ascii_case("s") => {
+            keyboard::Key::Character(ref ch)
+                if modifiers.control() && ch.eq_ignore_ascii_case("s") =>
+            {
                 if self.view == ActiveView::Translate {
                     return self.update(Message::SaveCurrentWord);
                 }
@@ -1256,9 +1262,7 @@ impl GlissNativeApp {
         let query = self.wordbook_query.clone();
         let filter = self.wordbook_filter;
         Task::perform(
-            async move {
-                state.query_wordbook_page(&query, filter, Some(WORDBOOK_PAGE_SIZE), Some(0))
-            },
+            async move { state.query_wordbook_page(&query, filter, Some(WORDBOOK_PAGE_SIZE), Some(0)) },
             move |result| Message::WordbookLoaded {
                 req_seq,
                 append: false,
@@ -1280,12 +1284,7 @@ impl GlissNativeApp {
 
         Task::perform(
             async move {
-                state.query_wordbook_page(
-                    &query,
-                    filter,
-                    Some(WORDBOOK_PAGE_SIZE),
-                    Some(offset),
-                )
+                state.query_wordbook_page(&query, filter, Some(WORDBOOK_PAGE_SIZE), Some(offset))
             },
             move |result| Message::WordbookLoaded {
                 req_seq,
@@ -1465,8 +1464,9 @@ impl GlissNativeApp {
                 0
             };
             let cur_tid = GetCurrentThreadId();
-            let attached =
-                fg_tid != 0 && fg_tid != cur_tid && AttachThreadInput(cur_tid, fg_tid, true).as_bool();
+            let attached = fg_tid != 0
+                && fg_tid != cur_tid
+                && AttachThreadInput(cur_tid, fg_tid, true).as_bool();
             let _ = SetForegroundWindow(hwnd);
             if attached {
                 let _ = AttachThreadInput(cur_tid, fg_tid, false);
@@ -1728,9 +1728,13 @@ impl GlissNativeApp {
             .padding(2)
             .style(ghost_button_style(p))
             .on_press(Message::HideWindow),
-            container(text("Minimize to Edge Dock").size(11.5).color(p.text_primary))
-                .padding([4, 9])
-                .style(tooltip_style(p)),
+            container(
+                text("Minimize to Edge Dock")
+                    .size(11.5)
+                    .color(p.text_primary),
+            )
+            .padding([4, 9])
+            .style(tooltip_style(p)),
             tooltip::Position::Bottom,
         )
         .gap(6);
@@ -2024,7 +2028,9 @@ impl GlissNativeApp {
                     .height(30)
                     .padding(0)
                     .style(ghost_button_style(p));
-                    if !self.source_text.trim().is_empty() && !self.translated_text.trim().is_empty() {
+                    if !self.source_text.trim().is_empty()
+                        && !self.translated_text.trim().is_empty()
+                    {
                         save_btn = save_btn.on_press(Message::SaveCurrentWord);
                     }
 
@@ -2047,7 +2053,9 @@ impl GlissNativeApp {
                 button(
                     container(
                         row![
-                            text("Start Typing (ID to EN)").size(12.5).color(p.text_primary),
+                            text("Start Typing (ID to EN)")
+                                .size(12.5)
+                                .color(p.text_primary),
                             return_keycap(p),
                         ]
                         .spacing(6)
@@ -2139,7 +2147,10 @@ fn bridge_event_stream() -> impl iced::futures::Stream<Item = NativeShellEvent> 
             return;
         };
         while let Some(event) = rx.recv().await {
-            if iced::futures::SinkExt::send(&mut output, event).await.is_err() {
+            if iced::futures::SinkExt::send(&mut output, event)
+                .await
+                .is_err()
+            {
                 break;
             }
         }

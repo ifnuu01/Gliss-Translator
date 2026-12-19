@@ -504,8 +504,10 @@ impl TranslatorService {
             ));
         }
 
-        let norm_src = normalize_language_code(source_lang, true).unwrap_or_else(|| "auto".to_owned());
-        let norm_tgt = normalize_language_code(target_lang, false).unwrap_or_else(|| "en".to_owned());
+        let norm_src =
+            normalize_language_code(source_lang, true).unwrap_or_else(|| "auto".to_owned());
+        let norm_tgt =
+            normalize_language_code(target_lang, false).unwrap_or_else(|| "en".to_owned());
         let cache_key = TranslationCacheKey::for_langs(
             ai_config,
             &norm_src,
@@ -647,7 +649,10 @@ impl TranslatorService {
         }
 
         let protected = if req.tech_safe {
-            Some(tech_shield::protect_tokens_with_glossary(&cleaned, custom_glossary))
+            Some(tech_shield::protect_tokens_with_glossary(
+                &cleaned,
+                custom_glossary,
+            ))
         } else {
             None
         };
@@ -1056,7 +1061,9 @@ impl TranslatorService {
         ai_config: &AiProviderConfig,
     ) -> Result<ProviderTranslation, GlissError> {
         match ai_config.provider {
-            TranslationProvider::Gtx => Ok(self.gtx.translate_langs(&payload, &src, &tgt).await?.into()),
+            TranslationProvider::Gtx => {
+                Ok(self.gtx.translate_langs(&payload, &src, &tgt).await?.into())
+            }
             TranslationProvider::OpenaiCompatible
             | TranslationProvider::Gemini
             | TranslationProvider::Ollama => {
@@ -1350,7 +1357,10 @@ mod tests {
             .await
             .expect("ok");
 
-        assert_eq!(seen_dirs.lock().expect("lock").as_slice(), &[Direction::EnId]);
+        assert_eq!(
+            seen_dirs.lock().expect("lock").as_slice(),
+            &[Direction::EnId]
+        );
         assert_eq!(resp.detected_direction, Some(Direction::EnId));
     }
 
@@ -1422,9 +1432,15 @@ mod tests {
             .await
             .expect("ok");
 
-        assert_eq!(seen_dirs.lock().expect("lock").as_slice(), &[Direction::IdEn]);
+        assert_eq!(
+            seen_dirs.lock().expect("lock").as_slice(),
+            &[Direction::IdEn]
+        );
         assert_eq!(resp.detected_direction, None);
-        assert_eq!(resp.translated_text, "Existing contracts remain fully compatible.");
+        assert_eq!(
+            resp.translated_text,
+            "Existing contracts remain fully compatible."
+        );
     }
 
     #[tokio::test]
@@ -1513,8 +1529,14 @@ mod tests {
             .expect("formal ok");
 
         assert_eq!(calls.load(AtomicOrdering::SeqCst), 1);
-        assert_eq!(casual_resp.translated_text, "Hey, I can't check this issue.");
-        assert_eq!(formal_resp.translated_text, "Hello, I cannot review this issue.");
+        assert_eq!(
+            casual_resp.translated_text,
+            "Hey, I can't check this issue."
+        );
+        assert_eq!(
+            formal_resp.translated_text,
+            "Hello, I cannot review this issue."
+        );
         assert_ne!(casual_resp.translated_text, formal_resp.translated_text);
     }
 
@@ -1544,20 +1566,10 @@ mod tests {
 
         assert_eq!(cache.len(), MAX_TRANSLATION_CACHE_ENTRIES);
 
-        let oldest_key = TranslationCacheKey::new(
-            &cfg,
-            Direction::EnId,
-            true,
-            "phrase-0",
-            ReplyTone::Casual,
-        );
-        let second_key = TranslationCacheKey::new(
-            &cfg,
-            Direction::EnId,
-            true,
-            "phrase-1",
-            ReplyTone::Casual,
-        );
+        let oldest_key =
+            TranslationCacheKey::new(&cfg, Direction::EnId, true, "phrase-0", ReplyTone::Casual);
+        let second_key =
+            TranslationCacheKey::new(&cfg, Direction::EnId, true, "phrase-1", ReplyTone::Casual);
         let newest_key = TranslationCacheKey::new(
             &cfg,
             Direction::EnId,
@@ -1580,20 +1592,10 @@ mod tests {
     #[test]
     fn cache_key_separates_llm_tone_model_and_endpoint_while_sharing_gtx_tone() {
         let gtx_cfg = AiProviderConfig::default();
-        let gtx_casual = TranslationCacheKey::new(
-            &gtx_cfg,
-            Direction::IdEn,
-            true,
-            "halo",
-            ReplyTone::Casual,
-        );
-        let gtx_formal = TranslationCacheKey::new(
-            &gtx_cfg,
-            Direction::IdEn,
-            true,
-            "halo",
-            ReplyTone::Formal,
-        );
+        let gtx_casual =
+            TranslationCacheKey::new(&gtx_cfg, Direction::IdEn, true, "halo", ReplyTone::Casual);
+        let gtx_formal =
+            TranslationCacheKey::new(&gtx_cfg, Direction::IdEn, true, "halo", ReplyTone::Formal);
         assert_eq!(gtx_casual, gtx_formal);
 
         let gemini_cfg = AiProviderConfig {
@@ -1689,7 +1691,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn inspect_single_word_does_not_cancel_inflight_translation_and_custom_glossary_applies() {
+    async fn inspect_single_word_does_not_cancel_inflight_translation_and_custom_glossary_applies()
+    {
         let service = TranslatorService::new().expect("service");
         let cfg = AiProviderConfig::default();
 

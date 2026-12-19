@@ -211,10 +211,7 @@ pub fn get_config(state: State<'_, AppState>) -> AppConfig {
 }
 
 #[tauri::command]
-pub fn save_config(
-    state: State<'_, AppState>,
-    config: AppConfig,
-) -> Result<AppConfig, GlissError> {
+pub fn save_config(state: State<'_, AppState>, config: AppConfig) -> Result<AppConfig, GlissError> {
     state.save_config_with_sync(&config)
 }
 

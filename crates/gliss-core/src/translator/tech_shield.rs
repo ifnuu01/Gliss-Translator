@@ -25,7 +25,9 @@ const DEV_GLOSSARY_TERMS: &[&str] = &[
     "payload",
 ];
 
-const URL_SCHEMES: &[&str] = &["https://", "http://", "wss://", "ws://", "ftp://", "file://"];
+const URL_SCHEMES: &[&str] = &[
+    "https://", "http://", "wss://", "ws://", "ftp://", "file://",
+];
 
 const PATH_EXTENSIONS: &[&str] = &[
     ".rs", ".ts", ".tsx", ".js", ".jsx", ".json", ".toml", ".md", ".html", ".css", ".sql", ".db",
@@ -209,8 +211,7 @@ pub fn protect_tokens_with_glossary(text: &str, custom_glossary: &[GlossaryRule]
         }
 
         // 6a. User custom glossary rules (longest-first, overrides built-in glossary).
-        if let Some((end, replacement)) =
-            scan_custom_glossary_term(text, i, prev, &prepared_rules)
+        if let Some((end, replacement)) = scan_custom_glossary_term(text, i, prev, &prepared_rules)
         {
             push_placeholder(&mut masked, &mut tokens, &prefix, &replacement);
             i = end;
@@ -294,9 +295,7 @@ pub fn strip_tech_tokens(text: &str) -> String {
     let mut i = 0;
 
     while i < bytes.len() {
-        if let Some((end, _)) =
-            match_placeholder(&protected.masked_text, i, &protected.prefix)
-        {
+        if let Some((end, _)) = match_placeholder(&protected.masked_text, i, &protected.prefix) {
             out.push(' ');
             i = end;
             continue;
@@ -465,9 +464,8 @@ fn scan_file_path(text: &str, start: usize) -> Option<usize> {
         return None;
     }
 
-    let is_windows_drive = bytes[0].is_ascii_alphabetic()
-        && bytes[1] == b':'
-        && matches!(bytes[2], b'\\' | b'/');
+    let is_windows_drive =
+        bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && matches!(bytes[2], b'\\' | b'/');
     let is_env_path = bytes[0] == b'%' && rest[1..].find('%').is_some_and(|p| p >= 2);
     let is_explicit_prefix = rest.starts_with("./")
         || rest.starts_with("../")
@@ -478,7 +476,12 @@ fn scan_file_path(text: &str, start: usize) -> Option<usize> {
 
     let mut end = start;
     for ch in rest.chars() {
-        if ch.is_whitespace() || matches!(ch, '"' | '\'' | '<' | '>' | '(' | ')' | '[' | ']' | '{' | '}') {
+        if ch.is_whitespace()
+            || matches!(
+                ch,
+                '"' | '\'' | '<' | '>' | '(' | ')' | '[' | ']' | '{' | '}'
+            )
+        {
             break;
         }
         if !ch.is_ascii() {
@@ -501,7 +504,10 @@ fn scan_file_path(text: &str, start: usize) -> Option<usize> {
         return Some(end);
     }
 
-    let slash_count = candidate.bytes().filter(|&b| b == b'/' || b == b'\\').count();
+    let slash_count = candidate
+        .bytes()
+        .filter(|&b| b == b'/' || b == b'\\')
+        .count();
     if slash_count == 0 {
         return None;
     }
@@ -509,10 +515,7 @@ fn scan_file_path(text: &str, start: usize) -> Option<usize> {
     // Require at least two path separators or a known file extension so prose like "and/or" is not masked.
     let lower = candidate.to_ascii_lowercase();
     let has_known_ext = PATH_EXTENSIONS.iter().any(|ext| lower.ends_with(ext));
-    if (is_unix_abs && (slash_count >= 2 || has_known_ext))
-        || slash_count >= 2
-        || has_known_ext
-    {
+    if (is_unix_abs && (slash_count >= 2 || has_known_ext)) || slash_count >= 2 || has_known_ext {
         return Some(end);
     }
 
@@ -630,9 +633,7 @@ fn is_technical_identifier(token: &str) -> bool {
     // snake_case or SCREAMING_SNAKE (must have an underscore and at least one ASCII letter).
     if token.contains('_') {
         let has_alpha = token.bytes().any(|b| b.is_ascii_alphabetic());
-        let has_inner_underscore = token
-            .trim_matches('_')
-            .contains('_');
+        let has_inner_underscore = token.trim_matches('_').contains('_');
         return has_alpha && (has_inner_underscore || token.starts_with('_'));
     }
 
@@ -666,7 +667,10 @@ fn trim_trailing_sentence_punct(text: &str, start: usize, mut end: usize) -> usi
     let bytes = text.as_bytes();
     while end > start {
         let last = bytes[end - 1];
-        if matches!(last, b'.' | b',' | b';' | b':' | b'!' | b'?' | b')' | b']' | b'}') {
+        if matches!(
+            last,
+            b'.' | b',' | b';' | b':' | b'!' | b'?' | b')' | b']' | b'}'
+        ) {
             end -= 1;
         } else {
             break;
@@ -795,12 +799,16 @@ mod tests {
         let input = "Literal <__GL_0__> appears beside webhook and camelCase.";
         let protected = protect_tokens(input);
         assert_ne!(protected.prefix, DEFAULT_PREFIX);
-        assert!(protected.masked_text.contains(&format!("<{}0__>", protected.prefix)));
+        assert!(protected
+            .masked_text
+            .contains(&format!("<{}0__>", protected.prefix)));
         assert!(!protected.masked_text.contains("<__GL_0__>"));
         assert!(protected.tokens.contains(&"webhook".to_owned()));
         assert!(protected.tokens.contains(&"camelCase".to_owned()));
 
-        let simulated = protected.masked_text.replace("appears beside", "muncul di samping");
+        let simulated = protected
+            .masked_text
+            .replace("appears beside", "muncul di samping");
         let restored = restore_tokens(&simulated, &protected);
         assert_eq!(
             restored,
@@ -851,7 +859,8 @@ mod tests {
 
     #[test]
     fn strips_tech_tokens_cleanly_for_language_detection() {
-        let stripped = strip_tech_tokens("Tolong cek `retry_handler` di https://api.dev/v1 segera.");
+        let stripped =
+            strip_tech_tokens("Tolong cek `retry_handler` di https://api.dev/v1 segera.");
         assert!(!stripped.contains("retry_handler"));
         assert!(!stripped.contains("https://"));
         assert!(stripped.contains("Tolong cek"));
