@@ -875,7 +875,10 @@ impl Drop for OwnedFont {
 
 /// Renders anti-aliased text onto a scratch black DIB and alpha-blends it with premultiplied BGRA
 /// into `dst_bgra`, avoiding GDI's alpha-zeroing artifact on `UpdateLayeredWindow` surfaces.
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "internal Win32 GDI text rasterization helper taking distinct target buffer and font geometry arguments"
+)]
 fn draw_premultiplied_text(
     dst_bgra: &mut [u8],
     dst_w: i32,

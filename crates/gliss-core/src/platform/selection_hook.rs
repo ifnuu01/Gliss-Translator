@@ -162,7 +162,6 @@ impl SelectionDebouncer {
     }
 
     /// Returns `Some((anchor, saw_ibeam))` once at least `debounce_ms` has elapsed.
-    #[allow(dead_code)]
     pub fn poll_ready_with_ibeam(&mut self, now_ms: u64) -> Option<(SelectionPoint, bool)> {
         self.poll_ready_with_source(now_ms)
             .map(|(_, pt, saw_ibeam, _)| (pt, saw_ibeam))
@@ -328,7 +327,6 @@ impl PointerSelectionGesture {
 
 /// Expands a cursor coordinate vertically by `+/-16` DIP (scaled by monitor `dpi`) so the
 /// Selection Mini-Capsule still clears the highlighted text line when UIA bounding rect is absent.
-#[allow(dead_code)]
 pub fn padded_cursor_anchor(pt: SelectionPoint, dpi: u32) -> ScreenRect {
     let pad = scale_dip(CURSOR_ANCHOR_HALF_HEIGHT_DIP, dpi).max(1);
     ScreenRect {

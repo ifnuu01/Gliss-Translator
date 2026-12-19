@@ -16,7 +16,7 @@ use iced::widget::{
 use iced::window::{self, raw_window_handle::RawWindowHandle};
 use iced::{Element, Length, Size, Subscription, Task, Theme};
 use tokio::runtime::Handle as TokioHandle;
-use tokio::sync::mpsc::UnboundedReceiver;
+use tokio::sync::mpsc::Receiver;
 use windows::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
 use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
 use windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture;
@@ -84,11 +84,10 @@ const RESIZE_CORNER_PX: f32 = 10.0;
 const TONE_OPTIONS: [(ReplyTone, &str); 2] =
     [(ReplyTone::Casual, "Casual"), (ReplyTone::Formal, "Formal")];
 
-static BRIDGE_EVENTS_RX: OnceLock<Mutex<Option<UnboundedReceiver<NativeShellEvent>>>> =
-    OnceLock::new();
+static BRIDGE_EVENTS_RX: OnceLock<Mutex<Option<Receiver<NativeShellEvent>>>> = OnceLock::new();
 
 /// Stores the single-consumer bridge event stream before `iced::application` starts.
-pub fn install_bridge_receiver(rx: UnboundedReceiver<NativeShellEvent>) {
+pub fn install_bridge_receiver(rx: Receiver<NativeShellEvent>) {
     let cell = BRIDGE_EVENTS_RX.get_or_init(|| Mutex::new(None));
     *cell.lock().unwrap_or_else(PoisonError::into_inner) = Some(rx);
 }
@@ -260,25 +259,38 @@ pub struct GlissNativeApp {
     settings_status: Option<String>,
 }
 
-fn shared_tokio_handle() -> TokioHandle {
+/// Returns the ambient Tokio runtime handle if called inside an executor; otherwise lazily builds
+/// a fallback runtime without panicking (Iced runs `bootstrap` on the winit thread before entering
+/// its Tokio runtime).
+fn try_shared_tokio_handle() -> Option<TokioHandle> {
     if let Ok(handle) = TokioHandle::try_current() {
-        return handle;
+        return Some(handle);
     }
-    static FALLBACK_RT: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
+    static FALLBACK_RT: OnceLock<Option<tokio::runtime::Runtime>> = OnceLock::new();
     FALLBACK_RT
         .get_or_init(|| {
-            tokio::runtime::Builder::new_multi_thread()
+            match tokio::runtime::Builder::new_multi_thread()
                 .enable_all()
                 .build()
-                .expect("tokio runtime")
+            {
+                Ok(rt) => Some(rt),
+                Err(err) => {
+                    tracing::error!(
+                        error = %err,
+                        "Failed to build fallback Tokio runtime for gliss-native"
+                    );
+                    None
+                }
+            }
         })
-        .handle()
-        .clone()
+        .as_ref()
+        .map(tokio::runtime::Runtime::handle)
+        .cloned()
 }
 
 impl GlissNativeApp {
     pub fn bootstrap() -> (Self, Task<Message>) {
-        let tokio = shared_tokio_handle();
+        let tokio = try_shared_tokio_handle();
         let state = Arc::new(AppState::from_env());
         let (bridge, rx) = Win32Bridge::start(Arc::clone(&state), tokio);
         state.attach_bridge(Arc::clone(&bridge) as Arc<dyn gliss_core::ipc::PlatformBridge>);

@@ -106,7 +106,10 @@ impl LlmClient {
         .await
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "public provider call carrying distinct language, tone, config, secret override, and placeholder flag arguments"
+    )]
     pub async fn translate_with_tone_langs_with_secret(
         &self,
         text: &str,

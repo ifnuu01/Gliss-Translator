@@ -283,6 +283,26 @@ impl EdgeDockConfig {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ShortcutError {
+    #[error("Shortcut cannot be empty.")]
+    Empty,
+    #[error("Invalid empty key segment in shortcut '{spec}'.")]
+    EmptySegment { spec: String },
+    #[error("Shortcut '{spec}' must contain exactly one primary key.")]
+    MultiplePrimaryKeys { spec: String },
+    #[error("Unsupported key '{token}' in shortcut '{spec}'.")]
+    UnsupportedKey { token: String, spec: String },
+    #[error(
+        "Shortcut '{spec}' must include at least one modifier key (Ctrl, Alt, Shift, or Win)."
+    )]
+    MissingModifier { spec: String },
+    #[error("Shortcut '{spec}' is missing a primary key (for example Q, W, or F8).")]
+    MissingPrimaryKey { spec: String },
+    #[error("Global shortcuts must use distinct key combinations.")]
+    DuplicateBinding,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParsedShortcut {
     pub ctrl: bool,
@@ -321,10 +341,10 @@ impl ParsedShortcut {
 ///
 /// Requires at least one modifier key (`Ctrl`, `Alt`, `Shift`, `Win`) and exactly one primary key
 /// (`A..=Z`, `0..=9`, `F1..=F12`, or `Space`).
-pub fn parse_shortcut(spec: &str) -> Result<ParsedShortcut, String> {
+pub fn parse_shortcut(spec: &str) -> Result<ParsedShortcut, ShortcutError> {
     let trimmed = spec.trim();
     if trimmed.is_empty() {
-        return Err("Shortcut cannot be empty.".to_owned());
+        return Err(ShortcutError::Empty);
     }
 
     let mut ctrl = false;
@@ -336,9 +356,9 @@ pub fn parse_shortcut(spec: &str) -> Result<ParsedShortcut, String> {
     for raw_token in trimmed.split('+') {
         let token = raw_token.trim();
         if token.is_empty() {
-            return Err(format!(
-                "Invalid empty key segment in shortcut '{trimmed}'."
-            ));
+            return Err(ShortcutError::EmptySegment {
+                spec: trimmed.to_owned(),
+            });
         }
         let lower = token.to_ascii_lowercase();
         match lower.as_str() {
@@ -348,25 +368,28 @@ pub fn parse_shortcut(spec: &str) -> Result<ParsedShortcut, String> {
             "win" | "meta" | "super" => win = true,
             _ => {
                 if primary.is_some() {
-                    return Err(format!(
-                        "Shortcut '{trimmed}' must contain exactly one primary key."
-                    ));
+                    return Err(ShortcutError::MultiplePrimaryKeys {
+                        spec: trimmed.to_owned(),
+                    });
                 }
-                let parsed_key = parse_primary_vk(&lower)
-                    .ok_or_else(|| format!("Unsupported key '{token}' in shortcut '{trimmed}'."))?;
+                let parsed_key =
+                    parse_primary_vk(&lower).ok_or_else(|| ShortcutError::UnsupportedKey {
+                        token: token.to_owned(),
+                        spec: trimmed.to_owned(),
+                    })?;
                 primary = Some(parsed_key);
             }
         }
     }
 
     if !(ctrl || alt || shift || win) {
-        return Err(format!(
-            "Shortcut '{trimmed}' must include at least one modifier key (Ctrl, Alt, Shift, or Win)."
-        ));
+        return Err(ShortcutError::MissingModifier {
+            spec: trimmed.to_owned(),
+        });
     }
 
-    let (vk, key_label) = primary.ok_or_else(|| {
-        format!("Shortcut '{trimmed}' is missing a primary key (for example Q, W, or F8).")
+    let (vk, key_label) = primary.ok_or_else(|| ShortcutError::MissingPrimaryKey {
+        spec: trimmed.to_owned(),
     })?;
 
     Ok(ParsedShortcut {
@@ -424,7 +447,7 @@ impl Default for ShortcutConfig {
 
 impl ShortcutConfig {
     /// Validates all three shortcut strings and rejects duplicate key combinations.
-    pub fn validate(&self) -> Result<(), String> {
+    pub fn validate(&self) -> Result<(), ShortcutError> {
         let ts = parse_shortcut(&self.translate_selection)?;
         let ow = parse_shortcut(&self.open_wordbook)?;
         let ocr = parse_shortcut(&self.snap_ocr)?;
@@ -433,7 +456,7 @@ impl ShortcutConfig {
             || ts.binding_tuple() == ocr.binding_tuple()
             || ow.binding_tuple() == ocr.binding_tuple()
         {
-            return Err("Global shortcuts must use distinct key combinations.".to_owned());
+            return Err(ShortcutError::DuplicateBinding);
         }
         Ok(())
     }
@@ -853,11 +876,19 @@ mod tests {
     fn save_then_load_round_trips_and_leaves_no_tmp_file() {
         let dir = tempfile::tempdir().expect("tempdir");
         let store = store_in(&dir);
-        let mut cfg = AppConfig::default();
-        cfg.theme = ThemeMode::Light;
-        cfg.open_at_login = true;
-        cfg.edge_dock.side = DockSide::Left;
-        cfg.ai_provider.provider = TranslationProvider::OpenaiCompatible;
+        let cfg = AppConfig {
+            theme: ThemeMode::Light,
+            open_at_login: true,
+            edge_dock: EdgeDockConfig {
+                side: DockSide::Left,
+                ..EdgeDockConfig::default()
+            },
+            ai_provider: AiProviderConfig {
+                provider: TranslationProvider::OpenaiCompatible,
+                ..AiProviderConfig::default()
+            },
+            ..AppConfig::default()
+        };
 
         let saved = store.save(&cfg).expect("save");
         assert_eq!(saved, cfg);
@@ -870,8 +901,10 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let store = store_in(&dir);
         store.save(&AppConfig::default()).expect("first save");
-        let mut next = AppConfig::default();
-        next.tech_safe = false;
+        let next = AppConfig {
+            tech_safe: false,
+            ..AppConfig::default()
+        };
         store.save(&next).expect("second save");
         assert_eq!(store.load().expect("load").into_config(), next);
     }
@@ -933,8 +966,13 @@ mod tests {
 
         let dir = tempfile::tempdir().expect("tempdir");
         let store = store_in(&dir);
-        let mut cfg = AppConfig::default();
-        cfg.edge_dock.y_ratio = 1.5;
+        let cfg = AppConfig {
+            edge_dock: EdgeDockConfig {
+                y_ratio: 1.5,
+                ..EdgeDockConfig::default()
+            },
+            ..AppConfig::default()
+        };
         let saved = store.save(&cfg).expect("save");
         assert!(approx_eq(saved.edge_dock.y_ratio, DOCK_Y_RATIO_MAX));
 
@@ -980,17 +1018,42 @@ mod tests {
         assert_eq!(fn_key.vk, 0x78);
         assert_eq!(fn_key.canonical_label(), "Alt+Shift+F9");
 
-        assert!(
-            parse_shortcut("Q").is_err(),
-            "bare key without modifier must fail"
+        assert_eq!(parse_shortcut("   "), Err(ShortcutError::Empty));
+        assert_eq!(
+            parse_shortcut("Alt++Q"),
+            Err(ShortcutError::EmptySegment {
+                spec: "Alt++Q".to_owned()
+            })
         );
-        assert!(
-            parse_shortcut("Alt+UnknownKey").is_err(),
-            "unknown key must fail"
+        let bare = parse_shortcut("Q").expect_err("bare key without modifier must fail");
+        assert_eq!(
+            bare,
+            ShortcutError::MissingModifier {
+                spec: "Q".to_owned()
+            }
         );
-        assert!(
-            parse_shortcut("Alt+Q+W").is_err(),
-            "multiple primary keys must fail"
+        assert_eq!(
+            bare.to_string(),
+            "Shortcut 'Q' must include at least one modifier key (Ctrl, Alt, Shift, or Win)."
+        );
+        assert_eq!(
+            parse_shortcut("Alt+UnknownKey"),
+            Err(ShortcutError::UnsupportedKey {
+                token: "UnknownKey".to_owned(),
+                spec: "Alt+UnknownKey".to_owned(),
+            })
+        );
+        assert_eq!(
+            parse_shortcut("Alt+Q+W"),
+            Err(ShortcutError::MultiplePrimaryKeys {
+                spec: "Alt+Q+W".to_owned()
+            })
+        );
+        assert_eq!(
+            parse_shortcut("Ctrl+Alt"),
+            Err(ShortcutError::MissingPrimaryKey {
+                spec: "Ctrl+Alt".to_owned()
+            })
         );
 
         assert!(ShortcutConfig::default().validate().is_ok());
@@ -1000,7 +1063,12 @@ mod tests {
             open_wordbook: "alt + q".to_owned(),
             snap_ocr: "Alt+Shift+Q".to_owned(),
         };
-        assert!(dup.validate().is_err());
+        let dup_err = dup.validate().expect_err("duplicate bindings must fail");
+        assert_eq!(dup_err, ShortcutError::DuplicateBinding);
+        assert_eq!(
+            dup_err.to_string(),
+            "Global shortcuts must use distinct key combinations."
+        );
     }
 
     #[test]

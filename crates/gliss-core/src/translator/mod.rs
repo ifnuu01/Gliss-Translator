@@ -1,14 +1,10 @@
 //! Async translation pipeline, Tech-Safe token shield, language detection, and request
 //! cancellation registry.
 
-#[allow(dead_code)]
 pub mod gtx_client;
 pub mod lang_detect;
-#[allow(dead_code)]
 pub mod llm_client;
-#[allow(dead_code)]
 pub mod sanitizer;
-#[allow(dead_code)]
 pub mod tech_shield;
 pub mod tone_style;
 
@@ -126,7 +122,6 @@ impl CancellationRegistry {
     }
 
     /// Cancels whatever request is currently active, returning its `req_id` if one existed.
-    #[allow(dead_code)]
     pub fn cancel_active(&self) -> Option<u64> {
         let mut guard = self.active.lock().unwrap_or_else(PoisonError::into_inner);
         let active = guard.take()?;
@@ -135,7 +130,6 @@ impl CancellationRegistry {
     }
 
     /// Returns the currently active `req_id`, if any.
-    #[allow(dead_code)]
     pub fn active_req_id(&self) -> Option<u64> {
         let guard = self.active.lock().unwrap_or_else(PoisonError::into_inner);
         guard.as_ref().map(|entry| entry.req_id)
@@ -194,7 +188,7 @@ pub struct TranslationCacheKey {
 }
 
 impl TranslationCacheKey {
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     fn new(
         ai_config: &AiProviderConfig,
         direction: Direction,
@@ -299,12 +293,10 @@ impl TranslationCache {
         self.entries.insert(key, value);
     }
 
-    #[allow(dead_code)]
     pub fn len(&self) -> usize {
         self.entries.len()
     }
 
-    #[allow(dead_code)]
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
@@ -372,7 +364,6 @@ impl TranslatorService {
         store.get_secret(AI_API_KEY_ACCOUNT)
     }
 
-    #[allow(dead_code)]
     pub fn registry(&self) -> &CancellationRegistry {
         &self.registry
     }
@@ -614,7 +605,6 @@ impl TranslatorService {
 
     /// Executes the deterministic pipeline with an injected async provider runner using default
     /// GTX provider cache semantics.
-    #[allow(dead_code)]
     pub async fn translate_with_runner<F, Fut>(
         &self,
         req: TranslateRequest,
@@ -968,7 +958,10 @@ impl TranslatorService {
 
     /// Runs a background translation (e.g. from the Mini-Capsule `Save Word` button) without
     /// registering in [`CancellationRegistry`], so it never cancels or gets cancelled by `TranslateView`.
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "public multi-language background translation API used by src-tauri"
+    )]
     pub async fn translate_background(
         &self,
         text: &str,

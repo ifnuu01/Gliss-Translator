@@ -16,7 +16,10 @@ use iced::{Color, Element};
 const RASTER_PX: u32 = 32;
 const SUBPIXELS: usize = 4;
 
-#[allow(dead_code)]
+#[allow(
+    dead_code,
+    reason = "complete icon catalog mirrored across WebView and native editions"
+)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum IconKind {
     LogoG,
@@ -40,7 +43,10 @@ pub enum IconKind {
 }
 
 impl IconKind {
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg_attr(
+        not(test),
+        allow(dead_code, reason = "test exhaustion list for all 18 rasterized icons")
+    )]
     pub const ALL: [IconKind; 18] = [
         Self::LogoG,
         Self::Swap,

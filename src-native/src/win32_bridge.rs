@@ -16,7 +16,8 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::thread::{self, JoinHandle};
 
 use tokio::runtime::Handle as TokioHandle;
-use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
+use tokio::sync::mpsc::error::TrySendError;
+use tokio::sync::mpsc::{self as tokio_mpsc, Receiver, Sender as TokioSender};
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
@@ -26,7 +27,8 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    RegisterHotKey, UnregisterHotKey, HOT_KEY_MODIFIERS, MOD_ALT, MOD_NOREPEAT, MOD_SHIFT,
+    RegisterHotKey, UnregisterHotKey, HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT,
+    MOD_SHIFT, MOD_WIN,
 };
 use windows::Win32::UI::Shell::{
     Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW,
@@ -41,8 +43,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_RBUTTONUP, WM_USER, WNDCLASSEXW, WS_POPUP,
 };
 
-use gliss_core::config::{DockSide, EdgeDockConfig, ReplyTone};
-use gliss_core::ipc::{AppState, ErrorCode, PlatformBridge, TranslateRequest};
+use gliss_core::config::{
+    parse_shortcut, DockSide, EdgeDockConfig, ParsedShortcut, ReplyTone, ShortcutConfig,
+};
+use gliss_core::ipc::{AppState, ErrorCode, GlissError, PlatformBridge, TranslateRequest};
 use gliss_core::platform::edge_dock::{EdgeDock, EdgeDockEvent};
 use gliss_core::platform::extractor::extract_selected_text;
 use gliss_core::platform::mini_capsule::{CapsuleAction, DismissReason, MiniCapsuleHandle};
@@ -51,12 +55,12 @@ use gliss_core::platform::selection_hook::{SelectionHookEvent, SelectionHookHand
 use gliss_core::platform::window_shell::{AnchorTrigger, PointPx, RectPx};
 use gliss_core::platform::z_order_keeper::ZOrderKeeper;
 
+/// Bounded capacity for events emitted from Win32 background threads to the Iced UI thread.
+pub const BRIDGE_EVENT_CHANNEL_CAPACITY: usize = 256;
+
 const HOTKEY_TRANSLATE_SELECTION: i32 = 1;
 const HOTKEY_OPEN_WORDBOOK: i32 = 2;
 const HOTKEY_SNAP_OCR: i32 = 3;
-
-const VK_Q: u32 = 0x51;
-const VK_W: u32 = 0x57;
 
 const WM_PLATFORM_COMMAND: u32 = WM_USER + 101;
 const WM_TRAY_CALLBACK: u32 = WM_USER + 102;
@@ -116,6 +120,7 @@ pub enum NativeShellEvent {
 #[derive(Debug, Clone)]
 pub enum BridgeCommand {
     UpdateEdgeDock(EdgeDockConfig),
+    UpdateShortcuts(ShortcutConfig),
     TriggerSnapOcr,
     Shutdown,
 }
@@ -127,8 +132,8 @@ pub struct Win32Bridge {
 
 struct BridgeInner {
     state: Arc<AppState>,
-    tokio: TokioHandle,
-    events_tx: UnboundedSender<NativeShellEvent>,
+    tokio: Option<TokioHandle>,
+    events_tx: TokioSender<NativeShellEvent>,
     last_dock_rect: Mutex<Option<RectPx>>,
     platform_tid: Mutex<u32>,
     platform_tx: Mutex<Option<Sender<BridgeCommand>>>,
@@ -141,9 +146,10 @@ struct BridgeInner {
 impl Win32Bridge {
     pub fn start(
         state: Arc<AppState>,
-        tokio: TokioHandle,
-    ) -> (Arc<Self>, UnboundedReceiver<NativeShellEvent>) {
-        let (events_tx, events_rx) = unbounded_channel::<NativeShellEvent>();
+        tokio: Option<TokioHandle>,
+    ) -> (Arc<Self>, Receiver<NativeShellEvent>) {
+        let (events_tx, events_rx) =
+            tokio_mpsc::channel::<NativeShellEvent>(BRIDGE_EVENT_CHANNEL_CAPACITY);
         let inner = Arc::new(BridgeInner {
             state,
             tokio,
@@ -193,6 +199,10 @@ impl PlatformBridge for Win32Bridge {
     fn on_theme_changed(&self, _theme: gliss_core::config::ThemeMode) {}
 
     fn on_set_compact_mode(&self, _compact: bool) {}
+
+    fn on_shortcuts_updated(&self, shortcuts: &ShortcutConfig) {
+        self.send(BridgeCommand::UpdateShortcuts(shortcuts.clone()));
+    }
 }
 
 struct OwnedHotKey {
@@ -200,12 +210,120 @@ struct OwnedHotKey {
 }
 
 impl OwnedHotKey {
-    fn register(id: i32, modifiers: HOT_KEY_MODIFIERS, vk: u32) -> Result<Self, String> {
+    fn register(id: i32, modifiers: HOT_KEY_MODIFIERS, vk: u32) -> Result<Self, GlissError> {
         // SAFETY: Registers a thread-level hotkey without low-level keyboard hooks.
         unsafe { RegisterHotKey(None, id, modifiers, vk) }
             .map(|()| Self { id })
-            .map_err(|err| format!("Hotkey registration failed: {err}"))
+            .map_err(|err| {
+                GlissError::new(
+                    ErrorCode::Platform,
+                    format!("Hotkey registration failed: {err}"),
+                )
+            })
     }
+}
+
+pub(crate) fn to_win32_hotkey(parsed: &ParsedShortcut) -> (HOT_KEY_MODIFIERS, u32) {
+    let mut mods = MOD_NOREPEAT;
+    if parsed.ctrl {
+        mods |= MOD_CONTROL;
+    }
+    if parsed.alt {
+        mods |= MOD_ALT;
+    }
+    if parsed.shift {
+        mods |= MOD_SHIFT;
+    }
+    if parsed.win {
+        mods |= MOD_WIN;
+    }
+    (mods, parsed.vk)
+}
+
+struct RegisteredHotkeySlot {
+    spec: String,
+    _guard: Option<OwnedHotKey>,
+}
+
+fn register_hotkey_slot(
+    id: i32,
+    action_label: &str,
+    spec: &str,
+    fallback_spec: Option<&str>,
+    inner: &BridgeInner,
+) -> RegisteredHotkeySlot {
+    match parse_shortcut(spec) {
+        Ok(parsed) => {
+            let (mods, vk) = to_win32_hotkey(&parsed);
+            match OwnedHotKey::register(id, mods, vk) {
+                Ok(guard) => {
+                    return RegisteredHotkeySlot {
+                        spec: parsed.canonical_label(),
+                        _guard: Some(guard),
+                    };
+                }
+                Err(err) => {
+                    inner.emit_warning(format!(
+                        "Global shortcut {action_label} ({}) is already in use by another application ({}).",
+                        parsed.canonical_label(),
+                        err.message
+                    ));
+                }
+            }
+        }
+        Err(err) => {
+            inner.emit_warning(format!("Invalid global shortcut for {action_label}: {err}"));
+        }
+    }
+
+    if let Some(fallback) = fallback_spec {
+        if fallback != spec {
+            if let Ok(parsed_fb) = parse_shortcut(fallback) {
+                let (mods, vk) = to_win32_hotkey(&parsed_fb);
+                if let Ok(guard) = OwnedHotKey::register(id, mods, vk) {
+                    return RegisteredHotkeySlot {
+                        spec: parsed_fb.canonical_label(),
+                        _guard: Some(guard),
+                    };
+                }
+            }
+        }
+    }
+
+    RegisteredHotkeySlot {
+        spec: spec.to_owned(),
+        _guard: None,
+    }
+}
+
+fn register_all_hotkeys(
+    shortcuts: &ShortcutConfig,
+    fallback: &ShortcutConfig,
+    inner: &BridgeInner,
+) -> [RegisteredHotkeySlot; 3] {
+    [
+        register_hotkey_slot(
+            HOTKEY_TRANSLATE_SELECTION,
+            "Translate Selection",
+            &shortcuts.translate_selection,
+            Some(&fallback.translate_selection),
+            inner,
+        ),
+        register_hotkey_slot(
+            HOTKEY_OPEN_WORDBOOK,
+            "Open Wordbook",
+            &shortcuts.open_wordbook,
+            Some(&fallback.open_wordbook),
+            inner,
+        ),
+        register_hotkey_slot(
+            HOTKEY_SNAP_OCR,
+            "Snap OCR",
+            &shortcuts.snap_ocr,
+            Some(&fallback.snap_ocr),
+            inner,
+        ),
+    ]
 }
 
 impl Drop for OwnedHotKey {
@@ -333,11 +451,17 @@ impl BridgeInner {
     }
 
     fn emit(&self, event: NativeShellEvent) {
-        let _ = self.events_tx.send(event);
+        if let Err(TrySendError::Full(dropped)) = self.events_tx.try_send(event) {
+            tracing::debug!(
+                event = ?dropped,
+                capacity = BRIDGE_EVENT_CHANNEL_CAPACITY,
+                "Native shell event channel full; dropping burst event to avoid blocking Win32 thread"
+            );
+        }
     }
 
     fn emit_warning(&self, message: String) {
-        eprintln!("Gliss warning: {message}");
+        tracing::warn!(warning = %message, "Gliss native bridge warning");
         self.emit(NativeShellEvent::StatusWarning(message));
     }
 
@@ -415,8 +539,15 @@ impl BridgeInner {
                 return;
             };
 
+            let Some(tokio_handle) = inner.tokio.clone() else {
+                inner.emit_warning(
+                    "Background async runtime is unavailable; cannot save word silently."
+                        .to_owned(),
+                );
+                return;
+            };
             let inner_for_async = Arc::clone(&inner);
-            inner.tokio.spawn(async move {
+            tokio_handle.spawn(async move {
                 let cfg = inner_for_async.state.config_snapshot();
                 let req = TranslateRequest {
                     req_id: 0,
@@ -496,7 +627,9 @@ impl BridgeInner {
 
     fn start_platform_shell_thread(self: &Arc<Self>) {
         let inner = Arc::clone(self);
-        let initial_dock = self.state.config_snapshot().edge_dock;
+        let initial_cfg = self.state.config_snapshot();
+        let initial_dock = initial_cfg.edge_dock;
+        let initial_shortcuts = initial_cfg.shortcuts;
         let (cmd_tx, cmd_rx) = mpsc::channel::<BridgeCommand>();
         *self
             .platform_tx
@@ -517,26 +650,9 @@ impl BridgeInner {
                 // SAFETY: Ensures Win32 thread message queue exists before registering hotkeys.
                 let _ = unsafe { PeekMessageW(&mut init_msg, None, 0, 0, PM_REMOVE) };
 
-                // 1. Register global hotkeys gracefully.
-                let mut owned_hotkeys = Vec::new();
-                let hotkey_specs = [
-                    (HOTKEY_TRANSLATE_SELECTION, MOD_ALT | MOD_NOREPEAT, VK_Q, "Alt+Q"),
-                    (HOTKEY_OPEN_WORDBOOK, MOD_ALT | MOD_NOREPEAT, VK_W, "Alt+W"),
-                    (
-                        HOTKEY_SNAP_OCR,
-                        MOD_ALT | MOD_SHIFT | MOD_NOREPEAT,
-                        VK_Q,
-                        "Alt+Shift+Q",
-                    ),
-                ];
-                for (id, mods, vk, label) in hotkey_specs {
-                    match OwnedHotKey::register(id, mods, vk) {
-                        Ok(guard) => owned_hotkeys.push(guard),
-                        Err(reason) => inner.emit_warning(format!(
-                            "Global shortcut {label} is already in use by another application ({reason})."
-                        )),
-                    }
-                }
+                // 1. Register global hotkeys from ShortcutConfig with default fallback on conflict/error.
+                let mut owned_hotkeys =
+                    register_all_hotkeys(&initial_shortcuts, &ShortcutConfig::default(), &inner);
 
                 // 2. Hidden tray owner window + Shell_NotifyIconW.
                 let tray_ctx = Box::new(TrayContext {
@@ -565,7 +681,8 @@ impl BridgeInner {
                         next.side = side;
                         next.y_ratio = y_ratio;
                         let _ = dock_inner.state.update_edge_dock(&next);
-                        dock_inner.emit(NativeShellEvent::EdgeDockPositionChanged { side, y_ratio });
+                        dock_inner
+                            .emit(NativeShellEvent::EdgeDockPositionChanged { side, y_ratio });
                     }
                 }) {
                     Ok(dock) => {
@@ -583,15 +700,17 @@ impl BridgeInner {
                     }
                 };
 
-                let _z_keeper = dock.as_ref().and_then(|d| match ZOrderKeeper::start(d.hwnd()) {
-                    Ok(keeper) => Some(keeper),
-                    Err(err) => {
-                        inner.emit_warning(format!(
-                            "Edge Dock Z-Order Keeper could not start: {err}"
-                        ));
-                        None
-                    }
-                });
+                let _z_keeper = dock
+                    .as_ref()
+                    .and_then(|d| match ZOrderKeeper::start(d.hwnd()) {
+                        Ok(keeper) => Some(keeper),
+                        Err(err) => {
+                            inner.emit_warning(format!(
+                                "Edge Dock Z-Order Keeper could not start: {err}"
+                            ));
+                            None
+                        }
+                    });
 
                 // 4. Pump Win32 messages.
                 let mut msg = MSG::default();
@@ -629,6 +748,17 @@ impl BridgeInner {
                                                     Some(rect);
                                             }
                                         }
+                                    }
+                                    BridgeCommand::UpdateShortcuts(next) => {
+                                        let previous = ShortcutConfig {
+                                            translate_selection: owned_hotkeys[0].spec.clone(),
+                                            open_wordbook: owned_hotkeys[1].spec.clone(),
+                                            snap_ocr: owned_hotkeys[2].spec.clone(),
+                                        };
+                                        // Release previous bindings before re-registering so swapping
+                                        // two actions does not self-conflict inside Win32.
+                                        owned_hotkeys =
+                                            register_all_hotkeys(&next, &previous, &inner);
                                     }
                                     BridgeCommand::Shutdown => should_exit = true,
                                     BridgeCommand::TriggerSnapOcr => {}
@@ -822,11 +952,15 @@ impl BridgeInner {
     }
 }
 
-fn ensure_tray_class_registered() -> Result<HINSTANCE, String> {
-    static CLASS_REG: OnceLock<Result<(), String>> = OnceLock::new();
+fn ensure_tray_class_registered() -> Result<HINSTANCE, GlissError> {
+    static CLASS_REG: OnceLock<Result<(), GlissError>> = OnceLock::new();
     // SAFETY: Queries current module handle.
-    let hmod = unsafe { GetModuleHandleW(None) }
-        .map_err(|err| format!("GetModuleHandleW failed: {err}"))?;
+    let hmod = unsafe { GetModuleHandleW(None) }.map_err(|err| {
+        GlissError::new(
+            ErrorCode::Platform,
+            format!("GetModuleHandleW failed: {err}"),
+        )
+    })?;
     let hinstance = HINSTANCE(hmod.0);
 
     let reg = CLASS_REG.get_or_init(|| {
@@ -840,13 +974,16 @@ fn ensure_tray_class_registered() -> Result<HINSTANCE, String> {
         // SAFETY: Valid WNDCLASSEXW struct for hidden tray message window.
         let atom = unsafe { RegisterClassExW(&wc) };
         if atom == 0 {
-            Err("RegisterClassExW failed for tray window".to_owned())
+            Err(GlissError::new(
+                ErrorCode::Platform,
+                "RegisterClassExW failed for tray window",
+            ))
         } else {
             Ok(())
         }
     });
 
-    reg.as_ref().map(|()| hinstance).map_err(Clone::clone)
+    reg.clone().map(|()| hinstance)
 }
 
 fn create_tray_message_window(ctx_ptr: *mut TrayContext) -> Option<OwnedTrayWindow> {
@@ -1063,4 +1200,44 @@ fn create_monolith_tray_icon() -> Option<OwnedIcon> {
         }
     }
     hicon.map(OwnedIcon)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn to_win32_hotkey_maps_all_modifier_combinations() {
+        let alt_q = parse_shortcut("Alt+Q").expect("Alt+Q");
+        assert_eq!(to_win32_hotkey(&alt_q), (MOD_NOREPEAT | MOD_ALT, 0x51));
+
+        let alt_shift_q = parse_shortcut("Alt+Shift+Q").expect("Alt+Shift+Q");
+        assert_eq!(
+            to_win32_hotkey(&alt_shift_q),
+            (MOD_NOREPEAT | MOD_ALT | MOD_SHIFT, 0x51)
+        );
+
+        let all_mods = parse_shortcut("Ctrl+Alt+Win+F9").expect("Ctrl+Alt+Win+F9");
+        assert_eq!(
+            to_win32_hotkey(&all_mods),
+            (MOD_NOREPEAT | MOD_CONTROL | MOD_ALT | MOD_WIN, 0x78)
+        );
+    }
+
+    #[test]
+    fn bounded_event_channel_caps_at_256_and_drops_via_try_send() {
+        assert_eq!(BRIDGE_EVENT_CHANNEL_CAPACITY, 256);
+        let (tx, mut rx) = tokio_mpsc::channel::<NativeShellEvent>(BRIDGE_EVENT_CHANNEL_CAPACITY);
+        for _ in 0..BRIDGE_EVENT_CHANNEL_CAPACITY {
+            tx.try_send(NativeShellEvent::WordSavedSilently)
+                .expect("queue fits within capacity");
+        }
+        assert!(matches!(
+            tx.try_send(NativeShellEvent::WordSavedSilently),
+            Err(TrySendError::Full(_))
+        ));
+        assert!(rx.try_recv().is_ok());
+        tx.try_send(NativeShellEvent::WordSavedSilently)
+            .expect("slot freed after recv");
+    }
 }
