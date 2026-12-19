@@ -27,6 +27,7 @@ import {
   type ThemeMode,
   type TranslatePreferencePatch,
 } from "./lib/types";
+import { checkForUpdates } from "./lib/updater";
 import {
   startWindowResize,
   type WindowResizeDirection,
@@ -91,6 +92,7 @@ export const App: Component<AppProps> = (props) => {
   const [compactMode, setCompactMode] = createSignal<boolean>(true);
   const [warningNotice, setWarningNotice] = createSignal<string | null>(null);
   const [wordbookRefreshTick, setWordbookRefreshTick] = createSignal<number>(0);
+  const [focusUpdatesSeq, setFocusUpdatesSeq] = createSignal<number>(0);
   const [stage, setStage] = createSignal<WindowStage>("open");
 
   let stageRef: HTMLDivElement | undefined;
@@ -276,6 +278,13 @@ export const App: Component<AppProps> = (props) => {
             listen("gliss://open-settings", () => {
               setView("settings");
             }),
+            listen("gliss://check-updates", () => {
+              batch(() => {
+                setView("settings");
+                setFocusUpdatesSeq((seq) => seq + 1);
+              });
+              void checkForUpdates({ silent: false });
+            }),
             listen("gliss://elevated-restricted", () => {
               setView("elevated");
             }),
@@ -318,6 +327,8 @@ export const App: Component<AppProps> = (props) => {
             console.warn("Failed to subscribe to Tauri events:", err);
           }
         });
+
+      void checkForUpdates({ silent: true });
     }
 
     onCleanup(() => {
@@ -416,6 +427,7 @@ export const App: Component<AppProps> = (props) => {
             <SettingsView
               config={config()}
               onConfigChange={handleConfigUpdate}
+              focusUpdatesSeq={focusUpdatesSeq()}
               onBack={() => setView("translate")}
             />
           </Match>

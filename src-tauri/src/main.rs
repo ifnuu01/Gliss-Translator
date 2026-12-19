@@ -52,11 +52,13 @@ const MENU_OPEN_TRANSLATE: &str = "open-translate";
 const MENU_OPEN_WORDBOOK: &str = "open-wordbook";
 const MENU_TOGGLE_EDGE_DOC: &str = "toggle-edge-dock";
 const MENU_SETTINGS: &str = "open-settings";
+const MENU_CHECK_UPDATES: &str = "check-updates";
 const MENU_QUIT: &str = "quit";
 
 const EVENT_OPEN_TRANSLATE: &str = "gliss://open-translate";
 const EVENT_OPEN_WORDBOOK: &str = "gliss://open-wordbook";
 const EVENT_OPEN_SETTINGS: &str = "gliss://open-settings";
+const EVENT_CHECK_UPDATES: &str = "gliss://check-updates";
 const EVENT_ELEVATED_RESTRICTED: &str = "gliss://elevated-restricted";
 const EVENT_WORD_SAVED: &str = "gliss://word-saved";
 const EVENT_STATUS_WARNING: &str = "gliss://status-warning";
@@ -564,6 +566,18 @@ impl ShellRuntime {
             });
         }
         let _ = self.app.emit(EVENT_OPEN_SETTINGS, ());
+    }
+
+    fn open_check_updates_view(&self, trigger: AnchorTrigger) {
+        if should_reposition_on_view_switch(self.is_main_window_visible()) {
+            self.show_explicit(trigger);
+        } else {
+            let _ = bump_hide_seq(&self.hide_seq);
+            self.run_on_main_window(|window| {
+                let _ = window.set_focus();
+            });
+        }
+        let _ = self.app.emit(EVENT_CHECK_UPDATES, ());
     }
 
     fn open_elevated_notice(&self, trigger: AnchorTrigger) {
@@ -1267,6 +1281,13 @@ fn build_tray_menu(app: &tauri::App) -> tauri::Result<Menu<tauri::Wry>> {
         None::<&str>,
     )?;
     let open_settings = MenuItem::with_id(app, MENU_SETTINGS, "Settings", true, None::<&str>)?;
+    let check_updates = MenuItem::with_id(
+        app,
+        MENU_CHECK_UPDATES,
+        "Check for Updates...",
+        true,
+        None::<&str>,
+    )?;
     let separator = PredefinedMenuItem::separator(app)?;
     let quit = MenuItem::with_id(app, MENU_QUIT, "Quit", true, None::<&str>)?;
 
@@ -1277,6 +1298,7 @@ fn build_tray_menu(app: &tauri::App) -> tauri::Result<Menu<tauri::Wry>> {
             &open_wordbook,
             &toggle_dock,
             &open_settings,
+            &check_updates,
             &separator,
             &quit,
         ],
@@ -1299,6 +1321,10 @@ fn handle_tray_menu_action(runtime: &Arc<ShellRuntime>, menu_id: &str) {
         MENU_SETTINGS => {
             let trigger = runtime.preferred_dock_trigger();
             runtime.open_settings_view(trigger);
+        }
+        MENU_CHECK_UPDATES => {
+            let trigger = runtime.preferred_dock_trigger();
+            runtime.open_check_updates_view(trigger);
         }
         MENU_QUIT => {
             runtime.shutdown();
@@ -1411,10 +1437,29 @@ fn main() {
     let _tracing_guard = init_tracing();
 
     let runtime_holder: Arc<Mutex<Option<Arc<ShellRuntime>>>> = Arc::new(Mutex::new(None));
+    let runtime_for_single_instance = Arc::clone(&runtime_holder);
     let runtime_for_setup = Arc::clone(&runtime_holder);
     let runtime_for_events = Arc::clone(&runtime_holder);
 
     tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(
+            move |app, _args, _cwd| {
+                if let Some(runtime) = runtime_for_single_instance
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .clone()
+                {
+                    let trigger = runtime.preferred_dock_trigger();
+                    runtime.show_explicit(trigger);
+                } else if let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) {
+                    let _ = window.unminimize();
+                    let _ = window.show();
+                    let _ = window.set_focus();
+                }
+            },
+        ))
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_process::init())
         .manage(AppState::from_env())
         .setup(move |app| {
             let runtime = ShellRuntime::new(app.handle().clone());
