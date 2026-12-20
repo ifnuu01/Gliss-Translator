@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { normalizeLanguageCode } from "./languages";
-import { resolveProviderLabel } from "./providerPresets";
+import { detectActivePresetId, resolveProviderLabel } from "./providerPresets";
 import {
   createDefaultConfig,
   isWordTerm,
@@ -14,6 +14,8 @@ import {
   type InspectWordResponse,
   type MasteryFilter,
   type OcrLanguageInfo,
+  type ProviderModelInfo,
+  type ProviderModelsResult,
   type ProviderTestResult,
   type ReviewRating,
   type StudyPulse,
@@ -156,6 +158,7 @@ function createInitialMockWords(): WordEntry[] {
 
 interface MockBridgeState {
   config: AppConfig;
+  apiKeys: Record<string, string>;
   pinned: boolean;
   minimized: boolean;
   nextWordId: number;
@@ -167,6 +170,7 @@ interface MockBridgeState {
 function createMockState(): MockBridgeState {
   return {
     config: createDefaultConfig(),
+    apiKeys: {},
     pinned: false,
     minimized: false,
     nextWordId: 107,
@@ -174,6 +178,87 @@ function createMockState(): MockBridgeState {
     cancelledReqIds: new Set<number>(),
     lastCopiedText: "",
   };
+}
+
+function resolveMockProviderKeyId(ai: AppConfig["aiProvider"]): string {
+  const activePreset = detectActivePresetId(ai);
+  if (activePreset !== null) {
+    return activePreset;
+  }
+  const cleanEndpoint = ai.endpoint.trim().replace(/\/+$/, "").toLowerCase();
+  return cleanEndpoint.length > 0 ? `${ai.provider}:${cleanEndpoint}` : ai.provider;
+}
+
+function buildMockProviderModels(ai: AppConfig["aiProvider"]): ProviderModelsResult {
+  const providerLabel = resolveProviderLabel(ai);
+  if (ai.provider === "gtx" || ai.provider === "deepl") {
+    return { providerLabel, models: [] };
+  }
+
+  const presetId = detectActivePresetId(ai);
+  let models: ProviderModelInfo[];
+  switch (presetId) {
+    case "groq":
+      models = [
+        { id: "llama-3.3-70b-versatile", label: "Llama 3.3 70B Versatile", ownedBy: "Meta" },
+        { id: "llama-3.1-8b-instant", label: "Llama 3.1 8B Instant", ownedBy: "Meta" },
+        { id: "qwen/qwen3-32b", label: "Qwen3 32B", ownedBy: "Alibaba" },
+      ];
+      break;
+    case "gemini":
+      models = [
+        { id: "gemini-2.5-flash", label: "Gemini 2.5 Flash", ownedBy: "Google" },
+        { id: "gemini-2.5-flash-lite", label: "Gemini 2.5 Flash Lite", ownedBy: "Google" },
+        { id: "gemini-2.5-pro", label: "Gemini 2.5 Pro", ownedBy: "Google" },
+      ];
+      break;
+    case "deepseek":
+      models = [
+        { id: "deepseek-chat", label: "DeepSeek Chat", ownedBy: "DeepSeek" },
+        { id: "deepseek-reasoner", label: "DeepSeek Reasoner", ownedBy: "DeepSeek" },
+      ];
+      break;
+    case "openrouter":
+      models = [
+        { id: "google/gemini-2.5-flash", label: "Gemini 2.5 Flash", ownedBy: "Google" },
+        { id: "anthropic/claude-3.5-haiku", label: "Claude 3.5 Haiku", ownedBy: "Anthropic" },
+        { id: "openai/gpt-4.1-mini", label: "GPT-4.1 Mini", ownedBy: "OpenAI" },
+      ];
+      break;
+    case "openai":
+      models = [
+        { id: "gpt-4.1-mini", label: "GPT-4.1 Mini", ownedBy: "OpenAI" },
+        { id: "gpt-4.1-nano", label: "GPT-4.1 Nano", ownedBy: "OpenAI" },
+        { id: "gpt-4o-mini", label: "GPT-4o Mini", ownedBy: "OpenAI" },
+      ];
+      break;
+    case "ollama":
+      models = [
+        { id: "qwen2.5:7b", label: "Qwen 2.5 7B", ownedBy: "local" },
+        { id: "llama3.2:3b", label: "Llama 3.2 3B", ownedBy: "local" },
+      ];
+      break;
+    default:
+      if (ai.provider === "gemini") {
+        models = [
+          { id: "gemini-2.5-flash", label: "Gemini 2.5 Flash", ownedBy: "Google" },
+          { id: "gemini-2.5-pro", label: "Gemini 2.5 Pro", ownedBy: "Google" },
+        ];
+      } else if (ai.provider === "ollama") {
+        models = [
+          { id: "qwen2.5:7b", label: "Qwen 2.5 7B", ownedBy: "local" },
+          { id: "llama3.2:3b", label: "Llama 3.2 3B", ownedBy: "local" },
+        ];
+      } else {
+        models = [
+          { id: "gpt-4.1-mini", label: "GPT-4.1 Mini", ownedBy: "OpenAI" },
+          { id: "gpt-4o-mini", label: "GPT-4o Mini", ownedBy: "OpenAI" },
+        ];
+      }
+      break;
+  }
+
+  return { providerLabel, models };
 }
 
 let mockState: MockBridgeState = createMockState();
@@ -1046,6 +1131,8 @@ export async function listOcrLanguages(): Promise<OcrLanguageInfo[]> {
 
 export async function getConfig(): Promise<AppConfig> {
   if (!isTauriRuntime()) {
+    const keyId = resolveMockProviderKeyId(mockState.config.aiProvider);
+    mockState.config.aiProvider.hasApiKey = Boolean(mockState.apiKeys[keyId]);
     return structuredClone(mockState.config);
   }
   return runIpc<AppConfig>("get_config");
@@ -1056,18 +1143,24 @@ export async function saveConfig(config: AppConfig): Promise<AppConfig> {
     const cloned = structuredClone(config);
     cloned.edgeDock.yRatio = clampDockYRatio(cloned.edgeDock.yRatio);
     cloned.aiProvider.fallbackToGtx = cloned.aiProvider.fallbackToGtx ?? true;
+    const keyId = resolveMockProviderKeyId(cloned.aiProvider);
     const trimmedKey = cloned.aiProvider.apiKey.trim();
     if (trimmedKey.length > 0) {
-      cloned.aiProvider.apiKey = "";
-      cloned.aiProvider.hasApiKey = true;
-    } else {
-      cloned.aiProvider.apiKey = "";
-      cloned.aiProvider.hasApiKey = Boolean(mockState.config.aiProvider.hasApiKey);
+      mockState.apiKeys[keyId] = trimmedKey;
     }
+    cloned.aiProvider.apiKey = "";
+    cloned.aiProvider.hasApiKey = Boolean(mockState.apiKeys[keyId]);
     mockState.config = cloned;
     return structuredClone(mockState.config);
   }
   return runIpc<AppConfig>("save_config", { config });
+}
+
+export async function listProviderModels(): Promise<ProviderModelsResult> {
+  if (!isTauriRuntime()) {
+    return buildMockProviderModels(mockState.config.aiProvider);
+  }
+  return runIpc<ProviderModelsResult>("list_provider_models");
 }
 
 export async function testAiProvider(): Promise<ProviderTestResult> {
@@ -1085,13 +1178,16 @@ export async function testAiProvider(): Promise<ProviderTestResult> {
 
 export async function setApiKey(apiKey: string): Promise<AppConfig> {
   if (!isTauriRuntime()) {
-    if (apiKey.trim().length === 0) {
+    const trimmed = apiKey.trim();
+    if (trimmed.length === 0) {
       const err: GlissError = {
         code: "EMPTY_INPUT",
         message: "API key cannot be empty.",
       };
       throw err;
     }
+    const keyId = resolveMockProviderKeyId(mockState.config.aiProvider);
+    mockState.apiKeys[keyId] = trimmed;
     mockState.config.aiProvider.apiKey = "";
     mockState.config.aiProvider.hasApiKey = true;
     return structuredClone(mockState.config);
@@ -1101,6 +1197,8 @@ export async function setApiKey(apiKey: string): Promise<AppConfig> {
 
 export async function clearApiKey(): Promise<AppConfig> {
   if (!isTauriRuntime()) {
+    const keyId = resolveMockProviderKeyId(mockState.config.aiProvider);
+    delete mockState.apiKeys[keyId];
     mockState.config.aiProvider.apiKey = "";
     mockState.config.aiProvider.hasApiKey = false;
     return structuredClone(mockState.config);

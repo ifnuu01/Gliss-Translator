@@ -10,6 +10,7 @@ import {
   getEdgeDockState,
   getMockRuntimeSnapshot,
   isTauriRuntime,
+  listProviderModels,
   minimizeToEdgeDock,
   normalizeGlissError,
   queryWordbook,
@@ -162,6 +163,8 @@ describe("ipc dual-mode bridge", () => {
     const cfg = await getConfig();
     expect(cfg.openAtLogin).toBe(false);
     expect(cfg.edgeDock.side).toBe("right");
+    expect(cfg.aiProvider.endpoint).toBe("");
+    expect(cfg.aiProvider.model).toBe("");
 
     await setEdgeDockState({
       enabled: true,
@@ -197,25 +200,70 @@ describe("ipc dual-mode bridge", () => {
     expect(ocrText.length).toBeGreaterThan(0);
   });
 
-  it("handles setApiKey, clearApiKey, and redacted hasApiKey preservation in MockBridge", async () => {
+  it("tracks API keys per provider and preserves redacted hasApiKey in MockBridge", async () => {
     await expect(setApiKey("   ")).rejects.toMatchObject({ code: "EMPTY_INPUT" });
 
-    const saved = await setApiKey("sk-mock-secret");
+    // Save a key for Gemini
+    const geminiCfg = createDefaultConfig();
+    geminiCfg.aiProvider.provider = "gemini";
+    geminiCfg.aiProvider.endpoint = "https://generativelanguage.googleapis.com";
+    await saveConfig(geminiCfg);
+
+    const saved = await setApiKey("sk-mock-gemini");
     expect(saved.aiProvider.apiKey).toBe("");
     expect(saved.aiProvider.hasApiKey).toBe(true);
 
-    // Saving another config field with empty apiKey preserves hasApiKey.
-    const edited = createDefaultConfig();
-    edited.aiProvider.provider = "gemini";
-    edited.aiProvider.model = "gemini-2.5-flash";
-    edited.aiProvider.apiKey = "";
-    const afterOtherSave = await saveConfig(edited);
-    expect(afterOtherSave.aiProvider.apiKey).toBe("");
-    expect(afterOtherSave.aiProvider.hasApiKey).toBe(true);
+    // Editing another field on Gemini preserves its key
+    geminiCfg.aiProvider.model = "gemini-2.5-flash";
+    geminiCfg.aiProvider.apiKey = "";
+    const afterSameProviderSave = await saveConfig(geminiCfg);
+    expect(afterSameProviderSave.aiProvider.apiKey).toBe("");
+    expect(afterSameProviderSave.aiProvider.hasApiKey).toBe(true);
+
+    // Switching to Groq reports hasApiKey=false because keys are per provider
+    const groqCfg = createDefaultConfig();
+    groqCfg.aiProvider.provider = "openai-compatible";
+    groqCfg.aiProvider.endpoint = "https://api.groq.com/openai/v1";
+    const afterSwitchToGroq = await saveConfig(groqCfg);
+    expect(afterSwitchToGroq.aiProvider.hasApiKey).toBe(false);
+
+    // Switching back to Gemini restores hasApiKey=true
+    const backToGemini = await saveConfig(geminiCfg);
+    expect(backToGemini.aiProvider.hasApiKey).toBe(true);
 
     const cleared = await clearApiKey();
     expect(cleared.aiProvider.apiKey).toBe("");
     expect(cleared.aiProvider.hasApiKey).toBe(false);
+  });
+
+  it("lists dynamic provider models in MockBridge and returns empty list for gtx/deepl", async () => {
+    const gtxModels = await listProviderModels();
+    expect(gtxModels).toEqual({ providerLabel: "Google GTX", models: [] });
+
+    const deeplCfg = createDefaultConfig();
+    deeplCfg.aiProvider.provider = "deepl";
+    deeplCfg.aiProvider.endpoint = "";
+    await saveConfig(deeplCfg);
+    expect(await listProviderModels()).toEqual({ providerLabel: "DeepL", models: [] });
+
+    const presetCases = [
+      { provider: "openai-compatible" as const, endpoint: "https://api.groq.com/openai/v1", label: "Groq" },
+      { provider: "gemini" as const, endpoint: "https://generativelanguage.googleapis.com", label: "Gemini" },
+      { provider: "openai-compatible" as const, endpoint: "https://api.deepseek.com/v1", label: "DeepSeek" },
+      { provider: "openai-compatible" as const, endpoint: "https://openrouter.ai/api/v1", label: "OpenRouter" },
+      { provider: "openai-compatible" as const, endpoint: "https://api.openai.com/v1", label: "OpenAI" },
+      { provider: "ollama" as const, endpoint: "http://localhost:11434", label: "Ollama" },
+    ];
+
+    for (const tc of presetCases) {
+      const cfg = createDefaultConfig();
+      cfg.aiProvider.provider = tc.provider;
+      cfg.aiProvider.endpoint = tc.endpoint;
+      await saveConfig(cfg);
+      const res = await listProviderModels();
+      expect(res.providerLabel).toBe(tc.label);
+      expect(res.models.length).toBeGreaterThan(0);
+    }
   });
 
   it("defaults fallbackToGtx to true, persists false, and mocks testAiProvider cleanly", async () => {
@@ -329,6 +377,14 @@ describe("ipc dual-mode bridge", () => {
     mockedInvoke.mockResolvedValueOnce(probeResult);
     await expect(testAiProvider()).resolves.toEqual(probeResult);
     expect(mockedInvoke).toHaveBeenCalledWith("test_ai_provider", undefined);
+
+    const modelsResult = {
+      providerLabel: "Groq",
+      models: [{ id: "llama-3.3-70b-versatile", label: "Llama 3.3 70B", ownedBy: "Meta" }],
+    };
+    mockedInvoke.mockResolvedValueOnce(modelsResult);
+    await expect(listProviderModels()).resolves.toEqual(modelsResult);
+    expect(mockedInvoke).toHaveBeenCalledWith("list_provider_models", undefined);
   });
 
   it("normalizes unknown errors cleanly without suppressing context", () => {

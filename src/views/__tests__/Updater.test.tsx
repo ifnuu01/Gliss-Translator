@@ -64,7 +64,7 @@ describe("Updater helper, SettingsView About & Updates, and App integration", ()
     checkMock.mockReset();
     relaunchMock.mockReset();
     getVersionMock.mockReset();
-    getVersionMock.mockResolvedValue("0.1.2");
+    getVersionMock.mockResolvedValue("0.1.3");
     relaunchMock.mockResolvedValue(undefined);
     vi.spyOn(ipc, "isTauriRuntime").mockReturnValue(true);
     vi.spyOn(ipc, "getConfig").mockResolvedValue(createDefaultConfig());
@@ -99,7 +99,7 @@ describe("Updater helper, SettingsView About & Updates, and App integration", ()
     render(() => <SettingsView config={createDefaultConfig()} onBack={() => {}} />);
 
     await waitFor(() => {
-      expect(screen.getByTestId("about-app-version").textContent).toBe("v0.1.2");
+      expect(screen.getByTestId("about-app-version").textContent).toBe("v0.1.3");
     });
 
     const checkBtn = screen.getByTestId("updater-check-btn") as HTMLButtonElement;
@@ -125,7 +125,7 @@ describe("Updater helper, SettingsView About & Updates, and App integration", ()
 
     checkMock.mockResolvedValue({
       available: true,
-      currentVersion: "0.1.2",
+      currentVersion: "0.1.3",
       version: "0.2.0",
       body: "- Added automatic updates\n- Enabled single-instance lock",
       download: vi.fn((onEvent?: (event: DownloadEvent) => void) => {
@@ -199,7 +199,7 @@ describe("Updater helper, SettingsView About & Updates, and App integration", ()
 
     checkMock.mockResolvedValue({
       available: true,
-      currentVersion: "0.1.2",
+      currentVersion: "0.1.3",
       version: "0.2.1",
       download: vi.fn((onEvent?: (event: DownloadEvent) => void) => {
         emitProgress = onEvent;

@@ -5,7 +5,6 @@ export interface ProviderPreset {
   name: string;
   provider: TranslationProvider;
   endpoint: string;
-  model: string;
   badge: string;
 }
 
@@ -14,8 +13,7 @@ export const PROVIDER_PRESETS: readonly ProviderPreset[] = [
     id: "deepl",
     name: "DeepL",
     provider: "deepl",
-    endpoint: "https://api-free.deepl.com/v2/translate",
-    model: "",
+    endpoint: "",
     badge: "Free 500k/mo",
   },
   {
@@ -23,7 +21,6 @@ export const PROVIDER_PRESETS: readonly ProviderPreset[] = [
     name: "Groq",
     provider: "openai-compatible",
     endpoint: "https://api.groq.com/openai/v1",
-    model: "llama-3.3-70b-versatile",
     badge: "Ultra-Fast",
   },
   {
@@ -31,7 +28,6 @@ export const PROVIDER_PRESETS: readonly ProviderPreset[] = [
     name: "Gemini",
     provider: "gemini",
     endpoint: "https://generativelanguage.googleapis.com",
-    model: "gemini-2.5-flash",
     badge: "Free Tier",
   },
   {
@@ -39,7 +35,6 @@ export const PROVIDER_PRESETS: readonly ProviderPreset[] = [
     name: "DeepSeek",
     provider: "openai-compatible",
     endpoint: "https://api.deepseek.com/v1",
-    model: "deepseek-chat",
     badge: "Sharp",
   },
   {
@@ -47,7 +42,6 @@ export const PROVIDER_PRESETS: readonly ProviderPreset[] = [
     name: "OpenRouter",
     provider: "openai-compatible",
     endpoint: "https://openrouter.ai/api/v1",
-    model: "google/gemini-2.5-flash",
     badge: "Multi-Model",
   },
   {
@@ -55,7 +49,6 @@ export const PROVIDER_PRESETS: readonly ProviderPreset[] = [
     name: "OpenAI",
     provider: "openai-compatible",
     endpoint: "https://api.openai.com/v1",
-    model: "gpt-4o-mini",
     badge: "Standard",
   },
   {
@@ -63,7 +56,6 @@ export const PROVIDER_PRESETS: readonly ProviderPreset[] = [
     name: "Ollama",
     provider: "ollama",
     endpoint: "http://localhost:11434",
-    model: "qwen2.5:7b",
     badge: "Offline",
   },
   {
@@ -71,10 +63,34 @@ export const PROVIDER_PRESETS: readonly ProviderPreset[] = [
     name: "Google GTX",
     provider: "gtx",
     endpoint: "",
-    model: "",
     badge: "No Key",
   },
 ] as const;
+
+export function canListModelsWithoutApiKey(cfg: AiProviderConfig): boolean {
+  if (cfg.provider === "ollama") {
+    return true;
+  }
+  if (cfg.provider !== "openai-compatible") {
+    return false;
+  }
+  const trimmed = cfg.endpoint.trim();
+  if (trimmed.length === 0) {
+    return false;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    const host = parsed.hostname.toLowerCase();
+    return (
+      host === "openrouter.ai" ||
+      host.endsWith(".openrouter.ai") ||
+      host === "localhost" ||
+      host === "127.0.0.1"
+    );
+  } catch {
+    return false;
+  }
+}
 
 function normalizeEndpoint(raw?: string): string {
   return (raw ?? "").trim().replace(/\/+$/, "").toLowerCase();

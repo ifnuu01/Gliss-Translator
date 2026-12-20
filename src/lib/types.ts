@@ -152,6 +152,17 @@ export interface ProviderTestResult {
   sampleOutput: string;
 }
 
+export interface ProviderModelInfo {
+  id: string;
+  label: string;
+  ownedBy?: string;
+}
+
+export interface ProviderModelsResult {
+  providerLabel: string;
+  models: ProviderModelInfo[];
+}
+
 export interface GlossaryRule {
   term: string;
   replacement: string;
@@ -228,8 +239,8 @@ export function createDefaultConfig(): AppConfig {
     },
     aiProvider: {
       provider: "gtx",
-      endpoint: "http://localhost:11434",
-      model: "llama3.2",
+      endpoint: "",
+      model: "",
       apiKey: "",
       hasApiKey: false,
       fallbackToGtx: true,
