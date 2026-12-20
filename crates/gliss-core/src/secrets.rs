@@ -7,12 +7,30 @@ use std::sync::{Mutex, PoisonError};
 
 use secrecy::{ExposeSecret, SecretString};
 
+use crate::config::{provider_display_label, AiProviderConfig, TranslationProvider};
 use crate::ipc::{ErrorCode, GlissError};
 
 /// OS Credential Manager service target name for Gliss.
 pub const KEYRING_SERVICE_NAME: &str = "Gliss";
-/// Account name under [`KEYRING_SERVICE_NAME`] holding the configured LLM API key.
+/// Legacy account name under [`KEYRING_SERVICE_NAME`] retained for one-time migration.
 pub const AI_API_KEY_ACCOUNT: &str = "ai-provider-api-key";
+
+/// Returns the isolated keyring account name for the configured translation provider.
+pub fn secret_account_for_config(cfg: &AiProviderConfig) -> &'static str {
+    match cfg.provider {
+        TranslationProvider::Gtx => "ai-key-gtx",
+        TranslationProvider::Deepl => "ai-key-deepl",
+        TranslationProvider::Gemini => "ai-key-gemini",
+        TranslationProvider::Ollama => "ai-key-ollama",
+        TranslationProvider::OpenaiCompatible => match provider_display_label(cfg).as_str() {
+            "Groq" => "ai-key-groq",
+            "DeepSeek" => "ai-key-deepseek",
+            "OpenRouter" => "ai-key-openrouter",
+            "OpenAI" => "ai-key-openai",
+            _ => "ai-key-openai-compatible",
+        },
+    }
+}
 
 /// Abstraction over secret persistence so tests never touch Windows Credential Manager.
 pub trait SecretStore: Send + Sync {
@@ -219,5 +237,54 @@ mod tests {
     fn keyring_secret_store_defaults_to_gliss_service() {
         assert_eq!(KeyringSecretStore::default().service(), "Gliss");
         assert_eq!(KeyringSecretStore::new("Custom").service(), "Custom");
+    }
+
+    #[test]
+    fn secret_account_for_config_isolates_every_provider_and_preset_host() {
+        let base = AiProviderConfig::default();
+        assert_eq!(secret_account_for_config(&base), "ai-key-gtx");
+        assert_eq!(
+            secret_account_for_config(&AiProviderConfig {
+                provider: TranslationProvider::Deepl,
+                ..base.clone()
+            }),
+            "ai-key-deepl"
+        );
+        assert_eq!(
+            secret_account_for_config(&AiProviderConfig {
+                provider: TranslationProvider::Gemini,
+                ..base.clone()
+            }),
+            "ai-key-gemini"
+        );
+        assert_eq!(
+            secret_account_for_config(&AiProviderConfig {
+                provider: TranslationProvider::Ollama,
+                ..base.clone()
+            }),
+            "ai-key-ollama"
+        );
+
+        let openai_cases = [
+            ("https://api.groq.com/openai/v1", "ai-key-groq"),
+            ("https://api.deepseek.com/v1", "ai-key-deepseek"),
+            ("https://openrouter.ai/api/v1", "ai-key-openrouter"),
+            ("https://api.openai.com/v1", "ai-key-openai"),
+            ("http://localhost:1234/v1", "ai-key-openai-compatible"),
+            ("", "ai-key-openai-compatible"),
+            ("https://custom.example.com/v1", "ai-key-openai-compatible"),
+        ];
+        for (endpoint, expected_account) in openai_cases {
+            let cfg = AiProviderConfig {
+                provider: TranslationProvider::OpenaiCompatible,
+                endpoint: endpoint.to_owned(),
+                ..base.clone()
+            };
+            assert_eq!(
+                secret_account_for_config(&cfg),
+                expected_account,
+                "endpoint: {endpoint:?}"
+            );
+        }
     }
 }

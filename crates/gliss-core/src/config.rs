@@ -586,7 +586,7 @@ impl Default for AiProviderConfig {
         Self {
             provider: TranslationProvider::Gtx,
             endpoint: "http://localhost:11434".to_owned(),
-            model: "llama3.2".to_owned(),
+            model: String::new(),
             api_key: String::new(),
             has_api_key: false,
             fallback_to_gtx: default_fallback_to_gtx(),
@@ -919,7 +919,9 @@ mod tests {
         assert_eq!(json["edgeDock"]["idleEdgePeek"], false);
         assert_eq!(json["shortcuts"]["snapOcr"], "Alt+Shift+Q");
         assert_eq!(json["aiProvider"]["provider"], "gtx");
+        assert_eq!(json["aiProvider"]["model"], "");
         assert_eq!(json["aiProvider"]["apiKey"], "");
+        assert!(AiProviderConfig::default().model.is_empty());
     }
 
     #[test]

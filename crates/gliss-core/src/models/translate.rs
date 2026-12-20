@@ -77,6 +77,22 @@ pub struct ProviderTestResult {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct ProviderModelInfo {
+    pub id: String,
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owned_by: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderModelsResult {
+    pub provider_label: String,
+    pub models: Vec<ProviderModelInfo>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct InspectWordResponse {
     pub word: String,
     pub translated_text: String,
@@ -186,6 +202,58 @@ mod tests {
         );
         let parsed: ProviderTestResult =
             serde_json::from_value(value).expect("deserialize ProviderTestResult");
+        assert_eq!(parsed, result);
+    }
+
+    #[test]
+    fn provider_model_info_and_result_serialize_camel_case_and_round_trip() {
+        let model_no_owner = ProviderModelInfo {
+            id: "gemini-2.5-flash".to_owned(),
+            label: "Gemini 2.5 Flash".to_owned(),
+            owned_by: None,
+        };
+        let model_no_owner_json =
+            serde_json::to_value(&model_no_owner).expect("serialize model without owner");
+        assert_eq!(
+            model_no_owner_json,
+            json!({
+                "id": "gemini-2.5-flash",
+                "label": "Gemini 2.5 Flash"
+            })
+        );
+        assert!(model_no_owner_json.get("ownedBy").is_none());
+
+        let result = ProviderModelsResult {
+            provider_label: "Groq".to_owned(),
+            models: vec![
+                ProviderModelInfo {
+                    id: "llama-3.3-70b-versatile".to_owned(),
+                    label: "llama-3.3-70b-versatile".to_owned(),
+                    owned_by: Some("Meta".to_owned()),
+                },
+                model_no_owner,
+            ],
+        };
+        let value = serde_json::to_value(&result).expect("serialize ProviderModelsResult");
+        assert_eq!(
+            value,
+            json!({
+                "providerLabel": "Groq",
+                "models": [
+                    {
+                        "id": "llama-3.3-70b-versatile",
+                        "label": "llama-3.3-70b-versatile",
+                        "ownedBy": "Meta"
+                    },
+                    {
+                        "id": "gemini-2.5-flash",
+                        "label": "Gemini 2.5 Flash"
+                    }
+                ]
+            })
+        );
+        let parsed: ProviderModelsResult =
+            serde_json::from_value(value).expect("deserialize ProviderModelsResult");
         assert_eq!(parsed, result);
     }
 

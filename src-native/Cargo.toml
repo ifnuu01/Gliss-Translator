@@ -1,6 +1,6 @@
 [package]
 name = "gliss-native"
-version = "0.1.2"
+version = "0.1.3"
 description = "Gliss Native Edition: standalone pure-Rust floating translator and personal wordbook for Windows 11"
 edition = "2021"
 publish = false

@@ -25,6 +25,10 @@ pub const HTTP_TIMEOUT_SECS: u64 = 8;
 pub const MAX_CHUNK_CHARS: usize = 4500;
 /// Maximum HTTP response body size accepted from translation providers (2 MiB).
 pub const MAX_HTTP_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
+/// Maximum bytes read from a non-2xx HTTP error response body when extracting diagnostics.
+pub(crate) const MAX_HTTP_ERROR_BODY_BYTES: usize = 4096;
+/// Maximum Unicode scalar values included in a sanitized HTTP error detail string.
+pub(crate) const MAX_HTTP_ERROR_DETAIL_CHARS: usize = 200;
 const INITIAL_BODY_CAPACITY_CAP: usize = 64 * 1024;
 const SHORT_LEXICON_MAX_WORDS: usize = 4;
 const BROWSER_USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
@@ -1257,6 +1261,67 @@ pub fn map_http_status(status: StatusCode, provider: &str) -> GlissError {
     }
 }
 
+/// Extracts and sanitizes a short diagnostic detail from a non-2xx HTTP response body.
+///
+/// Checks `error.message`, then `message`, then string `error` when the payload is JSON; otherwise
+/// decodes lossy UTF-8. Control characters and repeated whitespace are collapsed into single
+/// spaces and truncated to [`MAX_HTTP_ERROR_DETAIL_CHARS`] Unicode scalar values.
+pub(crate) fn format_sanitized_http_error(
+    status: StatusCode,
+    provider_label: &str,
+    body: &[u8],
+) -> GlissError {
+    let raw_detail = if body.is_empty() {
+        String::new()
+    } else if let Ok(json) = serde_json::from_slice::<Value>(body) {
+        json.get("error")
+            .and_then(|err| err.get("message"))
+            .and_then(Value::as_str)
+            .or_else(|| json.get("message").and_then(Value::as_str))
+            .or_else(|| json.get("error").and_then(Value::as_str))
+            .map(ToOwned::to_owned)
+            .unwrap_or_else(|| String::from_utf8_lossy(body).into_owned())
+    } else {
+        String::from_utf8_lossy(body).into_owned()
+    };
+
+    let normalized = raw_detail
+        .chars()
+        .map(|ch| if ch.is_control() { ' ' } else { ch })
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let truncated: String = normalized
+        .chars()
+        .take(MAX_HTTP_ERROR_DETAIL_CHARS)
+        .collect();
+    let detail = truncated.trim();
+
+    let message = if detail.is_empty() {
+        format!("{provider_label} returned HTTP {}.", status.as_u16())
+    } else {
+        format!(
+            "{provider_label} returned HTTP {}: {detail}",
+            status.as_u16()
+        )
+    };
+    GlissError::new(ErrorCode::Network, message)
+}
+
+/// Reads up to [`MAX_HTTP_ERROR_BODY_BYTES`] from a non-2xx HTTP response and formats a
+/// sanitized [`GlissError`] without ever leaking request headers or secrets.
+pub(crate) async fn read_sanitized_http_error(
+    response: Response,
+    provider_label: &str,
+) -> GlissError {
+    let status = response.status();
+    let bytes = read_bytes_bounded(response, MAX_HTTP_ERROR_BODY_BYTES)
+        .await
+        .unwrap_or_default();
+    format_sanitized_http_error(status, provider_label, &bytes)
+}
+
 fn split_oversized_paragraph(para: &str, limit: usize) -> Vec<(&'static str, String)> {
     let sentences = split_sentences(para);
     let mut parts: Vec<(&'static str, String)> = Vec::new();
@@ -2104,5 +2169,79 @@ mod tests {
         assert_eq!(err_stream.code, ErrorCode::Network);
         assert!(err_stream.message.contains("maximum allowed size"));
         server_stream.await.unwrap();
+    }
+
+    #[test]
+    fn format_sanitized_http_error_extracts_json_collapses_whitespace_and_truncates() {
+        let nested =
+            br#"{"error":{"message":"Model `llama-3.3-70b-versatile`\n\t does not exist"}}"#;
+        let err_nested = format_sanitized_http_error(StatusCode::NOT_FOUND, "Groq", nested);
+        assert_eq!(err_nested.code, ErrorCode::Network);
+        assert_eq!(
+            err_nested.message,
+            "Groq returned HTTP 404: Model `llama-3.3-70b-versatile` does not exist"
+        );
+
+        let top_msg = br#"{"message":"  Invalid\r\nauth key  "}"#;
+        assert_eq!(
+            format_sanitized_http_error(StatusCode::FORBIDDEN, "DeepL", top_msg).message,
+            "DeepL returned HTTP 403: Invalid auth key"
+        );
+
+        let str_err = br#"{"error":"rate limit exceeded"}"#;
+        assert_eq!(
+            format_sanitized_http_error(StatusCode::TOO_MANY_REQUESTS, "Ollama", str_err).message,
+            "Ollama returned HTTP 429: rate limit exceeded"
+        );
+
+        let plain = b"Bad\tgateway\n\nup";
+        assert_eq!(
+            format_sanitized_http_error(StatusCode::BAD_GATEWAY, "OpenRouter", plain).message,
+            "OpenRouter returned HTTP 502: Bad gateway up"
+        );
+
+        assert_eq!(
+            format_sanitized_http_error(StatusCode::BAD_REQUEST, "Gemini", b"   \n\t ").message,
+            "Gemini returned HTTP 400."
+        );
+
+        let long_unicode = "é".repeat(250);
+        let long_err =
+            format_sanitized_http_error(StatusCode::BAD_REQUEST, "OpenAI", long_unicode.as_bytes());
+        let detail = long_err
+            .message
+            .strip_prefix("OpenAI returned HTTP 400: ")
+            .expect("prefix");
+        assert_eq!(detail.chars().count(), MAX_HTTP_ERROR_DETAIL_CHARS);
+    }
+
+    #[tokio::test]
+    async fn read_sanitized_http_error_caps_body_at_4kib() {
+        use tokio::io::AsyncWriteExt;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut s, _) = listener.accept().await.unwrap();
+            let _ = read_http_request(&mut s).await;
+            let body = "x".repeat(MAX_HTTP_ERROR_BODY_BYTES + 256);
+            let resp = format!(
+                "HTTP/1.1 500 Internal Server Error\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = s.write_all(resp.as_bytes()).await;
+            let _ = s.shutdown().await;
+        });
+
+        let client = build_http_client().expect("client");
+        let response = client
+            .get(format!("http://{addr}/err"))
+            .send()
+            .await
+            .expect("send");
+        let err = read_sanitized_http_error(response, "Groq").await;
+        assert_eq!(err.code, ErrorCode::Network);
+        assert_eq!(err.message, "Groq returned HTTP 500.");
+        server.await.unwrap();
     }
 }

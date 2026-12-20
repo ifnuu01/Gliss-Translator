@@ -3,7 +3,9 @@
 use tauri::{AppHandle, Manager, State};
 
 use gliss_core::config::{AppConfig, Direction, ReplyTone};
-use gliss_core::ipc::{require_text, AppState, GlissError, ProviderTestResult};
+use gliss_core::ipc::{
+    require_text, AppState, GlissError, ProviderModelsResult, ProviderTestResult,
+};
 
 use super::run_blocking;
 
@@ -87,6 +89,13 @@ pub async fn test_ai_provider(
     state.test_ai_provider().await
 }
 
+#[tauri::command]
+pub async fn list_provider_models(
+    state: State<'_, AppState>,
+) -> Result<ProviderModelsResult, GlissError> {
+    state.list_provider_models().await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -94,9 +103,11 @@ mod tests {
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::Arc;
 
-    use gliss_core::config::{ConfigStore, CONFIG_FILE_NAME};
+    use gliss_core::config::{
+        AiProviderConfig, ConfigStore, TranslationProvider, CONFIG_FILE_NAME,
+    };
     use gliss_core::ipc::ErrorCode;
-    use gliss_core::secrets::{MemorySecretStore, SecretStore, AI_API_KEY_ACCOUNT};
+    use gliss_core::secrets::{secret_account_for_config, MemorySecretStore, SecretStore};
 
     static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -130,9 +141,20 @@ mod tests {
         let dir = TempConfigDir::new();
         let store = ConfigStore::new(dir.config_path());
         let secrets = Arc::new(MemorySecretStore::new());
+        let initial = AppConfig {
+            ai_provider: AiProviderConfig {
+                provider: TranslationProvider::OpenaiCompatible,
+                endpoint: "https://api.openai.com/v1".to_owned(),
+                model: "gpt-4o-mini".to_owned(),
+                api_key: String::new(),
+                has_api_key: false,
+                fallback_to_gtx: true,
+            },
+            ..AppConfig::default()
+        };
         let state = AppState::try_new_with_secrets(
             store,
-            AppConfig::default(),
+            initial,
             Arc::clone(&secrets) as Arc<dyn SecretStore>,
         )
         .expect("initialize test AppState");
@@ -142,6 +164,7 @@ mod tests {
     #[test]
     fn set_api_key_rejects_empty_and_whitespace() {
         let (_dir, secrets, state) = test_state();
+        let account = secret_account_for_config(&state.config_snapshot().ai_provider);
 
         let empty_err = set_api_key_in_state(&state, "").expect_err("empty key must fail");
         assert_eq!(empty_err.code, ErrorCode::EmptyInput);
@@ -149,57 +172,44 @@ mod tests {
         let ws_err = set_api_key_in_state(&state, "   \t\n  ").expect_err("whitespace must fail");
         assert_eq!(ws_err.code, ErrorCode::EmptyInput);
 
-        assert!(secrets
-            .get_secret(AI_API_KEY_ACCOUNT)
-            .expect("get")
-            .is_none());
+        assert!(secrets.get_secret(account).expect("get").is_none());
         assert!(!state.config_snapshot().ai_provider.has_api_key);
     }
 
     #[test]
     fn set_replace_preserve_and_clear_api_key_redacts_output() {
         let (dir, secrets, state) = test_state();
+        let account = secret_account_for_config(&state.config_snapshot().ai_provider);
+        assert_eq!(account, "ai-key-openai");
 
         let saved = set_api_key_in_state(&state, "  sk-first-123  ").expect("save first key");
         assert_eq!(saved.ai_provider.api_key, "");
         assert!(saved.ai_provider.has_api_key);
-        assert!(secrets
-            .get_secret(AI_API_KEY_ACCOUNT)
-            .expect("get")
-            .is_some());
+        assert!(secrets.get_secret(account).expect("get").is_some());
         let disk_after_set = std::fs::read_to_string(dir.config_path()).expect("read config.json");
         assert!(!disk_after_set.contains("sk-first-123"));
 
         let replaced = set_api_key_in_state(&state, "sk-second-456").expect("replace key");
         assert_eq!(replaced.ai_provider.api_key, "");
         assert!(replaced.ai_provider.has_api_key);
-        assert!(secrets
-            .get_secret(AI_API_KEY_ACCOUNT)
-            .expect("get")
-            .is_some());
+        assert!(secrets.get_secret(account).expect("get").is_some());
         let disk_after_replace =
             std::fs::read_to_string(dir.config_path()).expect("read config.json");
         assert!(!disk_after_replace.contains("sk-second-456"));
 
         // Saving other fields with empty api_key preserves the stored secret.
         let mut other_edit = state.config_snapshot();
-        other_edit.ai_provider.model = "gemini-2.5-flash".to_owned();
+        other_edit.ai_provider.model = "gpt-4.1-mini".to_owned();
         other_edit.ai_provider.api_key = String::new();
         let after_other = state.replace_config(&other_edit).expect("save other field");
         assert_eq!(after_other.ai_provider.api_key, "");
         assert!(after_other.ai_provider.has_api_key);
-        assert_eq!(after_other.ai_provider.model, "gemini-2.5-flash");
-        assert!(secrets
-            .get_secret(AI_API_KEY_ACCOUNT)
-            .expect("get")
-            .is_some());
+        assert_eq!(after_other.ai_provider.model, "gpt-4.1-mini");
+        assert!(secrets.get_secret(account).expect("get").is_some());
 
         let cleared = state.clear_api_key().expect("clear api key").public_view();
         assert_eq!(cleared.ai_provider.api_key, "");
         assert!(!cleared.ai_provider.has_api_key);
-        assert!(secrets
-            .get_secret(AI_API_KEY_ACCOUNT)
-            .expect("get")
-            .is_none());
+        assert!(secrets.get_secret(account).expect("get").is_none());
     }
 }

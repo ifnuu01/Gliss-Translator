@@ -10,13 +10,16 @@ use serde_json::{Map, Value};
 use crate::config::{normalize_language_code, AiProviderConfig, ReplyTone};
 use crate::ipc::{ErrorCode, GlissError};
 use crate::translator::gtx_client::{
-    build_http_client, map_http_status, map_reqwest_error, read_json_bounded, split_into_chunks,
-    BoundedReadError, MAX_CHUNK_CHARS, MAX_HTTP_RESPONSE_BYTES,
+    build_http_client, map_reqwest_error_with_timeout, read_json_bounded,
+    read_sanitized_http_error, split_into_chunks, BoundedReadError, MAX_CHUNK_CHARS,
+    MAX_HTTP_RESPONSE_BYTES,
 };
 use crate::translator::ProviderTranslation;
 
 pub const DEEPL_FREE_ENDPOINT: &str = "https://api-free.deepl.com/v2/translate";
 pub const DEEPL_PRO_ENDPOINT: &str = "https://api.deepl.com/v2/translate";
+/// Per-request timeout for DeepL HTTP calls (seconds).
+pub const DEEPL_TIMEOUT_SECS: u64 = 15;
 /// Maximum number of attempts for transient DeepL failures (200ms -> 400ms backoff).
 pub const DEEPL_MAX_ATTEMPTS: usize = 3;
 /// Base retry backoff delay in milliseconds before the second attempt.
@@ -115,6 +118,7 @@ impl DeeplClient {
             let response = match self
                 .client
                 .post(&prepared.url)
+                .timeout(Duration::from_secs(DEEPL_TIMEOUT_SECS))
                 .header(reqwest::header::AUTHORIZATION, auth_header)
                 .json(&prepared.body)
                 .send()
@@ -136,7 +140,11 @@ impl DeeplClient {
                         tokio::time::sleep(delay).await;
                         continue;
                     }
-                    return Err(map_reqwest_error(&err, "DeepL"));
+                    return Err(map_reqwest_error_with_timeout(
+                        &err,
+                        "DeepL",
+                        DEEPL_TIMEOUT_SECS,
+                    ));
                 }
             };
 
@@ -158,10 +166,10 @@ impl DeeplClient {
                     tokio::time::sleep(delay).await;
                     continue;
                 }
-                return Err(map_http_status(status, "DeepL"));
+                return Err(read_sanitized_http_error(response, "DeepL").await);
             }
             if !status.is_success() {
-                return Err(map_http_status(status, "DeepL"));
+                return Err(read_sanitized_http_error(response, "DeepL").await);
             }
 
             match read_json_bounded::<Value>(response, MAX_HTTP_RESPONSE_BYTES).await {
@@ -187,7 +195,11 @@ impl DeeplClient {
                         tokio::time::sleep(delay).await;
                         continue;
                     }
-                    return Err(map_reqwest_error(&err, "DeepL"));
+                    return Err(map_reqwest_error_with_timeout(
+                        &err,
+                        "DeepL",
+                        DEEPL_TIMEOUT_SECS,
+                    ));
                 }
                 Err(BoundedReadError::InvalidJson(err)) => {
                     return Err(GlissError::new(
@@ -205,31 +217,38 @@ impl DeeplClient {
     }
 }
 
+fn auto_deepl_endpoint(api_key: &str) -> &'static str {
+    if api_key.trim().ends_with(":fx") {
+        DEEPL_FREE_ENDPOINT
+    } else {
+        DEEPL_PRO_ENDPOINT
+    }
+}
+
 /// Resolves the DeepL `/v2/translate` endpoint from optional custom endpoint and API key.
 ///
-/// When `endpoint` is blank, keys ending with `":fx"` route to DeepL Free and all others route
-/// to DeepL Pro.
+/// When `endpoint` is blank or matches either default DeepL endpoint (ignoring ASCII case and
+/// trailing slashes), keys ending with `":fx"` route to DeepL Free and all others route to Pro.
+/// Custom proxy URLs are preserved verbatim.
 pub fn resolve_deepl_url(endpoint: &str, api_key: &str) -> Result<String, GlissError> {
-    let raw = endpoint.trim();
-    if raw.is_empty() {
-        let default_url = if api_key.trim().ends_with(":fx") {
-            DEEPL_FREE_ENDPOINT
-        } else {
-            DEEPL_PRO_ENDPOINT
-        };
-        return Ok(default_url.to_owned());
+    let trimmed = endpoint.trim().trim_end_matches('/');
+    if trimmed.is_empty() {
+        return Ok(auto_deepl_endpoint(api_key).to_owned());
     }
 
-    let candidate = if raw.ends_with("/v2/translate") {
-        raw.to_owned()
+    let lower = trimmed.to_ascii_lowercase();
+    let candidate = if lower.ends_with("/v2/translate") {
+        trimmed.to_owned()
+    } else if lower.ends_with("/v2") {
+        format!("{trimmed}/translate")
     } else {
-        let trimmed = raw.trim_end_matches('/');
-        if trimmed.ends_with("/v2") {
-            format!("{trimmed}/translate")
-        } else {
-            format!("{trimmed}/v2/translate")
-        }
+        format!("{trimmed}/v2/translate")
     };
+    if candidate.eq_ignore_ascii_case(DEEPL_FREE_ENDPOINT)
+        || candidate.eq_ignore_ascii_case(DEEPL_PRO_ENDPOINT)
+    {
+        return Ok(auto_deepl_endpoint(api_key).to_owned());
+    }
     validate_deepl_url(&candidate)?;
     Ok(candidate)
 }
@@ -483,6 +502,7 @@ mod tests {
 
     #[test]
     fn resolves_free_vs_pro_and_custom_urls_and_rejects_bad_schemes() {
+        assert_eq!(DEEPL_TIMEOUT_SECS, 15);
         assert_eq!(
             resolve_deepl_url("", "abc123:fx").expect("free url"),
             DEEPL_FREE_ENDPOINT
@@ -490,6 +510,27 @@ mod tests {
         assert_eq!(
             resolve_deepl_url("", "abc123-pro").expect("pro url"),
             DEEPL_PRO_ENDPOINT
+        );
+        // Default endpoints auto-route based on :fx suffix regardless of case or trailing slash.
+        assert_eq!(
+            resolve_deepl_url("https://api-free.deepl.com/v2/translate/", "abc123-pro")
+                .expect("pro key auto-routes from free default"),
+            DEEPL_PRO_ENDPOINT
+        );
+        assert_eq!(
+            resolve_deepl_url("HTTPS://API.DEEPL.COM/V2/TRANSLATE/", "abc123:fx")
+                .expect("free key auto-routes from pro default"),
+            DEEPL_FREE_ENDPOINT
+        );
+        assert_eq!(
+            resolve_deepl_url("https://api-free.deepl.com", "abc123-pro")
+                .expect("bare free host auto-routes"),
+            DEEPL_PRO_ENDPOINT
+        );
+        assert_eq!(
+            resolve_deepl_url("https://api.deepl.com/v2/", "abc123:fx")
+                .expect("v2 pro host auto-routes"),
+            DEEPL_FREE_ENDPOINT
         );
         assert_eq!(
             resolve_deepl_url("https://proxy.example.com", "k").expect("append v2/translate"),
@@ -722,8 +763,19 @@ mod tests {
             "missing DeepL-Auth-Key header: {first_req}"
         );
 
-        // 2. 403 Forbidden and 456 Quota Exceeded must NOT retry.
-        for status in ["403 Forbidden", "456 Quota Exceeded"] {
+        // 2. 403 Forbidden and 456 Quota Exceeded must NOT retry and return sanitized details.
+        for (status, body, expected_msg) in [
+            (
+                "403 Forbidden",
+                r#"{"message":"Wrong endpoint or invalid auth key"}"#,
+                "DeepL returned HTTP 403: Wrong endpoint or invalid auth key",
+            ),
+            (
+                "456 Quota Exceeded",
+                r#"{"message":"Quota exceeded for this billing period"}"#,
+                "DeepL returned HTTP 456: Quota exceeded for this billing period",
+            ),
+        ] {
             let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let a = l.local_addr().unwrap();
             let h = Arc::new(AtomicUsize::new(0));
@@ -732,7 +784,7 @@ mod tests {
                 let (mut s, _) = l.accept().await.unwrap();
                 let _ = read_http_req(&mut s).await;
                 hs.fetch_add(1, Ordering::SeqCst);
-                write_http_resp(&mut s, status, "").await;
+                write_http_resp(&mut s, status, body).await;
             });
             let c = deepl_cfg(&format!("http://{a}"), "bad-key:fx");
             let err = client
@@ -740,6 +792,7 @@ mod tests {
                 .await
                 .expect_err("non-retryable 4xx must fail");
             assert_eq!(err.code, ErrorCode::Network);
+            assert_eq!(err.message, expected_msg);
             assert_eq!(
                 h.load(Ordering::SeqCst),
                 1,
