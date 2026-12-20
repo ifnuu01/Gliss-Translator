@@ -18,3 +18,10 @@ src-native/target/
 .env.*
 .DS_Store
 Thumbs.db
+
+# Internal development notes, tickets, reviews, and audits (local-only)
+.dev-notes/
+tickets/
+REVIEW_*.md
+*_AUDIT.md
+.worktrees/
