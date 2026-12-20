@@ -8,16 +8,19 @@ use secrecy::SecretString;
 
 use crate::config::{
     normalize_language_code, AppConfig, ConfigStore, Direction, EdgeDockConfig, LoadOutcome,
-    ReplyTone, ShortcutConfig, ThemeMode, CONFIG_DIR_NAME, CONFIG_FILE_NAME,
+    ReplyTone, ShortcutConfig, ThemeMode, TranslationProvider, CONFIG_DIR_NAME, CONFIG_FILE_NAME,
 };
 use crate::error::{require_text, ErrorCode, GlissError};
 use crate::models::{
     DueReviewPayload, EntryKindFilter, ImportWordbookResult, InspectWordResponse, MasteryFilter,
-    ProviderTestResult, ReviewRating, StudyPulse, TranslateRequest, TranslateResponse, WordEntry,
-    WordbookFilter, WordbookPayload,
+    ProviderModelsResult, ProviderTestResult, ReviewRating, StudyPulse, TranslateRequest,
+    TranslateResponse, WordEntry, WordbookFilter, WordbookPayload,
 };
 use crate::platform::autostart::sync_open_at_login_registry;
-use crate::secrets::{KeyringSecretStore, MemorySecretStore, SecretStore, AI_API_KEY_ACCOUNT};
+use crate::secrets::{
+    secret_account_for_config, KeyringSecretStore, MemorySecretStore, SecretStore,
+    AI_API_KEY_ACCOUNT,
+};
 use crate::translator::TranslatorService;
 use crate::wordbook::{
     WordbookDb, DEFAULT_WORDBOOK_PAGE_SIZE, WORDBOOK_FILE_NAME, WORDBOOK_QUERY_LIMIT,
@@ -126,17 +129,30 @@ impl AppState {
         Self::try_with_wordbook(store, initial, wordbook, secrets)
     }
 
-    /// Migrates any legacy plaintext `api_key` into `secrets` and rewrites `config.json` with an
-    /// empty `api_key` and accurate `has_api_key` flag. Never panics when the keyring is absent.
+    /// Migrates any legacy plaintext `api_key` or legacy keyring entry into the provider-scoped
+    /// keyring account and rewrites `config.json` with an empty `api_key` and accurate
+    /// `has_api_key` flag. Never panics when the keyring is absent.
     fn finalize_loaded_config(
         store: &ConfigStore,
         mut cfg: AppConfig,
         secrets: &dyn SecretStore,
     ) -> AppConfig {
+        let target_account = secret_account_for_config(&cfg.ai_provider);
         let legacy_key = cfg.ai_provider.api_key.trim().to_owned();
         if !legacy_key.is_empty() {
+            if cfg.ai_provider.provider == TranslationProvider::Gtx {
+                cfg.ai_provider.api_key.clear();
+                cfg.ai_provider.has_api_key = false;
+                if let Err(err) = store.save(&cfg) {
+                    tracing::warn!(
+                        error = %err,
+                        "Failed to rewrite config.json after clearing plaintext API key on GTX"
+                    );
+                }
+                return cfg;
+            }
             let secret = SecretString::from(legacy_key);
-            match secrets.set_secret(AI_API_KEY_ACCOUNT, &secret) {
+            match secrets.set_secret(target_account, &secret) {
                 Ok(()) => {
                     cfg.ai_provider.api_key.clear();
                     cfg.ai_provider.has_api_key = true;
@@ -160,13 +176,45 @@ impl AppState {
         }
 
         cfg.ai_provider.api_key.clear();
-        match secrets.get_secret(AI_API_KEY_ACCOUNT) {
+        if cfg.ai_provider.provider == TranslationProvider::Gtx {
+            cfg.ai_provider.has_api_key = false;
+            return cfg;
+        }
+        match secrets.get_secret(target_account) {
             Ok(Some(_)) => {
                 cfg.ai_provider.has_api_key = true;
             }
-            Ok(None) => {
-                cfg.ai_provider.has_api_key = false;
-            }
+            Ok(None) => match secrets.get_secret(AI_API_KEY_ACCOUNT) {
+                Ok(Some(legacy_secret)) => match secrets.set_secret(target_account, &legacy_secret)
+                {
+                    Ok(()) => {
+                        if let Err(err) = secrets.delete_secret(AI_API_KEY_ACCOUNT) {
+                            tracing::warn!(
+                                error = %err,
+                                "Failed to remove legacy keyring entry after migration"
+                            );
+                        }
+                        cfg.ai_provider.has_api_key = true;
+                    }
+                    Err(err) => {
+                        tracing::warn!(
+                            error = %err,
+                            "Failed to migrate legacy keyring entry to provider-scoped account"
+                        );
+                        cfg.ai_provider.has_api_key = false;
+                    }
+                },
+                Ok(None) => {
+                    cfg.ai_provider.has_api_key = false;
+                }
+                Err(err) => {
+                    tracing::warn!(
+                        error = %err,
+                        "Failed to check legacy OS credential store entry during startup"
+                    );
+                    cfg.ai_provider.has_api_key = false;
+                }
+            },
             Err(err) => {
                 tracing::warn!(
                     error = %err,
@@ -251,10 +299,12 @@ impl AppState {
         self.lock_config().public_view()
     }
 
-    /// Explicitly removes the stored LLM API key from the OS credential store and updates config.
+    /// Explicitly removes the stored API key for the active provider from the OS credential store
+    /// and updates config.
     pub fn clear_api_key(&self) -> Result<AppConfig, GlissError> {
         let mut guard = self.lock_config();
-        self.secrets.delete_secret(AI_API_KEY_ACCOUNT)?;
+        let target_account = secret_account_for_config(&guard.ai_provider);
+        self.secrets.delete_secret(target_account)?;
         let mut next = guard.clone();
         next.ai_provider.api_key.clear();
         next.ai_provider.has_api_key = false;
@@ -264,20 +314,38 @@ impl AppState {
     }
 
     /// Persists first, then updates memory, holding the lock so concurrent saves never interleave
-    /// on the shared `.tmp` file. Non-empty `ai_provider.api_key` values are moved into the secret
-    /// store; an empty `api_key` preserves any existing stored secret instead of deleting it.
+    /// on the shared `.tmp` file. Non-empty `ai_provider.api_key` values are moved into the
+    /// provider-scoped keyring account; an empty `api_key` preserves that provider's stored secret
+    /// and recomputes `has_api_key` for the target provider.
     pub fn replace_config(&self, next: &AppConfig) -> Result<AppConfig, GlissError> {
         let mut guard = self.lock_config();
         let incoming_key = next.ai_provider.api_key.trim().to_owned();
         let mut sanitized = next.sanitized();
+        let target_account = secret_account_for_config(&sanitized.ai_provider);
         if !incoming_key.is_empty() {
             let secret = SecretString::from(incoming_key);
-            self.secrets.set_secret(AI_API_KEY_ACCOUNT, &secret)?;
+            self.secrets.set_secret(target_account, &secret)?;
             sanitized.ai_provider.api_key.clear();
             sanitized.ai_provider.has_api_key = true;
         } else {
             sanitized.ai_provider.api_key.clear();
-            sanitized.ai_provider.has_api_key = guard.ai_provider.has_api_key;
+            sanitized.ai_provider.has_api_key =
+                if sanitized.ai_provider.provider == TranslationProvider::Gtx {
+                    false
+                } else {
+                    match self.secrets.get_secret(target_account) {
+                        Ok(Some(_)) => true,
+                        Ok(None) => false,
+                        Err(err) => {
+                            tracing::warn!(
+                                error = %err,
+                                account = target_account,
+                                "OS credential store unavailable while checking provider key"
+                            );
+                            false
+                        }
+                    }
+                };
         }
         if *guard == sanitized {
             return Ok(sanitized);
@@ -365,6 +433,14 @@ impl AppState {
     pub async fn test_ai_provider(&self) -> Result<ProviderTestResult, GlissError> {
         let snapshot = self.config_snapshot();
         self.translator().test_provider(&snapshot.ai_provider).await
+    }
+
+    /// Queries the live model catalog for the currently configured AI provider.
+    pub async fn list_provider_models(&self) -> Result<ProviderModelsResult, GlissError> {
+        let snapshot = self.config_snapshot();
+        self.translator()
+            .list_provider_models(&snapshot.ai_provider)
+            .await
     }
 
     pub async fn inspect_word(
@@ -988,12 +1064,16 @@ mod tests {
         assert!(snapshot.ai_provider.has_api_key);
         assert_eq!(
             secrets
-                .get_secret(AI_API_KEY_ACCOUNT)
+                .get_secret("ai-key-openai")
                 .expect("read migrated secret")
                 .as_ref()
                 .map(ExposeSecret::expose_secret),
             Some("sk-legacy-plaintext-123")
         );
+        assert!(secrets
+            .get_secret(AI_API_KEY_ACCOUNT)
+            .expect("legacy account should stay empty")
+            .is_none());
 
         let disk_raw = std::fs::read_to_string(&path).expect("read rewritten config");
         assert!(!disk_raw.contains("sk-legacy-plaintext-123"));
@@ -1006,11 +1086,18 @@ mod tests {
     #[test]
     fn saving_empty_api_key_preserves_existing_secret_until_cleared_explicitly() {
         let (_dir, state) = temp_state();
+        let openai_cfg = AiProviderConfig {
+            provider: TranslationProvider::OpenaiCompatible,
+            endpoint: "https://api.openai.com/v1".to_owned(),
+            model: "gpt-4o-mini".to_owned(),
+            api_key: "sk-keep-me".to_owned(),
+            has_api_key: false,
+            fallback_to_gtx: true,
+        };
+        let account = secret_account_for_config(&openai_cfg);
+        assert_eq!(account, "ai-key-openai");
         let with_key = AppConfig {
-            ai_provider: AiProviderConfig {
-                api_key: "sk-keep-me".to_owned(),
-                ..AiProviderConfig::default()
-            },
+            ai_provider: openai_cfg,
             ..AppConfig::default()
         };
         let saved = state.replace_config(&with_key).expect("save key");
@@ -1027,7 +1114,7 @@ mod tests {
         assert_eq!(
             state
                 .secrets
-                .get_secret(AI_API_KEY_ACCOUNT)
+                .get_secret(account)
                 .expect("get preserved secret")
                 .as_ref()
                 .map(ExposeSecret::expose_secret),
@@ -1039,9 +1126,159 @@ mod tests {
         assert!(!cleared.ai_provider.has_api_key);
         assert!(state
             .secrets
-            .get_secret(AI_API_KEY_ACCOUNT)
+            .get_secret(account)
             .expect("get after clear")
             .is_none());
+    }
+
+    #[test]
+    fn per_provider_keyring_isolates_keys_across_provider_switches() {
+        let (_dir, state) = temp_state();
+
+        let groq_cfg = AppConfig {
+            ai_provider: AiProviderConfig {
+                provider: TranslationProvider::OpenaiCompatible,
+                endpoint: "https://api.groq.com/openai/v1".to_owned(),
+                model: "llama-3.1-8b-instant".to_owned(),
+                api_key: "gsk-groq-secret".to_owned(),
+                has_api_key: false,
+                fallback_to_gtx: true,
+            },
+            ..AppConfig::default()
+        };
+        let saved_groq = state.replace_config(&groq_cfg).expect("save groq");
+        assert!(saved_groq.ai_provider.has_api_key);
+        assert_eq!(saved_groq.ai_provider.api_key, "");
+
+        // Switch to Gemini with empty api_key -> must report has_api_key == false.
+        let gemini_empty = AppConfig {
+            ai_provider: AiProviderConfig {
+                provider: TranslationProvider::Gemini,
+                endpoint: "https://generativelanguage.googleapis.com".to_owned(),
+                model: "gemini-2.5-flash".to_owned(),
+                api_key: String::new(),
+                has_api_key: true, // stale flag from frontend must be recomputed
+                fallback_to_gtx: true,
+            },
+            ..AppConfig::default()
+        };
+        let switched_gemini = state.replace_config(&gemini_empty).expect("switch gemini");
+        assert!(!switched_gemini.ai_provider.has_api_key);
+
+        // Save Gemini key -> Gemini now has its own key while Groq key remains untouched.
+        let mut gemini_with_key = switched_gemini.clone();
+        gemini_with_key.ai_provider.api_key = "AIza-gemini-secret".to_owned();
+        let saved_gemini = state
+            .replace_config(&gemini_with_key)
+            .expect("save gemini key");
+        assert!(saved_gemini.ai_provider.has_api_key);
+
+        // Switch back to Groq with empty api_key -> has_api_key recomputes to true.
+        let groq_again = AppConfig {
+            ai_provider: AiProviderConfig {
+                provider: TranslationProvider::OpenaiCompatible,
+                endpoint: "https://api.groq.com/openai/v1".to_owned(),
+                model: "llama-3.1-8b-instant".to_owned(),
+                api_key: String::new(),
+                has_api_key: false,
+                fallback_to_gtx: true,
+            },
+            ..AppConfig::default()
+        };
+        let switched_back = state.replace_config(&groq_again).expect("switch back groq");
+        assert!(switched_back.ai_provider.has_api_key);
+
+        // Clearing Groq deletes only Groq's key; Gemini's key remains intact.
+        let cleared_groq = state.clear_api_key().expect("clear groq");
+        assert!(!cleared_groq.ai_provider.has_api_key);
+        assert!(state
+            .secrets
+            .get_secret("ai-key-groq")
+            .expect("read groq")
+            .is_none());
+        assert_eq!(
+            state
+                .secrets
+                .get_secret("ai-key-gemini")
+                .expect("read gemini")
+                .as_ref()
+                .map(ExposeSecret::expose_secret),
+            Some("AIza-gemini-secret")
+        );
+
+        // Switching to GTX always sets has_api_key = false.
+        let gtx_cfg = AppConfig {
+            ai_provider: AiProviderConfig {
+                provider: TranslationProvider::Gtx,
+                has_api_key: true,
+                ..AiProviderConfig::default()
+            },
+            ..AppConfig::default()
+        };
+        assert!(
+            !state
+                .replace_config(&gtx_cfg)
+                .expect("switch gtx")
+                .ai_provider
+                .has_api_key
+        );
+    }
+
+    #[test]
+    fn legacy_keyring_entry_migrates_once_without_bleeding_to_other_providers() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join(CONFIG_DIR_NAME).join(CONFIG_FILE_NAME);
+        let store = ConfigStore::new(path);
+        store
+            .save(&AppConfig {
+                ai_provider: AiProviderConfig {
+                    provider: TranslationProvider::OpenaiCompatible,
+                    endpoint: "https://api.groq.com/openai/v1".to_owned(),
+                    model: "llama-3.1-8b-instant".to_owned(),
+                    api_key: String::new(),
+                    has_api_key: false,
+                    fallback_to_gtx: true,
+                },
+                ..AppConfig::default()
+            })
+            .expect("seed groq config");
+
+        let secrets = Arc::new(MemorySecretStore::new());
+        secrets
+            .set_secret(AI_API_KEY_ACCOUNT, &SecretString::from("gsk-legacy-key"))
+            .expect("seed legacy keyring");
+
+        let state =
+            AppState::try_load_with_secrets(store, Arc::clone(&secrets) as Arc<dyn SecretStore>)
+                .expect("load state");
+        assert!(state.config_snapshot().ai_provider.has_api_key);
+        assert_eq!(
+            secrets
+                .get_secret("ai-key-groq")
+                .expect("read migrated groq")
+                .as_ref()
+                .map(ExposeSecret::expose_secret),
+            Some("gsk-legacy-key")
+        );
+        assert!(secrets
+            .get_secret(AI_API_KEY_ACCOUNT)
+            .expect("legacy entry should be deleted")
+            .is_none());
+
+        // Switching to Gemini afterwards must NOT inherit the migrated Groq key.
+        let gemini = AppConfig {
+            ai_provider: AiProviderConfig {
+                provider: TranslationProvider::Gemini,
+                endpoint: "https://generativelanguage.googleapis.com".to_owned(),
+                model: "gemini-2.5-flash".to_owned(),
+                api_key: String::new(),
+                has_api_key: false,
+                fallback_to_gtx: true,
+            },
+            ..AppConfig::default()
+        };
+        let switched = state.replace_config(&gemini).expect("switch to gemini");
+        assert!(!switched.ai_provider.has_api_key);
     }
 
     #[test]

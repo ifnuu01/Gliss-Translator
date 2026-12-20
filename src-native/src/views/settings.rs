@@ -72,11 +72,14 @@ pub const fn endpoint_placeholder(provider: TranslationProvider) -> &'static str
     }
 }
 
+/// Generic model hint: model IDs come from the provider's live catalog, never a hardcoded name.
+pub const MODEL_ID_PLACEHOLDER: &str = "Select or type a model ID";
+
 pub const fn model_placeholder(provider: TranslationProvider) -> &'static str {
     match provider {
-        TranslationProvider::Ollama => "llama3.2",
-        TranslationProvider::Gemini => "gemini-2.5-flash",
-        TranslationProvider::OpenaiCompatible => "gpt-4o-mini",
+        TranslationProvider::Ollama
+        | TranslationProvider::Gemini
+        | TranslationProvider::OpenaiCompatible => MODEL_ID_PLACEHOLDER,
         TranslationProvider::Deepl => "Automatic (DeepL)",
         TranslationProvider::Gtx => "",
     }
@@ -454,7 +457,10 @@ mod tests {
             endpoint_placeholder(TranslationProvider::Ollama),
             "http://localhost:11434"
         );
-        assert_eq!(model_placeholder(TranslationProvider::Ollama), "llama3.2");
+        assert_eq!(
+            model_placeholder(TranslationProvider::Ollama),
+            "Select or type a model ID"
+        );
         assert_eq!(
             api_key_placeholder(TranslationProvider::Ollama),
             "Optional for local Ollama"
@@ -466,7 +472,7 @@ mod tests {
         );
         assert_eq!(
             model_placeholder(TranslationProvider::Gemini),
-            "gemini-2.5-flash"
+            "Select or type a model ID"
         );
         assert_eq!(
             api_key_placeholder(TranslationProvider::Gemini),
@@ -479,7 +485,7 @@ mod tests {
         );
         assert_eq!(
             model_placeholder(TranslationProvider::OpenaiCompatible),
-            "gpt-4o-mini"
+            "Select or type a model ID"
         );
         assert_eq!(
             api_key_placeholder(TranslationProvider::OpenaiCompatible),

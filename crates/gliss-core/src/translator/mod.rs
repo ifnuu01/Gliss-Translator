@@ -5,6 +5,7 @@ pub mod deepl_client;
 pub mod gtx_client;
 pub mod lang_detect;
 pub mod llm_client;
+pub(crate) mod model_discovery;
 pub mod sanitizer;
 pub mod tech_shield;
 pub mod tone_style;
@@ -23,10 +24,10 @@ use crate::config::{
     ReplyTone, TranslationProvider, DEFAULT_SECONDARY_TARGET_LANG,
 };
 use crate::ipc::{
-    ErrorCode, GlissError, InspectWordResponse, LexiconInfo, ProviderTestResult, TranslateRequest,
-    TranslateResponse,
+    ErrorCode, GlissError, InspectWordResponse, LexiconInfo, ProviderModelsResult,
+    ProviderTestResult, TranslateRequest, TranslateResponse,
 };
-use crate::secrets::{SecretStore, AI_API_KEY_ACCOUNT};
+use crate::secrets::{secret_account_for_config, SecretStore, AI_API_KEY_ACCOUNT};
 use crate::translator::deepl_client::DeeplClient;
 use crate::translator::gtx_client::{GtxClient, GtxOutput};
 use crate::translator::llm_client::{LlmClient, LlmTranslateParams};
@@ -368,6 +369,10 @@ impl TranslatorService {
         let Some(ref store) = self.secret_store else {
             return Ok(None);
         };
+        let target_account = secret_account_for_config(ai_config);
+        if let Some(scoped) = store.get_secret(target_account)? {
+            return Ok(Some(scoped));
+        }
         store.get_secret(AI_API_KEY_ACCOUNT)
     }
 
@@ -518,6 +523,32 @@ impl TranslatorService {
         })
     }
 
+    /// Queries the live model list for `ai_config`, resolving any stored keyring secret first.
+    pub async fn list_provider_models(
+        &self,
+        ai_config: &AiProviderConfig,
+    ) -> Result<ProviderModelsResult, GlissError> {
+        let provider_label = provider_display_label(ai_config);
+        if matches!(
+            ai_config.provider,
+            TranslationProvider::Deepl | TranslationProvider::Gtx
+        ) {
+            return Ok(ProviderModelsResult {
+                provider_label,
+                models: Vec::new(),
+            });
+        }
+        let runtime_secret = self.resolve_runtime_api_key(ai_config)?;
+        let models = self
+            .llm
+            .list_models(ai_config, runtime_secret.as_ref())
+            .await?;
+        Ok(ProviderModelsResult {
+            provider_label,
+            models,
+        })
+    }
+
     /// Inspects a single clicked word cleanly WITHOUT cancelling an in-flight main translation.
     pub async fn inspect_single_word(
         &self,
@@ -593,8 +624,9 @@ impl TranslatorService {
         let raw_output = match self.cache_get(&cache_key) {
             Some(cached) => cached,
             None => {
+                let timeout_secs = llm_client::provider_timeout_secs(ai_config.provider).max(10);
                 let fetched = tokio::time::timeout(
-                    Duration::from_secs(10),
+                    Duration::from_secs(timeout_secs),
                     runner(clean_word.to_owned(), norm_src.clone(), norm_tgt.clone()),
                 )
                 .await
@@ -1113,8 +1145,9 @@ impl TranslatorService {
         let mut raw_output = match self.cache_get(&cache_key) {
             Some(cached) => cached,
             None => {
+                let timeout_secs = llm_client::provider_timeout_secs(ai_config.provider).max(10);
                 let (fetched, fell_back) = tokio::time::timeout(
-                    Duration::from_secs(10),
+                    Duration::from_secs(timeout_secs),
                     self.run_provider_with_optional_fallback(
                         &outbound_text,
                         &query_source,
@@ -1163,8 +1196,10 @@ impl TranslatorService {
                     let retry_raw = match self.cache_get(&retry_key) {
                         Some(cached) => cached,
                         None => {
+                            let timeout_secs =
+                                llm_client::provider_timeout_secs(ai_config.provider).max(10);
                             let (fetched, fell_back) = tokio::time::timeout(
-                                Duration::from_secs(10),
+                                Duration::from_secs(timeout_secs),
                                 self.run_provider_with_optional_fallback(
                                     &outbound_text,
                                     &flip_source,
@@ -2265,5 +2300,72 @@ mod tests {
         assert_eq!(res.model, "deepl-free");
         assert_eq!(res.sample_output, "Halo, dunia!");
         server.await.unwrap();
+    }
+
+    #[test]
+    fn resolve_runtime_api_key_prefers_provider_scoped_account_with_legacy_fallback() {
+        use crate::secrets::MemorySecretStore;
+
+        let store = Arc::new(MemorySecretStore::new());
+        store
+            .set_secret("ai-key-groq", &SecretString::from("gsk-scoped"))
+            .expect("set groq");
+        store
+            .set_secret(AI_API_KEY_ACCOUNT, &SecretString::from("legacy-fallback"))
+            .expect("set legacy");
+
+        let service = TranslatorService::with_secret_store(store).expect("service");
+        let groq_cfg = AiProviderConfig {
+            provider: TranslationProvider::OpenaiCompatible,
+            endpoint: "https://api.groq.com/openai/v1".to_owned(),
+            ..AiProviderConfig::default()
+        };
+        assert_eq!(
+            service
+                .resolve_runtime_api_key(&groq_cfg)
+                .expect("resolve groq")
+                .as_ref()
+                .map(ExposeSecret::expose_secret),
+            Some("gsk-scoped")
+        );
+
+        let gemini_cfg = AiProviderConfig {
+            provider: TranslationProvider::Gemini,
+            ..AiProviderConfig::default()
+        };
+        assert_eq!(
+            service
+                .resolve_runtime_api_key(&gemini_cfg)
+                .expect("resolve gemini falls back read-only to legacy")
+                .as_ref()
+                .map(ExposeSecret::expose_secret),
+            Some("legacy-fallback")
+        );
+
+        assert!(service
+            .resolve_runtime_api_key(&AiProviderConfig::default())
+            .expect("gtx returns none")
+            .is_none());
+    }
+
+    #[tokio::test]
+    async fn list_provider_models_returns_empty_for_gtx_and_deepl() {
+        let service = TranslatorService::new().expect("service");
+        let gtx = service
+            .list_provider_models(&AiProviderConfig::default())
+            .await
+            .expect("gtx list_provider_models");
+        assert_eq!(gtx.provider_label, "Google GTX");
+        assert!(gtx.models.is_empty());
+
+        let deepl = service
+            .list_provider_models(&AiProviderConfig {
+                provider: TranslationProvider::Deepl,
+                ..AiProviderConfig::default()
+            })
+            .await
+            .expect("deepl list_provider_models");
+        assert_eq!(deepl.provider_label, "DeepL");
+        assert!(deepl.models.is_empty());
     }
 }

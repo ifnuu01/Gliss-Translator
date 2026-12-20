@@ -1928,7 +1928,7 @@ dependencies = [
 
 [[package]]
 name = "gliss"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "gliss-core",
  "serde",
@@ -1947,7 +1947,7 @@ dependencies = [
 
 [[package]]
 name = "gliss-core"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "keyring",
  "reqwest 0.12.28",
@@ -1965,7 +1965,7 @@ dependencies = [
 
 [[package]]
 name = "gliss-native"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "gliss-core",
  "iced",
