@@ -102,7 +102,7 @@
     --cta-text: #141414;
 
     --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
-    --marquee-duration: 34s;
+    --marquee-duration: 42s;
   }
 }
 
@@ -930,6 +930,32 @@
     position: relative;
     display: flex;
     justify-content: center;
+  }
+
+  .rc-pill-center--with-badge {
+    align-items: center;
+    gap: 6px;
+    flex-wrap: nowrap;
+    min-width: 0;
+  }
+
+  .rc-engine-badge {
+    display: inline-flex;
+    align-items: center;
+    height: 21px;
+    padding: 0 8px;
+    border-radius: 6px;
+    font-size: 10.5px;
+    font-weight: 500;
+    line-height: 1;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 120px;
+    background-color: var(--capsule-bg);
+    border: 1px solid var(--pane-border);
+    color: var(--text-muted);
+    user-select: none;
   }
 
   .raycast-lang-pill {
@@ -2030,6 +2056,130 @@
     display: inline-flex;
     align-items: center;
     gap: 4px;
+  }
+
+  /* Bento 9 & 10: Provider Presets & Live Model Picker + Per-Provider Keyring & Auto-Updates */
+  .mini-provider-shell,
+  .mini-vault-shell {
+    gap: 10px;
+  }
+
+  .mini-provider-pills {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+
+  .mini-model-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+  }
+
+  .mini-model-input {
+    flex: 1 1 auto;
+    min-width: 0;
+    height: 30px;
+    padding: 0 10px;
+    border-radius: 8px;
+    background-color: var(--capsule-bg);
+    border: 1px solid var(--pane-border);
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    color: var(--text-primary);
+  }
+
+  .mini-model-search-icon {
+    flex-shrink: 0;
+    color: var(--text-muted);
+  }
+
+  .mini-model-value {
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    color: var(--text-primary);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    min-width: 0;
+  }
+
+  .mini-provider-status {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+    padding-top: 8px;
+    border-top: 1px solid var(--divider);
+    font-size: 11px;
+    color: var(--text-secondary);
+  }
+
+  .mini-provider-fallback {
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    color: var(--text-muted);
+    white-space: nowrap;
+  }
+
+  .mini-mono-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 9999px;
+    background-color: #f5f5f5;
+    flex-shrink: 0;
+    box-shadow: 0 0 6px rgba(255, 255, 255, 0.35);
+  }
+
+  .mini-vault-list {
+    display: grid;
+    gap: 4px;
+  }
+
+  .mini-vault-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 6px 10px;
+    border-radius: 8px;
+    border: 1px solid transparent;
+  }
+
+  .mini-vault-row--active {
+    background-color: var(--row-hover);
+    border-color: var(--divider);
+  }
+
+  .mini-vault-name {
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--text-primary);
+  }
+
+  .mini-update-strip {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+    padding-top: 8px;
+    border-top: 1px solid var(--divider);
+  }
+
+  .mini-update-title {
+    font-size: 11.5px;
+    font-weight: 500;
+    color: var(--text-secondary);
+  }
+
+  .mini-mono-text {
+    font-family: var(--font-mono);
+    color: var(--text-primary);
   }
 
   /* Section 4: Bridgeplay-Inspired Monochrome Interactive Workflow Showcase */
