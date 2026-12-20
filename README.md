@@ -11,8 +11,8 @@
 
 <p align="center">
   <a href="https://github.com/ifnuu01/Gliss-Translator/releases/latest"><img alt="Latest Release" src="https://img.shields.io/github/v/release/ifnuu01/Gliss-Translator?style=for-the-badge&color=252525&labelColor=141414&logo=windows&logoColor=white"></a>
-  <a href="https://github.com/ifnuu01/Gliss-Translator/releases/latest"><img alt="Download Installer" src="https://img.shields.io/badge/Download-Installer%202.75%20MB-white?style=for-the-badge&color=252525&labelColor=141414"></a>
-  <a href="https://github.com/ifnuu01/Gliss-Translator/releases/latest"><img alt="Download Portable" src="https://img.shields.io/badge/Download-Portable%207.65%20MB-white?style=for-the-badge&color=252525&labelColor=141414"></a>
+  <a href="https://github.com/ifnuu01/Gliss-Translator/releases/latest"><img alt="Download Installer" src="https://img.shields.io/badge/Download-Installer%202.94%20MiB-white?style=for-the-badge&color=252525&labelColor=141414"></a>
+  <a href="https://github.com/ifnuu01/Gliss-Translator/releases/latest"><img alt="Signed Auto-Updates" src="https://img.shields.io/badge/Auto--Updates-Signed-white?style=for-the-badge&color=252525&labelColor=141414"></a>
   <img alt="Windows 11" src="https://img.shields.io/badge/Windows-11%20x64-252525?style=for-the-badge&logo=windows11&logoColor=white&labelColor=141414">
   <a href="LICENSE"><img alt="License MIT" src="https://img.shields.io/badge/license-MIT-252525?style=for-the-badge&labelColor=141414"></a>
 </p>
@@ -33,6 +33,8 @@
 - **Rich Lexicon & Inline Inspect**: Short lookups surface part-of-speech, clickable synonyms, romanization, and definitions. Double-click or `Alt+Click` any translated word to inspect it inline.
 - **Offline Snap OCR (`Alt+Shift+Q`)**: Drag across locked PDFs, images, error dialogs, or video subtitles using Windows 11's offline `Windows.Media.Ocr`.
 - **Local SQLite Wordbook & Quizzes (`Alt+W`)**: Press `Ctrl+S` to save terms and sentences permanently to local SQLite (`%APPDATA%\Gliss\wordbook.db`). Practice with randomized 3-choice word quizzes (`Alt+R`) and export anytime.
+- **8 Provider Presets & Live Model Picker**: 1-click setup for DeepL (auto-routes `:fx` Free and Pro keys), Groq, Google Gemini, DeepSeek, OpenRouter, OpenAI, Local Ollama, and free Google GTX. Fetches active models live from each provider API with inline search, Refresh, Test Connection, engine badge, and smart GTX auto-fallback.
+- **Signed In-App Auto-Updater**: Check, download, verify signature, and install updates right from Settings or System Tray.
 
 ## Quick Shortcuts
 
@@ -54,8 +56,7 @@ Get the latest release for **Windows 11 (64-bit)** from [GitHub Releases](https:
 
 | Package | Size | Description |
 |---|---|---|
-| [**Gliss_0.1.1_x64-setup.exe**](https://github.com/ifnuu01/Gliss-Translator/releases/latest/download/Gliss_0.1.1_x64-setup.exe) | **2.75 MB** | **Recommended.** Official Windows installer with Start Menu shortcut, auto-start, and clean uninstaller. |
-| [**gliss.exe**](https://github.com/ifnuu01/Gliss-Translator/releases/latest/download/gliss.exe) | **7.65 MB** | **Portable.** Zero-install standalone executable. Double-click and run anywhere. |
+| [**Gliss_0.1.3_x64-setup.exe**](https://github.com/ifnuu01/Gliss-Translator/releases/latest/download/Gliss_0.1.3_x64-setup.exe) | **2.94 MiB** (3.08 MB) | **Recommended.** Official Windows installer with Start Menu shortcut, optional auto-start, clean uninstaller, and built-in signed auto-updates. |
 
 ## Privacy & Guarantees
 
@@ -64,6 +65,7 @@ Get the latest release for **Windows 11 (64-bit)** from [GitHub Releases](https:
 - **Copy-Only Action Model**: Gliss never injects synthetic `Ctrl+V` keystrokes into external windows. Translations are cleanly copied with `Enter`.
 - **Low Idle Memory**: Automatic suspension via `ICoreWebView2_3::TrySuspend` after 3 minutes of idle time.
 - **Offline First Persistence**: Wordbook data lives in embedded SQLite (`rusqlite` bundled with WAL mode) on your local disk at `%APPDATA%\Gliss\wordbook.db`.
+- **Per-Provider Windows Credential Manager**: Each provider's API key is stored in its own isolated Windows Credential Manager entry, never written as plaintext to `config.json`.
 
 <details>
 <summary><b>Building From Source</b></summary>

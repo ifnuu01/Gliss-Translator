@@ -151,6 +151,11 @@ function renderAppPreview() {
 
   document.getElementById("demo-src-label").textContent = srcSpec.name;
   document.getElementById("demo-tgt-label").textContent = tgtSpec.name;
+  const engineBadge = document.getElementById("demo-engine-badge");
+  if (engineBadge) {
+    engineBadge.textContent = "Google GTX";
+    engineBadge.setAttribute("title", "Translated by Google GTX");
+  }
   document.getElementById("demo-swap-btn").style.transform = `rotate(${state.swapAngle}deg)`;
 }
 
@@ -266,7 +271,7 @@ function wireEvents() {
   });
 
   document.getElementById("demo-settings-btn").addEventListener("click", () => {
-    announce("Settings opens provider keys, theme, and hotkeys in the desktop app.");
+    announce("Settings opens 8 provider presets, live model picker, keyring, and signed auto-updates in the desktop app.");
   });
 
   document.getElementById("demo-hide-btn").addEventListener("click", () => {
@@ -484,6 +489,10 @@ function wireHeroScaler() {
 
   window.addEventListener("resize", updateScale, { passive: true });
   window.addEventListener("orientationchange", updateScale, { passive: true });
+  if ("ResizeObserver" in window) {
+    const ro = new ResizeObserver(updateScale);
+    ro.observe(bezel);
+  }
   updateScale();
   if (document.fonts) {
     document.fonts.ready.then(updateScale);
